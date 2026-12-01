@@ -117,17 +117,20 @@ final class ImageIOPhotoMetadataWriterTests: RuntimeFixtureTestCase {
     }
 
     func testWriteThrowsUnsupportedImageTypeForRealRAWFixtureAndLeavesFileUntouched() throws {
-        let rawFixtureSource = fixtureURL("TestingDirs/SD_CARD2/DCIM/100CANON/IMG_1765.CR2")
-        guard FileManager.default.fileExists(atPath: rawFixtureSource.path) else {
-            throw XCTSkip("Local RAW fixture not present: \(rawFixtureSource.path)")
-        }
-
         let photoURL = tempRoot.appendingPathComponent("roll/photo.cr2", isDirectory: false)
         try FileManager.default.createDirectory(
             at: photoURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try FileManager.default.copyItem(at: rawFixtureSource, to: photoURL)
+        try writeMinimalCR2(
+            to: photoURL,
+            make: "Canon",
+            model: "Canon EOS 5D Mark II",
+            dateTimeOriginal: "2026:06:05 01:38:05"
+        )
+        let extracted = ImageIOPhotoMetadataExtractor().extract(from: photoURL)
+        XCTAssertEqual(extracted.cameraMake, "Canon")
+        XCTAssertEqual(extracted.cameraModel, "Canon EOS 5D Mark II")
         let originalData = try Data(contentsOf: photoURL)
 
         let override = FilmModeOverride(year: 1998, month: 7, camera: "Pentax K1000", filmStock: nil, iso: nil, creator: nil, copyright: nil)
@@ -136,10 +139,14 @@ final class ImageIOPhotoMetadataWriterTests: RuntimeFixtureTestCase {
         // missing allowlist entry, so this must fail with unsupportedImageType
         // specifically (never unreadableSource; ImageIO reads RAW files fine).
         XCTAssertThrowsError(try ImageIOPhotoMetadataWriter().write(override: override, to: photoURL)) { error in
-            guard case ImageIOPhotoMetadataWriterError.unsupportedImageType = error else {
+            guard case ImageIOPhotoMetadataWriterError.unsupportedImageType(let uti) = error else {
                 XCTFail("Expected unsupportedImageType, got \(error)")
                 return
             }
+            // ImageIO returns nil ("unknown") for a minimal synthetic CR2 without a
+            // full lossless-JPEG RAW slice (and "com.canon.cr2-raw-image" for a real
+            // camera CR2); either way it is outside writableUTIs and must be rejected.
+            XCTAssertFalse(["public.jpeg", "public.tiff", "public.heic", "public.png"].contains(uti))
         }
 
         let afterData = try Data(contentsOf: photoURL)
@@ -229,5 +236,112 @@ final class ImageIOPhotoMetadataWriterTests: RuntimeFixtureTestCase {
         guard CGImageDestinationFinalize(destination) else {
             throw NSError(domain: "ImageIOPhotoMetadataWriterTests", code: 4)
         }
+    }
+
+    private func writeMinimalCR2(
+        to fileURL: URL,
+        make: String,
+        model: String,
+        dateTimeOriginal: String
+    ) throws {
+        func appendU16LE(_ value: UInt16, to data: inout Data) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        func appendU32LE(_ value: UInt32, to data: inout Data) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        func appendInlineASCII(_ bytes: Data, tag: UInt16, to data: inout Data) {
+            appendU16LE(tag, to: &data)
+            appendU16LE(2, to: &data)
+            appendU32LE(UInt32(bytes.count), to: &data)
+            data.append(bytes)
+            if bytes.count < 4 {
+                data.append(Data(repeating: 0, count: 4 - bytes.count))
+            }
+        }
+        func appendOffsetEntry(tag: UInt16, type: UInt16, count: UInt32, valueOrOffset: UInt32, to data: inout Data) {
+            appendU16LE(tag, to: &data)
+            appendU16LE(type, to: &data)
+            appendU32LE(count, to: &data)
+            appendU32LE(valueOrOffset, to: &data)
+        }
+
+        let makeBytes = Data(make.utf8) + Data([0])
+        let modelBytes = Data(model.utf8) + Data([0])
+        let dtoBytes = Data(dateTimeOriginal.utf8) + Data([0])
+
+        let ifd0Offset: UInt32 = 16
+        let entryCount: UInt16 = 11
+        var cursor = Int(ifd0Offset) + 2 + Int(entryCount) * 12 + 4
+        let pixelOffset = UInt32(cursor)
+        cursor += 2
+
+        var makeOffset: UInt32 = 0
+        if makeBytes.count > 4 {
+            makeOffset = UInt32(cursor)
+            cursor += makeBytes.count + (makeBytes.count % 2)
+        }
+        var modelOffset: UInt32 = 0
+        if modelBytes.count > 4 {
+            modelOffset = UInt32(cursor)
+            cursor += modelBytes.count + (modelBytes.count % 2)
+        }
+
+        let exifIFDOffset = UInt32(cursor)
+        cursor += 2 + 12 + 4
+        let dtoOffset = UInt32(cursor)
+
+        var out = Data("II".utf8)
+        appendU16LE(0x002A, to: &out)
+        appendU32LE(ifd0Offset, to: &out)
+        out.append(contentsOf: [0x43, 0x52, 0x02, 0x00]) // CR\x02\x00
+        appendU32LE(ifd0Offset, to: &out)
+
+        appendU16LE(entryCount, to: &out)
+        appendOffsetEntry(tag: 0x0100, type: 4, count: 1, valueOrOffset: 1, to: &out)
+        appendOffsetEntry(tag: 0x0101, type: 4, count: 1, valueOrOffset: 1, to: &out)
+        appendOffsetEntry(tag: 0x0102, type: 3, count: 1, valueOrOffset: 8, to: &out)
+        appendOffsetEntry(tag: 0x0103, type: 3, count: 1, valueOrOffset: 1, to: &out)
+        appendOffsetEntry(tag: 0x0106, type: 3, count: 1, valueOrOffset: 1, to: &out)
+        if makeBytes.count <= 4 {
+            appendInlineASCII(makeBytes, tag: 0x010F, to: &out)
+        } else {
+            appendOffsetEntry(tag: 0x010F, type: 2, count: UInt32(makeBytes.count), valueOrOffset: makeOffset, to: &out)
+        }
+        if modelBytes.count <= 4 {
+            appendInlineASCII(modelBytes, tag: 0x0110, to: &out)
+        } else {
+            appendOffsetEntry(tag: 0x0110, type: 2, count: UInt32(modelBytes.count), valueOrOffset: modelOffset, to: &out)
+        }
+        appendOffsetEntry(tag: 0x0111, type: 4, count: 1, valueOrOffset: pixelOffset, to: &out)
+        appendOffsetEntry(tag: 0x0115, type: 3, count: 1, valueOrOffset: 1, to: &out)
+        appendOffsetEntry(tag: 0x0117, type: 4, count: 1, valueOrOffset: 1, to: &out)
+        appendOffsetEntry(tag: 0x8769, type: 4, count: 1, valueOrOffset: exifIFDOffset, to: &out)
+        appendU32LE(0, to: &out)
+
+        out.append(contentsOf: [0x80, 0x00])
+        if makeBytes.count > 4 {
+            out.append(makeBytes)
+            if makeBytes.count % 2 == 1 { out.append(0) }
+        }
+        if modelBytes.count > 4 {
+            out.append(modelBytes)
+            if modelBytes.count % 2 == 1 { out.append(0) }
+        }
+
+        appendU16LE(1, to: &out)
+        if dtoBytes.count <= 4 {
+            appendInlineASCII(dtoBytes, tag: 0x9003, to: &out)
+        } else {
+            appendOffsetEntry(tag: 0x9003, type: 2, count: UInt32(dtoBytes.count), valueOrOffset: dtoOffset, to: &out)
+        }
+        appendU32LE(0, to: &out)
+        if dtoBytes.count > 4 {
+            out.append(dtoBytes)
+        }
+
+        try out.write(to: fileURL)
     }
 }

@@ -19,10 +19,15 @@ final class M2TSCameraMetadataExtractorCorpusTests: XCTestCase {
         guard let checkoutURL = Self.exiftoolCheckoutURL else {
             throw XCTSkip("FYLURO_EXIFTOOL_CHECKOUT not set")
         }
-        let fileURL = checkoutURL.appendingPathComponent("t/images/M2TS.mts")
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+        let imagesURL = checkoutURL.appendingPathComponent("t/images", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: imagesURL.path) else {
             throw XCTSkip("exiftool checkout not present at \(checkoutURL.path)")
         }
+        let fileURL = imagesURL.appendingPathComponent("M2TS.mts")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: fileURL.path),
+            "M2TS.mts missing from exiftool checkout at \(imagesURL.path)"
+        )
 
         let decoded = M2TSCameraMetadataExtractor().identity(for: fileURL)
 
@@ -31,5 +36,6 @@ final class M2TSCameraMetadataExtractorCorpusTests: XCTestCase {
         // usable Model field either (see its "1 => ModelIDCode ... I think
         // not" comment), so parity, not a gap, is model=nil here too.
         XCTAssertEqual(decoded?.make, "Canon")
+        XCTAssertNil(decoded?.model)
     }
 }

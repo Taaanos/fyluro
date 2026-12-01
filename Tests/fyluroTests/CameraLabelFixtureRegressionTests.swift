@@ -16,6 +16,7 @@ import XCTest
 final class CameraLabelFixtureRegressionTests: XCTestCase {
     private struct LabeledFile {
         let relativePath: String
+        let mediaType: MediaType
         let cameraLabel: String
     }
 
@@ -67,19 +68,24 @@ final class CameraLabelFixtureRegressionTests: XCTestCase {
         // before/after diff to hand-maintain here: it holds regardless of
         // which fixtures happen to be present locally.
         Self.assertKnownMapping(
-            labeled, pathFragment: "DJI_20260523", rawCode: "fc8482", expectedLabelSubstring: "mini4-pro"
+            labeled, pathFragment: "DJI_20260523", rawCode: "fc8482", expectedLabelSubstring: "mini4-pro",
+            expectBothMediaTypes: true
         )
         Self.assertKnownMapping(
-            labeled, pathFragment: "DJI_20240126", rawCode: "pp-101", expectedLabelSubstring: "osmopocket3"
+            labeled, pathFragment: "DJI_20240126", rawCode: "pp-101", expectedLabelSubstring: "osmopocket3",
+            expectBothMediaTypes: true
         )
         Self.assertKnownMapping(
-            labeled, pathFragment: "20240809_16", rawCode: "sm-a546b", expectedLabelSubstring: "galaxy-a54-5g"
+            labeled, pathFragment: "20240809_16", rawCode: "sm-a546b", expectedLabelSubstring: "galaxy-a54-5g",
+            expectBothMediaTypes: true
         )
         Self.assertKnownMapping(
-            labeled, pathFragment: "DJI_202402", rawCode: "ac003", expectedLabelSubstring: "osmoaction4"
+            labeled, pathFragment: "DJI_202402", rawCode: "ac003", expectedLabelSubstring: "osmoaction4",
+            expectBothMediaTypes: true
         )
         Self.assertKnownMapping(
-            labeled, pathFragment: "DJI_20260613", rawCode: "ac006", expectedLabelSubstring: "osmoaction6"
+            labeled, pathFragment: "DJI_20260613", rawCode: "ac006", expectedLabelSubstring: "osmoaction6",
+            expectBothMediaTypes: false
         )
     }
 
@@ -94,7 +100,9 @@ final class CameraLabelFixtureRegressionTests: XCTestCase {
 
         var results: [URL] = []
         while let url = enumerator.nextObject() as? URL {
-            guard !url.path.contains("/E2E_EXISTING_HDD_") else { continue }
+            guard !url.path.contains("/E2E_EXISTING_HDD_"),
+                  !url.path.contains("/FAIL_PATHS/")
+            else { continue }
             let ext = url.pathExtension.lowercased()
             guard SourceScannerTraversal.photoExtensions.contains(ext)
                 || SourceScannerTraversal.videoExtensions.contains(ext)
@@ -134,31 +142,50 @@ final class CameraLabelFixtureRegressionTests: XCTestCase {
         }
 
         let inference = Self.seededLabeler.infer(for: candidate)
-        return LabeledFile(relativePath: relativePath, cameraLabel: inference.cameraLabel)
+        return LabeledFile(relativePath: relativePath, mediaType: candidate.mediaType, cameraLabel: inference.cameraLabel)
     }
 
-    /// No-op (not a failure) when the subtree isn't present locally -- this
-    /// suite runs against whatever real fixtures happen to be on disk.
     private static func assertKnownMapping(
         _ labeled: [LabeledFile],
         pathFragment: String,
         rawCode: String,
-        expectedLabelSubstring: String
+        expectedLabelSubstring: String,
+        expectBothMediaTypes: Bool = false,
+        file: StaticString = #filePath,
+        line: UInt = #line
     ) {
         let matches = labeled.filter { $0.relativePath.contains(pathFragment) }
+        XCTAssertFalse(matches.isEmpty, "Expected at least one fixture matching '\(pathFragment)'", file: file, line: line)
         guard !matches.isEmpty else { return }
 
-        for file in matches {
+        for entry in matches {
             XCTAssertFalse(
-                file.cameraLabel.contains(rawCode),
-                "\(file.relativePath) resolved to a label leaking the raw model code: \(file.cameraLabel)"
+                entry.cameraLabel.contains(rawCode),
+                "\(entry.relativePath) resolved to a label leaking the raw model code: \(entry.cameraLabel)",
+                file: file,
+                line: line
+            )
+            XCTAssertTrue(
+                entry.cameraLabel.contains(expectedLabelSubstring),
+                "\(entry.relativePath) expected label containing '\(expectedLabelSubstring)', got '\(entry.cameraLabel)'",
+                file: file,
+                line: line
             )
         }
 
-        XCTAssertTrue(
-            matches.contains { $0.cameraLabel.contains(expectedLabelSubstring) },
-            "expected at least one file matching '\(pathFragment)' to resolve to a label containing "
-                + "'\(expectedLabelSubstring)', got: \(matches.map(\.cameraLabel))"
-        )
+        if expectBothMediaTypes {
+            XCTAssertTrue(
+                matches.contains { $0.mediaType == .photo },
+                "Expected at least one photo fixture matching '\(pathFragment)'",
+                file: file,
+                line: line
+            )
+            XCTAssertTrue(
+                matches.contains { $0.mediaType == .video },
+                "Expected at least one video fixture matching '\(pathFragment)'",
+                file: file,
+                line: line
+            )
+        }
     }
 }

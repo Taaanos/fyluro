@@ -32,8 +32,10 @@ final class SourceScanMetadataCacheBenchmarkTests: XCTestCase {
     ]
 
     private var batchRoot: URL!
+    private var linkedCount = 0
 
     override func setUpWithError() throws {
+        linkedCount = 0
         let fixturesRoot: URL
         if let override = ProcessInfo.processInfo.environment["FYLURO_TESTING_FIXTURES"], !override.isEmpty {
             fixturesRoot = URL(fileURLWithPath: override, isDirectory: true)
@@ -56,18 +58,19 @@ final class SourceScanMetadataCacheBenchmarkTests: XCTestCase {
         // directory: instant, no extra disk usage, identical bytes/inode, so
         // metadata resolution behaves exactly as it would against the
         // original file.
-        var linkedAny = false
         for relativePath in Self.batchRelativePaths {
             let source = fixturesRoot.appendingPathComponent(relativePath)
             guard FileManager.default.fileExists(atPath: source.path) else {
                 continue
             }
             let destination = batchRoot.appendingPathComponent((relativePath as NSString).lastPathComponent)
-            if (try? FileManager.default.linkItem(at: source, to: destination)) != nil {
-                linkedAny = true
+            if FileManager.default.fileExists(atPath: destination.path) {
+                continue
             }
+            try FileManager.default.linkItem(at: source, to: destination)
+            linkedCount += 1
         }
-        guard linkedAny else {
+        guard linkedCount > 0 else {
             throw XCTSkip("None of the expected fixture files are present under \(fixturesRoot.path)")
         }
     }
@@ -79,19 +82,23 @@ final class SourceScanMetadataCacheBenchmarkTests: XCTestCase {
     }
 
     func testCacheWarmedDeepScanIsFasterThanColdDeepScanForKnownCameraBatch() throws {
-        let coldElapsed = Self.elapsed {
-            _ = try? SourceScanner().scan(sourceRoot: batchRoot, mode: .deep)
+        let (coldElapsed, coldSummary) = try Self.measure {
+            try SourceScanner().scan(sourceRoot: batchRoot, mode: .deep)
         }
 
         let cache = InMemorySourceScanMetadataCache()
-        _ = try SourceScanner().scan(sourceRoot: batchRoot, mode: .preview, metadataCache: cache)
+        let previewSummary = try SourceScanner().scan(sourceRoot: batchRoot, mode: .preview, metadataCache: cache)
 
-        let warmElapsed = Self.elapsed {
-            _ = try? SourceScanner().scan(sourceRoot: batchRoot, mode: .deep, metadataCache: cache)
+        let (warmElapsed, warmSummary) = try Self.measure {
+            try SourceScanner().scan(sourceRoot: batchRoot, mode: .deep, metadataCache: cache)
         }
 
-        print("known-camera batch (\(Self.batchRelativePaths.count) candidates): cold deep=\(coldElapsed)s, cache-warmed deep=\(warmElapsed)s")
+        print("known-camera batch (\(linkedCount) candidates): cold deep=\(coldElapsed)s, cache-warmed deep=\(warmElapsed)s")
 
+        XCTAssertEqual(coldSummary.candidates.count, linkedCount)
+        XCTAssertTrue(coldSummary.errors.isEmpty)
+        XCTAssertEqual(previewSummary.candidates.count, linkedCount)
+        XCTAssertEqual(warmSummary, coldSummary, "cache-warmed deep scan should return an identical ScanSummary")
         XCTAssertLessThan(warmElapsed, coldElapsed, "a cache-warmed deep scan should be faster than a cold one for known-camera files")
         // Generous ceiling, not a tight ratio: real machine load varies, but
         // a warmed scan skipping AVFoundation/box-walk entirely for every
@@ -107,21 +114,23 @@ final class SourceScanMetadataCacheBenchmarkTests: XCTestCase {
     /// the ingest-start case above -- this is confirming "no regression,"
     /// not measuring a speedup.
     func testPreviewPassWithCachingIsNotMeaningfullySlowerThanWithoutIt() throws {
-        let withoutCache = Self.elapsed {
-            _ = try? SourceScanner().scan(sourceRoot: batchRoot, mode: .preview)
+        let (withoutCache, withoutCacheSummary) = try Self.measure {
+            try SourceScanner().scan(sourceRoot: batchRoot, mode: .preview)
         }
-        let withCache = Self.elapsed {
-            _ = try? SourceScanner().scan(sourceRoot: batchRoot, mode: .preview, metadataCache: InMemorySourceScanMetadataCache())
+        let (withCache, withCacheSummary) = try Self.measure {
+            try SourceScanner().scan(sourceRoot: batchRoot, mode: .preview, metadataCache: InMemorySourceScanMetadataCache())
         }
 
         print("preview pass: without cache=\(withoutCache)s, with cache=\(withCache)s")
 
+        XCTAssertEqual(withoutCacheSummary.candidates.count, linkedCount)
+        XCTAssertEqual(withCacheSummary, withoutCacheSummary, "cached preview scan should return an identical ScanSummary")
         XCTAssertLessThan(withCache, withoutCache + 0.5, "populating the cache during preview should not add meaningful overhead")
     }
 
-    private static func elapsed(_ body: () -> Void) -> TimeInterval {
+    private static func measure<T>(_ body: () throws -> T) rethrows -> (TimeInterval, T) {
         let start = Date()
-        body()
-        return Date().timeIntervalSince(start)
+        let value = try body()
+        return (Date().timeIntervalSince(start), value)
     }
 }

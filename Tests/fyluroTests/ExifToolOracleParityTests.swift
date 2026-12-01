@@ -99,6 +99,7 @@ final class ExifToolOracleParityTests: XCTestCase {
         }
 
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: Self.snapshotURL))
+        XCTAssertFalse(snapshot.entries.isEmpty, "Oracle snapshot must not be empty")
         XCTAssertEqual(
             snapshot.exiftoolVersion, Self.pinnedExifToolVersion,
             "exiftool version drift: snapshot from \(snapshot.exiftoolVersion), pin is "
@@ -210,6 +211,7 @@ final class ExifToolOracleParityTests: XCTestCase {
                 + "conflicts=\(conflicts.count)"
         )
 
+        XCTAssertGreaterThan(bothResolved, 0, "Expected at least one fixture resolved by both Fyluro and exiftool")
         XCTAssertTrue(conflicts.isEmpty, "Conflicting identities vs exiftool:\n" + conflicts.joined(separator: "\n"))
     }
 
@@ -317,19 +319,54 @@ final class ExifToolOracleParityTests: XCTestCase {
         process.arguments = [script.path, "-@", argfile.path]
         process.currentDirectoryURL = script.deletingLastPathComponent()
         let stdout = Pipe()
+        let stderr = Pipe()
         process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
+        process.standardError = stderr
         try process.run()
-        let output = stdout.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        // exiftool exits non-zero when any file carries none of the
-        // requested tags; its JSON output is still valid, so parse whatever
-        // came back instead of gating on the exit code.
 
-        guard !output.isEmpty,
-              let rows = try JSONSerialization.jsonObject(with: output) as? [[String: Any]]
-        else {
-            return [:]
+        let readGroup = DispatchGroup()
+        var output = Data()
+        var errorOutput = Data()
+
+        readGroup.enter()
+        DispatchQueue.global().async {
+            output = stdout.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+        readGroup.enter()
+        DispatchQueue.global().async {
+            errorOutput = stderr.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        readGroup.wait()
+        process.waitUntilExit()
+
+        guard process.terminationStatus == 0 else {
+            let stderrText = String(data: errorOutput, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw NSError(
+                domain: "ExifToolOracleParityTests",
+                code: Int(process.terminationStatus),
+                userInfo: [
+                    NSLocalizedDescriptionKey: "exiftool exited with status \(process.terminationStatus): \(stderrText)",
+                ]
+            )
+        }
+
+        guard !output.isEmpty else {
+            throw NSError(
+                domain: "ExifToolOracleParityTests",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "exiftool produced empty stdout"]
+            )
+        }
+
+        guard let rows = try JSONSerialization.jsonObject(with: output) as? [[String: Any]] else {
+            throw NSError(
+                domain: "ExifToolOracleParityTests",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "exiftool JSON output was not an array of objects"]
+            )
         }
 
         var entries: [String: Snapshot.Entry] = [:]

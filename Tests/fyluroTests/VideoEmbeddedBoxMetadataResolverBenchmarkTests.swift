@@ -38,16 +38,24 @@ final class VideoEmbeddedBoxMetadataResolverBenchmarkTests: XCTestCase {
         else {
             throw XCTSkip("GoPro fixture not present under \(fixturesRoot.path)")
         }
-        let sizeBytes = (try? FileManager.default.attributesOfItem(atPath: path.path)[.size] as? NSNumber)?.int64Value ?? 0
+        let attributes = try FileManager.default.attributesOfItem(atPath: path.path)
+        let sizeBytes = (attributes[.size] as? NSNumber)?.int64Value ?? 0
         guard sizeBytes >= 10_000_000 else {
             throw XCTSkip("Large GoPro fixture (>= 10 MB) required for blind-scan speedup benchmark")
         }
 
-        let boxWalkElapsed = Self.elapsed { Self.extract(from: path, vendorAtomDecoders: Self.currentVendorAtomDecoders) }
-        let blindScanElapsed = Self.elapsed { Self.extract(from: path, vendorAtomDecoders: [:]) }
+        let (boxWalkElapsed, boxWalkMeta) = Self.measure {
+            Self.extract(from: path, vendorAtomDecoders: Self.currentVendorAtomDecoders)
+        }
+        let (blindScanElapsed, blindScanMeta) = Self.measure {
+            Self.extract(from: path, vendorAtomDecoders: [:])
+        }
 
         print("GoPro large file: box-walk=\(boxWalkElapsed)s, blind-scan=\(blindScanElapsed)s")
 
+        XCTAssertEqual(boxWalkMeta.cameraMake, "GoPro")
+        XCTAssertFalse((boxWalkMeta.cameraModel ?? "").isEmpty)
+        XCTAssertTrue(blindScanMeta.cameraMake != nil || blindScanMeta.cameraModel != nil)
         XCTAssertLessThan(boxWalkElapsed, 0.5, "box-walk path should resolve in well under a second regardless of file size")
         XCTAssertLessThan(boxWalkElapsed, blindScanElapsed, "box-walk path should be faster than the blind scan it replaces")
     }
@@ -69,11 +77,17 @@ final class VideoEmbeddedBoxMetadataResolverBenchmarkTests: XCTestCase {
             throw XCTSkip("Insta360 fixture not present under \(fixturesRoot.path)")
         }
 
-        let withBoxWalkAttempt = Self.elapsed { Self.extract(from: path, vendorAtomDecoders: Self.currentVendorAtomDecoders) }
-        let blindScanOnly = Self.elapsed { Self.extract(from: path, vendorAtomDecoders: [:]) }
+        let (withBoxWalkAttempt, withBoxWalkMeta) = Self.measure {
+            Self.extract(from: path, vendorAtomDecoders: Self.currentVendorAtomDecoders)
+        }
+        let (blindScanOnly, blindScanMeta) = Self.measure {
+            Self.extract(from: path, vendorAtomDecoders: [:])
+        }
 
         print("Insta360 (no vendor atom): with-box-walk-attempt=\(withBoxWalkAttempt)s, blind-scan-only=\(blindScanOnly)s")
 
+        XCTAssertFalse((withBoxWalkMeta.cameraModel ?? "").isEmpty)
+        XCTAssertEqual(withBoxWalkMeta.cameraModel, blindScanMeta.cameraModel)
         // The box walk itself is a handful of cheap header reads; allow a
         // generous fixed overhead budget rather than a tight ratio, since
         // both times are already dominated by the same slow blind scan.
@@ -92,21 +106,33 @@ final class VideoEmbeddedBoxMetadataResolverBenchmarkTests: XCTestCase {
             "iphone 13 pro/IMG_8249.MOV",
         ]
 
+        var testedCount = 0
         for relativePath in candidates {
             let path = fixturesRoot.appendingPathComponent(relativePath)
             guard FileManager.default.fileExists(atPath: path.path) else {
                 continue
             }
-            let elapsed = Self.elapsed { Self.extract(from: path, vendorAtomDecoders: Self.currentVendorAtomDecoders) }
+            let (elapsed, metadata) = Self.measure {
+                Self.extract(from: path, vendorAtomDecoders: Self.currentVendorAtomDecoders)
+            }
+            testedCount += 1
             print("\(relativePath): \(elapsed)s")
+            XCTAssertTrue(
+                metadata.cameraMake != nil || metadata.cameraModel != nil,
+                "\(relativePath) resolved empty camera metadata"
+            )
             XCTAssertLessThan(elapsed, 1.0, "\(relativePath) took \(elapsed)s")
+        }
+
+        guard testedCount > 0 else {
+            throw XCTSkip("None of the expected video fixtures are present under \(fixturesRoot.path)")
         }
     }
 
-    private static func elapsed(_ body: () -> Void) -> TimeInterval {
+    private static func measure<T>(_ body: () throws -> T) rethrows -> (TimeInterval, T) {
         let start = Date()
-        body()
-        return Date().timeIntervalSince(start)
+        let value = try body()
+        return (Date().timeIntervalSince(start), value)
     }
 
     private static var currentVendorAtomDecoders: [String: VideoVendorAtomDecoder] {
