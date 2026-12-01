@@ -60,7 +60,7 @@ final class DestinationPathPlannerTests: XCTestCase {
         XCTAssertEqual(plan.files[1].finalPath, "/dest/_unsorted/unknown-camera/Videos/CLIP_0001.MP4")
     }
 
-    func testPlanUsesFlatAudioBucketIgnoringCameraLabelAndMediaTypeFolder() {
+    func testPlanUsesFlatAudioBucketIgnoringCameraLabelAndMediaTypeFolder() throws {
         let audio = makeAudioCandidate(
             absolutePath: "/source/DCIM/iphone recording.m4a",
             relativePath: "DCIM/iphone recording.m4a",
@@ -71,16 +71,15 @@ final class DestinationPathPlannerTests: XCTestCase {
             destRoot: URL(fileURLWithPath: "/dest", isDirectory: true),
             sessionID: "session-audio",
             files: [
-                // cameraLabel is set (as CameraLabeler would for an audio
-                // candidate) but must not appear in the final path -- audio's
-                // v1 flat bucket is a fixed "audio" folder, not <camera>/<media>.
-                .init(candidate: audio, cameraLabel: "audio", sourceHash: "audio-hash"),
+                // Pass a non-"audio" label to prove audio's v1 flat bucket
+                // ignores cameraLabel and uses the fixed "audio" folder.
+                .init(candidate: audio, cameraLabel: "zoom-h6", sourceHash: "audio-hash"),
             ]
         )
 
-        let item = try? XCTUnwrap(plan.files.first)
-        XCTAssertEqual(item?.finalPath, "/dest/2024/202402/audio/iphone recording.m4a")
-        XCTAssertEqual(item?.stagingPath, "/dest/_ingest_staging/session-audio/2024/202402/audio/iphone recording.m4a")
+        let item = try XCTUnwrap(plan.files.first)
+        XCTAssertEqual(item.finalPath, "/dest/2024/202402/audio/iphone recording.m4a")
+        XCTAssertEqual(item.stagingPath, "/dest/_ingest_staging/session-audio/2024/202402/audio/iphone recording.m4a")
     }
 
     func testPlanRoutesAudioWithoutCaptureDateToUnsortedFlatBucket() {

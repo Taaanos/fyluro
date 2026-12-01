@@ -107,20 +107,24 @@ final class ReceiptBasedDestinationMemoryTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: receiptsB.path)
 
         let memory = ReceiptBasedDestinationMemory(fileManager: .default)
-        let remembered = memory.loadLastDestinationPath(from: [
-            .init(path: volumeA.path, hasDCIM: false, isRemovable: false),
-            .init(path: volumeB.path, hasDCIM: false, isRemovable: false),
-        ])
+        let volumeInfoA = MountedVolume(path: volumeA.path, hasDCIM: false, isRemovable: false)
+        let volumeInfoB = MountedVolume(path: volumeB.path, hasDCIM: false, isRemovable: false)
 
-        XCTAssertEqual(remembered, volumeB.path)
+        let rememberedNewerFirst = memory.loadLastDestinationPath(from: [volumeInfoB, volumeInfoA])
+        XCTAssertEqual(rememberedNewerFirst, volumeB.path)
+
+        let rememberedNewerLast = memory.loadLastDestinationPath(from: [volumeInfoA, volumeInfoB])
+        XCTAssertEqual(rememberedNewerLast, volumeB.path)
     }
 }
 
 final class VolumesWatcherTests: XCTestCase {
     func testWatcherReturnsNewLikelyCardOutsideBaseline() throws {
+        let existing = MountedVolume(path: "/Volumes/Existing", hasDCIM: true, isRemovable: true)
+        let newCard = MountedVolume(path: "/Volumes/SD_NEW", hasDCIM: true, isRemovable: true)
         let inspector = SequencedLikelyInspector(sequences: [
-            [],
-            [.init(path: "/Volumes/SD_NEW", hasDCIM: true, isRemovable: true)],
+            [existing],
+            [existing, newCard],
         ])
         var current = Date(timeIntervalSince1970: 0)
         let watcher = VolumesWatcher(

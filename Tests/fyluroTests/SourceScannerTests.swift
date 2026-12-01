@@ -44,10 +44,14 @@ final class SourceScannerTests: XCTestCase {
     }
 
     func testScanIncludesMediaInsidePackageDirectories() throws {
-        let packageURL = tempRoot.appendingPathComponent("PRIVATE/AVCHD", isDirectory: true)
+        var packageURL = tempRoot.appendingPathComponent("PRIVATE/AVCHD", isDirectory: true)
         try FileManager.default.createDirectory(at: packageURL, withIntermediateDirectories: true)
-        try FileManager.default.setAttributes([.extensionHidden: true], ofItemAtPath: packageURL.path)
+        var packageValues = URLResourceValues()
+        packageValues.isPackage = true
+        try packageURL.setResourceValues(packageValues)
         try createFile(path: "PRIVATE/AVCHD/BDMV/STREAM/00000.MTS", bytes: 42)
+
+        XCTAssertEqual(try packageURL.resourceValues(forKeys: [.isPackageKey]).isPackage, true)
 
         let summary = try SourceScanner().scan(sourceRoot: tempRoot)
 
