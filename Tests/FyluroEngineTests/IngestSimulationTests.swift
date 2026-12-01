@@ -204,10 +204,12 @@ final class IngestSimulationTests: XCTestCase {
     /// Combines destination receipt append failure (triggering local fallback failover)
     /// with copy/verify/commit failures and cancels.
     func testSeededCombinedFaultsWithReceiptFailover() throws {
+        var failoverCount = 0
         for offset in 0..<15 {
             let seed = UInt64(0xF440_0000) &+ UInt64(offset)
-            try runSeededScenario(seed: seed, mode: .combinedReceiptFailover)
+            failoverCount += try runSeededScenario(seed: seed, mode: .combinedReceiptFailover)
         }
+        XCTAssertGreaterThan(failoverCount, 0, "Expected at least one seed to trigger receipt failover")
     }
 
     /// Verifies overlap preflight (ROL-6 Section 11, I-1, I-9) rejects source==dest,
@@ -288,6 +290,11 @@ final class IngestSimulationTests: XCTestCase {
         case duplicateAtFirstPlannedFinal
     }
 
+    private struct RunOutcome {
+        let result: IngestSessionResult
+        let externalWrites: [IngestInvariantOracle.ExternalLibraryWrite]
+    }
+
     private struct GeneratedCard {
         let sourceURL: URL
         let destURL: URL
@@ -296,11 +303,13 @@ final class IngestSimulationTests: XCTestCase {
         let symlinkSecretHashes: Set<String>
     }
 
-    private func runSeededScenario(seed: UInt64, mode: ScenarioMode) throws {
+    @discardableResult
+    private func runSeededScenario(seed: UInt64, mode: ScenarioMode) throws -> Int {
         var rng = SeededRNG(seed: seed)
         let card = try generateCardAndDestination(seed: seed, rng: &rng)
         let baseScheme = randomPathScheme(rng: &rng)
         let medium = rng.pick([DestinationMediumType.rotationalHDD, .solidState, .unknown])
+        var failoverCount = 0
 
         switch mode {
         case .mixed:
@@ -316,7 +325,7 @@ final class IngestSimulationTests: XCTestCase {
                 let cancelTrigger: CancelTrigger = dryRun ? .none : randomCancelTrigger(rng: &rng, maxFiles: max(1, card.readableFileCount))
                 let raceMode: ConcurrentRaceMode = dryRun ? .none : randomRaceMode(rng: &rng)
 
-                _ = try executeAndVerifyRun(
+                let outcome = try executeAndVerifyRun(
                     seed: seed,
                     runIndex: runIndex,
                     card: card,
@@ -332,6 +341,9 @@ final class IngestSimulationTests: XCTestCase {
                     raceMode: raceMode,
                     rng: &rng
                 )
+                if outcome.result.receiptSink == ReceiptSink.Kind.localFallback.rawValue {
+                    failoverCount += 1
+                }
             }
 
         case .faultRecoverRerun:
@@ -373,7 +385,7 @@ final class IngestSimulationTests: XCTestCase {
                 rng: &rng
             )
             if card.readableFileCount > 0 {
-                XCTAssertEqual(run1.finalStatus, "aborted", "[seed=\(seed)] run 1 expected aborted")
+                XCTAssertEqual(run1.result.finalStatus, "aborted", "[seed=\(seed)] run 1 expected aborted")
             }
 
             // Run 2: clean recovery run on the same destination.
@@ -393,7 +405,7 @@ final class IngestSimulationTests: XCTestCase {
                 raceMode: .none,
                 rng: &rng
             )
-            XCTAssertEqual(run2.finalStatus, "completed", "[seed=\(seed)] recovery run 2 expected completed")
+            XCTAssertEqual(run2.result.finalStatus, "completed", "[seed=\(seed)] recovery run 2 expected completed")
 
             // Run 3: idempotent rerun on the same destination.
             let run3 = try executeAndVerifyRun(
@@ -412,11 +424,11 @@ final class IngestSimulationTests: XCTestCase {
                 raceMode: .none,
                 rng: &rng
             )
-            XCTAssertEqual(run3.finalStatus, "completed", "[seed=\(seed)] rerun 3 expected completed")
-            XCTAssertEqual(run3.counts.committed, 0, "[seed=\(seed)] rerun 3 committed unexpected new files")
+            XCTAssertEqual(run3.result.finalStatus, "completed", "[seed=\(seed)] rerun 3 expected completed")
+            XCTAssertEqual(run3.result.counts.committed, 0, "[seed=\(seed)] rerun 3 committed unexpected new files")
             if card.readableFileCount > 0 {
                 XCTAssertEqual(
-                    run3.idempotency.classification,
+                    run3.result.idempotency.classification,
                     "idempotent_rerun",
                     "[seed=\(seed)] rerun 3 expected idempotent_rerun"
                 )
@@ -424,7 +436,7 @@ final class IngestSimulationTests: XCTestCase {
 
         case .concurrentCollision:
             let race: ConcurrentRaceMode = rng.nextBool() ? .conflictAtFirstPlannedFinal : .duplicateAtFirstPlannedFinal
-            let result = try executeAndVerifyRun(
+            let run1 = try executeAndVerifyRun(
                 seed: seed,
                 runIndex: 1,
                 card: card,
@@ -440,14 +452,34 @@ final class IngestSimulationTests: XCTestCase {
                 raceMode: race,
                 rng: &rng
             )
-            XCTAssertEqual(result.finalStatus, "completed", "[seed=\(seed)] concurrent race run expected completed")
+            XCTAssertEqual(run1.result.finalStatus, "completed", "[seed=\(seed)] concurrent race run expected completed")
+            XCTAssertFalse(run1.externalWrites.isEmpty, "[seed=\(seed)] concurrent race run 1 expected external destination write")
+            switch race {
+            case .none:
+                break
+            case .conflictAtFirstPlannedFinal:
+                XCTAssertGreaterThanOrEqual(run1.result.counts.conflictsRenamed, 1, "[seed=\(seed)] run 1 expected conflict rename")
+            case .duplicateAtFirstPlannedFinal:
+                XCTAssertGreaterThanOrEqual(run1.result.counts.duplicateNotCopied, 1, "[seed=\(seed)] run 1 expected duplicate skip")
+            }
 
-            // Second pass after a race must stay safe and never overwrite.
-            _ = try executeAndVerifyRun(
+            // Second pass with a distinct layout so planned paths are fresh and a real race occurs.
+            let alternateLayout: PathChronologicalLayout
+            switch baseScheme.chronologicalLayout {
+            case .yearYearMonthCompact: alternateLayout = .yearMonthNested
+            case .yearMonthNested: alternateLayout = .yearOnly
+            case .yearOnly: alternateLayout = .yearYearMonthCompact
+            }
+            let run2Scheme = ImportPathScheme(
+                chronologicalLayout: alternateLayout,
+                includeCameraFolder: baseScheme.includeCameraFolder,
+                splitPhotoCompression: baseScheme.splitPhotoCompression
+            )
+            let run2 = try executeAndVerifyRun(
                 seed: seed,
                 runIndex: 2,
                 card: card,
-                scheme: baseScheme,
+                scheme: run2Scheme,
                 medium: medium,
                 dryRun: false,
                 writePDF: true,
@@ -459,6 +491,9 @@ final class IngestSimulationTests: XCTestCase {
                 raceMode: .conflictAtFirstPlannedFinal,
                 rng: &rng
             )
+            XCTAssertEqual(run2.result.finalStatus, "completed", "[seed=\(seed)] concurrent race run 2 expected completed")
+            XCTAssertFalse(run2.externalWrites.isEmpty, "[seed=\(seed)] concurrent race run 2 expected external destination write")
+            XCTAssertGreaterThanOrEqual(run2.result.counts.conflictsRenamed, 1, "[seed=\(seed)] run 2 expected conflict rename")
 
         case .combinedReceiptFailover:
             var fault = IngestFaultInjection(
@@ -477,8 +512,11 @@ final class IngestSimulationTests: XCTestCase {
             default:
                 break
             }
+            if case .onPlanPhase = cancelTrigger {
+                fault.receiptFailDestinationAppendAtEventIndex = rng.nextInt(in: 2...3)
+            }
 
-            _ = try executeAndVerifyRun(
+            let outcome = try executeAndVerifyRun(
                 seed: seed,
                 runIndex: 1,
                 card: card,
@@ -494,7 +532,12 @@ final class IngestSimulationTests: XCTestCase {
                 raceMode: .none,
                 rng: &rng
             )
+            if outcome.result.receiptSink == ReceiptSink.Kind.localFallback.rawValue {
+                failoverCount += 1
+            }
         }
+
+        return failoverCount
     }
 
     @discardableResult
@@ -513,7 +556,7 @@ final class IngestSimulationTests: XCTestCase {
         cancelTrigger: CancelTrigger,
         raceMode: ConcurrentRaceMode,
         rng: inout SeededRNG
-    ) throws -> IngestSessionResult {
+    ) throws -> RunOutcome {
         let sessionID = String(format: "sim-%@-%016llx-r%d-%04x", invocationTag, seed, runIndex, rng.nextInt(in: 0...0xFFFF))
         let request = IngestRequest(
             sessionID: sessionID,
@@ -658,7 +701,7 @@ final class IngestSimulationTests: XCTestCase {
             expectedSymlinkTargetsOutsideSource: card.symlinkSecretHashes
         ))
 
-        return result
+        return RunOutcome(result: result, externalWrites: tracker.recordedExternalWrites)
     }
 
     // MARK: - Seeded Generators
@@ -720,7 +763,10 @@ final class IngestSimulationTests: XCTestCase {
                     dateTimeOriginal: exifDate,
                     seedByte: UInt8((idx &* 37 &+ Int(seed & 0xFF)) & 0xFF)
                 )
-                try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: fileURL.path)
+                try FileManager.default.setAttributes(
+                    [.creationDate: mtime.addingTimeInterval(-3600), .modificationDate: mtime],
+                    ofItemAtPath: fileURL.path
+                )
                 readableCount += 1
                 if firstPhotoBytes == nil {
                     firstPhotoBytes = try Data(contentsOf: fileURL)
@@ -731,7 +777,10 @@ final class IngestSimulationTests: XCTestCase {
                     let xmpURL = folder.appendingPathComponent(String(format: "IMG_%04d.XMP", idx), isDirectory: false)
                     let xmpBytes = Data("<x:xmpmeta><seed>\(seed)-\(idx)</seed></x:xmpmeta>".utf8)
                     try xmpBytes.write(to: xmpURL)
-                    try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: xmpURL.path)
+                    try FileManager.default.setAttributes(
+                        [.creationDate: mtime.addingTimeInterval(-3600), .modificationDate: mtime],
+                        ofItemAtPath: xmpURL.path
+                    )
                     readableCount += 1
                 }
 
@@ -740,7 +789,10 @@ final class IngestSimulationTests: XCTestCase {
                 let filename = String(format: "SHOT_%04d.PNG", idx)
                 let fileURL = folder.appendingPathComponent(filename, isDirectory: false)
                 try writeTinyPNG(to: fileURL, seedByte: UInt8((idx &* 53) & 0xFF))
-                try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: fileURL.path)
+                try FileManager.default.setAttributes(
+                    [.creationDate: mtime.addingTimeInterval(-3600), .modificationDate: mtime],
+                    ofItemAtPath: fileURL.path
+                )
                 readableCount += 1
 
             case 2:
@@ -748,7 +800,10 @@ final class IngestSimulationTests: XCTestCase {
                 let filename = String(format: "RAW_%04d.DNG", idx)
                 let fileURL = folder.appendingPathComponent(filename, isDirectory: false)
                 try rng.nextBytes(count: rng.nextInt(in: 256...2048)).write(to: fileURL)
-                try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: fileURL.path)
+                try FileManager.default.setAttributes(
+                    [.creationDate: mtime.addingTimeInterval(-3600), .modificationDate: mtime],
+                    ofItemAtPath: fileURL.path
+                )
                 readableCount += 1
 
             case 3:
@@ -756,13 +811,19 @@ final class IngestSimulationTests: XCTestCase {
                 let stem = String(format: "CLIP_%04d", idx)
                 let videoURL = folder.appendingPathComponent("\(stem).MP4", isDirectory: false)
                 try rng.nextBytes(count: rng.nextInt(in: 512...4096)).write(to: videoURL)
-                try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: videoURL.path)
+                try FileManager.default.setAttributes(
+                    [.creationDate: mtime.addingTimeInterval(-3600), .modificationDate: mtime],
+                    ofItemAtPath: videoURL.path
+                )
                 readableCount += 1
                 if rng.nextBool(probabilityPercent: 40) {
                     let sidecarExt = rng.nextBool() ? "SRT" : "WAV"
                     let sidecarURL = folder.appendingPathComponent("\(stem).\(sidecarExt)", isDirectory: false)
                     try rng.nextBytes(count: 256).write(to: sidecarURL)
-                    try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: sidecarURL.path)
+                    try FileManager.default.setAttributes(
+                        [.creationDate: mtime.addingTimeInterval(-3600), .modificationDate: mtime],
+                        ofItemAtPath: sidecarURL.path
+                    )
                     readableCount += 1
                 }
 
@@ -771,7 +832,10 @@ final class IngestSimulationTests: XCTestCase {
                 let ext = rng.nextBool() ? "M4A" : "WAV"
                 let audioURL = audioDir.appendingPathComponent(String(format: "VOICE_%04d.\(ext)", idx), isDirectory: false)
                 try rng.nextBytes(count: rng.nextInt(in: 256...2048)).write(to: audioURL)
-                try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: audioURL.path)
+                try FileManager.default.setAttributes(
+                    [.creationDate: mtime.addingTimeInterval(-3600), .modificationDate: mtime],
+                    ofItemAtPath: audioURL.path
+                )
                 readableCount += 1
             }
         }
@@ -784,7 +848,10 @@ final class IngestSimulationTests: XCTestCase {
             let collidingURL = dcimB.appendingPathComponent("IMG_0000.jpg", isDirectory: false)
             if !FileManager.default.fileExists(atPath: collidingURL.path) {
                 try duplicateOrConflict.write(to: collidingURL)
-                try FileManager.default.setAttributes([.modificationDate: sampleMtime], ofItemAtPath: collidingURL.path)
+                try FileManager.default.setAttributes(
+                    [.creationDate: sampleMtime.addingTimeInterval(-3600), .modificationDate: sampleMtime],
+                    ofItemAtPath: collidingURL.path
+                )
                 readableCount += 1
             }
         }

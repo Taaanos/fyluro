@@ -48,7 +48,8 @@ final class DestinationMediumDetectorTests: XCTestCase {
             .appendingPathComponent("missing-a", isDirectory: true)
             .appendingPathComponent("missing-b", isDirectory: true)
 
-        let detected = IOKitDestinationMediumDetector().detectMediumType(at: missingChild)
-        XCTAssertTrue([.rotationalHDD, .solidState, .unknown].contains(detected))
+        let detector = IOKitDestinationMediumDetector()
+        let detected = detector.detectMediumType(at: missingChild)
+        XCTAssertEqual(detected, detector.detectMediumType(at: tempRoot))
     }
 }

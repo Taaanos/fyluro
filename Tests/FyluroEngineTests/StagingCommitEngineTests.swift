@@ -39,14 +39,18 @@ final class StagingCommitEngineTests: XCTestCase {
             sourceHashSHA256: sha256Hex(bytes)
         )
 
-        let simulatedFileManager = SimulatedCrossVolumeMoveFileManager()
         let result = try XCTUnwrap(
-            try StagingCommitEngine(destinationRoot: tempRoot, fileManager: simulatedFileManager).commit(files: [job]).first
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(chunkSize: 256),
+                simulateCrossVolumeRename: true
+            ).commit(files: [job]).first
         )
 
         XCTAssertEqual(result.moveStrategy, .copyThenRemove)
         XCTAssertTrue(FileManager.default.fileExists(atPath: finalPath))
         XCTAssertFalse(FileManager.default.fileExists(atPath: stagingPath))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: finalPath)), bytes)
     }
 
     func testCommitReusesExistingLowercaseMediaDirectoryConsistentlyAcrossManyFilesAndListsBucketOnce() throws {
@@ -376,17 +380,5 @@ private final class DirectoryListingCountingFileManager: FileManager {
     func listingCount(forPath path: String) -> Int {
         let normalized = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
         return listingCounts[normalized] ?? 0
-    }
-}
-
-private final class SimulatedCrossVolumeMoveFileManager: FileManager {
-    private var didInjectCrossVolumeError = false
-
-    override func moveItem(atPath srcPath: String, toPath dstPath: String) throws {
-        if !didInjectCrossVolumeError {
-            didInjectCrossVolumeError = true
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EXDEV), userInfo: nil)
-        }
-        try super.moveItem(atPath: srcPath, toPath: dstPath)
     }
 }

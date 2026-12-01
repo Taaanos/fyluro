@@ -91,14 +91,6 @@ final class IdleSleepAssertionTests: XCTestCase {
         )
     }
 
-    func testSystemIdleSleepAssertionAcquiresAndReleasesOnMacOS() {
-        let manager = SystemIdleSleepAssertionManager()
-        let token = manager.acquire(reason: "Fyluro unit test", logger: NoopIngestLogger())
-        XCTAssertNotNil(token)
-        token?.release()
-        token?.release()
-    }
-
     func testSystemIdleSleepAssertionAcquiresAndEndsProcessActivityOnce() {
         final class Counter: @unchecked Sendable {
             let lock = NSLock()

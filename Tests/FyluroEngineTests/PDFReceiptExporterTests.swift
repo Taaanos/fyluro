@@ -57,6 +57,8 @@ final class PDFReceiptExporterTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         XCTAssertGreaterThan((attributes[.size] as? NSNumber)?.intValue ?? 0, 0)
+        let document = try XCTUnwrap(PDFDocument(url: url))
+        XCTAssertGreaterThanOrEqual(document.pageCount, 1)
     }
 
     func testFooterShowsShortSessionAndPageNumberOnEveryPage() throws {
@@ -230,7 +232,7 @@ final class PDFReceiptExporterTests: XCTestCase {
             "path_scheme": "YYYY/YYYYMM/<Camera>/<Photos|Videos>/<filename>",
             "known_camera_file_count": 3,
             "unknown_camera_file_count": 0,
-            "camera_labels": ["ilce-7cm2": 3],
+            "camera_labels": [["label": "ilce-7cm2", "file_count": 3]],
             "date_range": ["start": "2026-11-22T11:36:24Z", "end": "2026-11-23T19:51:06Z"],
             "per_file_outcomes": outcomes,
         ]
@@ -260,10 +262,12 @@ final class PDFReceiptExporterTests: XCTestCase {
         )
 
         let document = try XCTUnwrap(PDFDocument(url: url))
+        XCTAssertGreaterThan(document.pageCount, 1)
         let pageTexts = (0..<document.pageCount).map { document.page(at: $0)?.string ?? "" }
         let headingPageIndex = pageTexts.firstIndex { $0.contains("Destination Folders") }
         let tablePageIndex = pageTexts.firstIndex { $0.contains("2026/202611/ilce-7cm2/Photos/RAW") }
-        XCTAssertNotNil(headingPageIndex)
+        let headingPage = try XCTUnwrap(headingPageIndex)
+        XCTAssertGreaterThan(headingPage, 0)
         XCTAssertEqual(headingPageIndex, tablePageIndex)
 
         let dryRunURL = try PDFReceiptExporter().write(

@@ -96,6 +96,7 @@ struct StagingCommitEngine {
     private let configuration: Configuration
     private let fileManager: FileManager
     private let mediaTypeDirectoryResolver: MediaTypeDirectoryResolver
+    private let simulateCrossVolumeRename: Bool
     private let onBeforeMove: ((FileJob, String) throws -> Void)?
     private let onCommitted: ((FileResult) -> Void)?
 
@@ -103,6 +104,7 @@ struct StagingCommitEngine {
         destinationRoot: URL,
         configuration: Configuration = Configuration(),
         fileManager: FileManager = .default,
+        simulateCrossVolumeRename: Bool = false,
         onBeforeMove: ((FileJob, String) throws -> Void)? = nil,
         onCommitted: ((FileResult) -> Void)? = nil
     ) {
@@ -110,6 +112,7 @@ struct StagingCommitEngine {
         self.configuration = configuration
         self.fileManager = fileManager
         self.mediaTypeDirectoryResolver = MediaTypeDirectoryResolver(fileManager: fileManager)
+        self.simulateCrossVolumeRename = simulateCrossVolumeRename
         self.onBeforeMove = onBeforeMove
         self.onCommitted = onCommitted
     }
@@ -401,10 +404,11 @@ struct StagingCommitEngine {
         }
 
         #if canImport(Darwin)
-        if renameatx_np(AT_FDCWD, stagingPath, destinationDirFD, destinationFilename, UInt32(RENAME_EXCL)) == 0 {
+        if !simulateCrossVolumeRename,
+           renameatx_np(AT_FDCWD, stagingPath, destinationDirFD, destinationFilename, UInt32(RENAME_EXCL)) == 0 {
             return .rename
         }
-        let renameErr = errno
+        let renameErr = simulateCrossVolumeRename ? EXDEV : errno
         if renameErr == EEXIST {
             throw DestinationExistsRaceError.destinationNowExists
         }
@@ -442,10 +446,11 @@ struct StagingCommitEngine {
         )
         #else
         try checkDestinationEntryAbsentOrFail(in: destinationDirFD, filename: destinationFilename)
-        if renameat(AT_FDCWD, stagingPath, destinationDirFD, destinationFilename) == 0 {
+        if !simulateCrossVolumeRename,
+           renameat(AT_FDCWD, stagingPath, destinationDirFD, destinationFilename) == 0 {
             return .rename
         }
-        let renameErr = errno
+        let renameErr = simulateCrossVolumeRename ? EXDEV : errno
         if renameErr == EEXIST {
             throw DestinationExistsRaceError.destinationNowExists
         }
