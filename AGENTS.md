@@ -7,6 +7,23 @@ User-facing documentation lives in the sibling `fyluro-site` repository (`conten
 Architecture: Fyluro is app-first. The CLI shares the engine as a secondary interface. Some features are app-only.
 Priority: Data integrity (`I-1` to `I-10`) > storage medium safety > raw speed (spec Section 1).
 
+## Non-Negotiable Invariants
+
+Spec Section 3 holds the full wording and known limitations.
+Refer to invariants by ID only. Do not copy full wording into other files.
+Invariant changes require user approval and a spec update in the same commit.
+
+- I-1. Never change the source card.
+- I-2. Never overwrite the library.
+- I-3. Route every file through staging in a fixed order.
+- I-4. Preserve embedded metadata (only exception: Film Mode).
+- I-5. Never disable or skip verification.
+- I-6. Always write the receipt.
+- I-7. Keep evidence on a failed run.
+- I-8. Preserve filesystem dates.
+- I-9. Write only to allowed places.
+- I-10. Lock the path strategy at run start.
+
 ## Work Loop
 
 ### Code or behavior changes
@@ -31,22 +48,19 @@ Priority: Data integrity (`I-1` to `I-10`) > storage medium safety > raw speed (
 - Use a conventional prefix (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`) with scope and intent.
 - Do not add `Co-Authored-By` or other attribution lines.
 
-## Non-Negotiable Invariants
+## Code and Tests
 
-Spec Section 3 holds the full wording and known limitations.
-Refer to invariants by ID only. Do not copy full wording into other files.
-Invariant changes require user approval and a spec update in the same commit.
+- Make every state machine explicit. Define valid states and transitions in code instead of implicit flags.
+- Make every test prove a behavior and provide clear value. Do not add tests that only mirror code or assert trivial defaults.
 
-- I-1. Never change the source card.
-- I-2. Never overwrite the library.
-- I-3. Route every file through staging in a fixed order.
-- I-4. Preserve embedded metadata (only exception: Film Mode).
-- I-5. Never disable or skip verification.
-- I-6. Always write the receipt.
-- I-7. Keep evidence on a failed run.
-- I-8. Preserve filesystem dates.
-- I-9. Write only to allowed places.
-- I-10. Lock the path strategy at run start.
+## Code Comments
+
+Explain why code exists, not what it does.
+Keep or add only:
+- Invariant guards (`I-1` to `I-10`).
+- Hardware and OS workarounds (`F_NOCACHE`, `fsync`, sandboxing, macOS API bugs).
+- Binary layout rules (byte offsets, box types, endianness in metadata decoders).
+- Non-obvious edge cases and regression-test reasons.
 
 ## UI Design
 
@@ -61,15 +75,6 @@ Write all new or edited docs and all chat replies in ASD-STE100:
 - Use active voice and imperative verbs for steps.
 - Use one word for one meaning. Avoid idioms.
 - Do not rewrite old docs without a request.
-
-## Code Comments
-
-Explain why code exists, not what it does.
-Keep or add only:
-- Invariant guards (`I-1` to `I-10`).
-- Hardware and OS workarounds (`F_NOCACHE`, `fsync`, sandboxing, macOS API bugs).
-- Binary layout rules (byte offsets, box types, endianness in metadata decoders).
-- Non-obvious edge cases and regression-test reasons.
 
 ## References (load only when needed)
 
