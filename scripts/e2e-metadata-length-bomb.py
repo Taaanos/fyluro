@@ -90,6 +90,15 @@ def run_variant(binary: Path, fixture_source: Path, label: str, model_length: in
 
         summary = parse_final_json(result.stdout, result.stderr)
         print(f"status: {summary.get('status')} / {summary.get('status_label')}")
+        if len(pdf_files) != 1:
+            raise AssertionError(f"expected exactly 1 PDF summary under dest, found {len(pdf_files)}")
+        pdf_size = pdf_files[0].stat().st_size
+        if not 0 < pdf_size <= 1_048_576:
+            raise AssertionError(f"PDF size {pdf_size} bytes is outside the 1 MiB bound (hostile metadata leaked into the PDF?)")
+        if summary.get("status") != "completed":
+            raise AssertionError(f"expected status=completed, got {summary.get('status')}")
+        if summary.get("counts", {}).get("errors") != 0:
+            raise AssertionError(f"expected errors=0, got {summary.get('counts', {}).get('errors')}")
         committed = summary.get("counts", {}).get("committed")
         print(f"committed: {committed} (baseline {baseline_candidates} + hostile.mp4)")
         if summary.get("status_label") != "VERIFIED":
@@ -108,11 +117,11 @@ def run_variant(binary: Path, fixture_source: Path, label: str, model_length: in
             raise AssertionError("expected hostile.mp4's committed copy to exist under dest")
 
         longest_component = max(
-            (len(part) for path in dest.rglob("*") for part in [path.name] + [p.name for p in path.parents]),
+            (len(part.encode("utf-8")) for path in dest.rglob("*") for part in path.relative_to(dest).parts),
             default=0,
         )
-        print(f"longest single path component created under dest: {longest_component} chars")
-        if longest_component > 128:
+        print(f"longest single path component created under dest: {longest_component} bytes")
+        if not 0 < longest_component <= 128:
             raise AssertionError(
                 f"expected every path component under dest to stay within the 128-byte "
                 f"sanitize() cap, found one at {longest_component} chars"

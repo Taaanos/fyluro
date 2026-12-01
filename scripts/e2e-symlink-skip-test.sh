@@ -25,6 +25,7 @@ fi
 
 release_require_command swift
 release_require_command jq
+release_require_command shasum
 release_enable_swift_local_caches
 
 binary="$RELEASE_REPO_ROOT/.build/debug/fyluro"
@@ -43,6 +44,23 @@ function cleanup() {
 }
 trap cleanup EXIT
 
+# Full state of a tree (I-1): directories, symlinks with their targets, and
+# regular files with size, mtime and SHA-256.
+function write_tree_state() {
+    local root="$1"
+    local output_path="$2"
+    (
+        cd "$root"
+        find . -mindepth 1 -type d | sort
+        find . -type l | sort | while IFS= read -r rel_path; do
+            printf '%s\t->\t%s\n' "$rel_path" "$(readlink "$rel_path")"
+        done
+        find . -type f ! -name '.DS_Store' -print0 | sort -z | while IFS= read -r -d '' rel_path; do
+            printf '%s\t%s\t%s\t%s\n' "$rel_path" "$(stat -f '%z' "$rel_path")" "$(stat -f '%m' "$rel_path")" "$(shasum -a 256 "$rel_path" | awk '{print $1}')"
+        done
+    ) > "$output_path"
+}
+
 mkdir -p "$source_path" "$external_root/outside-dir" "$dest_path"
 
 cp -R "$fixture_card"/. "$source_path"
@@ -56,6 +74,10 @@ ln -s "$external_root/outside-dir" "$source_path/DCIM/linkdir"
 # Real media files only (find -type f does not follow or count symlinks).
 real_media_count="$(find "$source_path" -type f ! -name '.DS_Store' | wc -l | tr -d ' ')"
 [[ "$real_media_count" -gt 0 ]] || release_die "expected at least one real media file in the cloned card"
+source_hashes_expected="$(cd "$source_path" && find . -type f ! -name '.DS_Store' -print0 | xargs -0 shasum -a 256 | awk '{print $1}' | sort)"
+
+write_tree_state "$source_path" "$temp_root/source-before.tsv"
+write_tree_state "$external_root" "$temp_root/external-before.tsv"
 
 release_note "Running ingest with two boundary-escaping symlinks planted in the source..."
 set +e
@@ -75,19 +97,38 @@ candidates="$(print -r -- "$final_json" | jq -r '.counts.candidates')"
 [[ "$candidates" == "$real_media_count" ]] || release_die "symlinks must not be counted as candidates (candidates=$candidates, real=$real_media_count)"
 [[ "$committed" == "$real_media_count" ]] || release_die "all real media must commit; symlinks add nothing (committed=$committed, real=$real_media_count)"
 
-if find "$dest_path" \( -name 'secret.JPG' -o -name 'hidden.JPG' -o -name 'escape.JPG' \) | grep -q .; then
-    release_die "symlink target or link name leaked into the destination library"
-fi
-
-# The source card is left unchanged: both symlinks remain, targets not copied in.
-[[ -L "$source_path/DCIM/escape.JPG" ]] || release_die "source symlink escape.JPG was mutated"
-[[ -L "$source_path/DCIM/linkdir" ]] || release_die "source symlink linkdir was mutated"
-
 receipt_path="$(print -r -- "$final_json" | jq -r '.receipt.path // empty')"
 [[ -n "$receipt_path" && -f "$receipt_path" ]] || release_die "missing receipt path in final summary"
 
-symlink_warning_count="$(grep -c '"category":"symbolic_link_skipped"' "$receipt_path" || true)"
-[[ "$symlink_warning_count" -ge 2 ]] || release_die "expected >=2 symbolic_link_skipped SCAN_WARNING events, got $symlink_warning_count"
-grep -q '"event_type":"SCAN_WARNING"' "$receipt_path" || release_die "receipt missing SCAN_WARNING event"
+# Each check names the exact SCAN_WARNING/SCAN_SUMMARY/SUMMARY event it proves.
+jq -e -s --argjson expected "$real_media_count" '
+    ([.[] | select(.event_type == "SCAN_WARNING" and .phase == "scan" and .data.category == "symbolic_link_skipped")]) as $w
+    | ($w | length) == 2
+      and any($w[]; (.data.path // "") | endswith("escape.JPG"))
+      and any($w[]; (.data.path // "") | endswith("linkdir"))
+      and any(.[]; .event_type == "SCAN_SUMMARY" and .phase == "scan" and .data.warning_count == 2 and .data.error_count == 0 and .data.candidate_count == $expected)
+      and (([.[] | select(.event_type == "SUMMARY")] | last) as $s
+           | $s != null and $s.data.verified_ok == true
+             and $s.data.totals_by_outcome.committed == $expected
+             and $s.data.totals_by_outcome.errors == 0)
+' "$receipt_path" >/dev/null || release_die "receipt lacks exactly 2 symbolic_link_skipped warnings (escape.JPG, linkdir), a matching SCAN_SUMMARY, or a matching SUMMARY"
+
+# Committed files on disk must be exactly the real source files.
+disk_count="$(find "$dest_path" -type f ! -path "$dest_path/_ingest_receipts/*" ! -path "$dest_path/_ingest_staging/*" | wc -l | tr -d ' ')"
+[[ "$disk_count" == "$real_media_count" ]] || release_die "expected $real_media_count committed files on disk, found $disk_count"
+disk_hashes="$(find "$dest_path" -type f ! -path "$dest_path/_ingest_receipts/*" ! -path "$dest_path/_ingest_staging/*" -print0 | xargs -0 shasum -a 256 | awk '{print $1}' | sort)"
+[[ "$disk_hashes" == "$source_hashes_expected" ]] || release_die "committed file hashes differ from the real source file hashes"
+
+if find "$dest_path" \( -name 'secret.JPG' -o -name 'hidden.JPG' -o -name 'escape.JPG' -o -name 'linkdir' \) | grep -q .; then
+    release_die "symlink target or link name leaked into the destination library"
+fi
+
+# I-1: the whole source card, its symlinks and the external targets are unchanged.
+write_tree_state "$source_path" "$temp_root/source-after.tsv"
+write_tree_state "$external_root" "$temp_root/external-after.tsv"
+diff -u "$temp_root/source-before.tsv" "$temp_root/source-after.tsv" >/dev/null || release_die "source card changed during ingest (I-1)"
+diff -u "$temp_root/external-before.tsv" "$temp_root/external-after.tsv" >/dev/null || release_die "symlink targets outside the card changed during ingest"
+[[ -L "$source_path/DCIM/escape.JPG" ]] || release_die "source symlink escape.JPG was mutated"
+[[ -L "$source_path/DCIM/linkdir" ]] || release_die "source symlink linkdir was mutated"
 
 release_note "Deterministic symlink skip-and-warn E2E check passed."

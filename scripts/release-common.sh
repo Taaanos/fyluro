@@ -189,8 +189,18 @@ function release_smoke_assert_receipt_integrity() {
     [[ -n "$receipt_path" ]] || release_die "${label} did not expose a receipt path"
     [[ -f "$receipt_path" ]] || release_die "${label} receipt file missing at $receipt_path"
 
-    grep -q '"event_type":"SESSION_STARTED"' "$receipt_path" || release_die "${label} receipt missing SESSION_STARTED"
-    grep -q '"event_type":"SESSION_FINISHED"' "$receipt_path" || release_die "${label} receipt missing SESSION_FINISHED"
+    # jq -s fails on any malformed NDJSON line, so this also proves the file parses.
+    jq -e -s '
+        length > 0
+        and any(.[]; .event_type == "SESSION_STARTED")
+        and any(.[]; .event_type == "SESSION_FINISHED")
+        and (([.[] | select(.event_type == "SUMMARY")] | last) as $s | ($s != null and $s.data.verified_ok == true))
+    ' "$receipt_path" >/dev/null || release_die "${label} receipt is not valid NDJSON with SESSION_STARTED, SESSION_FINISHED and SUMMARY.verified_ok=true"
+}
+
+function release_smoke_count_library_files() {
+    local dest_path="$1"
+    find "$dest_path" -type f ! -path "$dest_path/_ingest_receipts/*" ! -path "$dest_path/_ingest_staging/*" | wc -l | tr -d ' '
 }
 
 function release_smoke_assert_success_output() {
@@ -235,6 +245,8 @@ function release_smoke_run_first_pass() {
     local binary="$2"
     local source_path="$3"
     local dest_path="$4"
+    local expected_candidates="${5:-}"
+    local expected_committed="${6:-}"
     local output=""
 
     release_note "Running ${label} first-pass ingest..."
@@ -246,6 +258,19 @@ function release_smoke_run_first_pass() {
     final_json="$(release_smoke_extract_final_json "$output")"
 
     release_smoke_assert_success_output "${label} first pass" "$final_json"
+
+    local candidates committed disk_count
+    candidates="$(print -r -- "$final_json" | jq -r '.counts.candidates')"
+    committed="$(print -r -- "$final_json" | jq -r '.counts.committed')"
+    (( committed > 0 )) || release_die "${label} first pass committed no files"
+    if [[ -n "$expected_candidates" ]]; then
+        [[ "$candidates" == "$expected_candidates" ]] || release_die "${label} first pass expected $expected_candidates candidates, got $candidates"
+    fi
+    if [[ -n "$expected_committed" ]]; then
+        [[ "$committed" == "$expected_committed" ]] || release_die "${label} first pass expected $expected_committed committed files, got $committed"
+    fi
+    disk_count="$(release_smoke_count_library_files "$dest_path")"
+    [[ "$disk_count" == "$committed" ]] || release_die "${label} first pass reported $committed committed files but $disk_count exist on disk"
 }
 
 function release_smoke_run_duplicate_rerun() {
@@ -253,6 +278,8 @@ function release_smoke_run_duplicate_rerun() {
     local binary="$2"
     local source_path="$3"
     local dest_path="$4"
+    local expected_candidates="${5:-}"
+    local expected_duplicates="${6:-}"
     local output=""
 
     release_note "Running ${label} duplicate/rerun ingest..."
@@ -267,6 +294,14 @@ function release_smoke_run_duplicate_rerun() {
     [[ "$(print -r -- "$final_json" | jq -r '.counts.duplicate_not_copied')" != "0" ]] || release_die "${label} duplicate/rerun did not detect duplicates"
     [[ "$(print -r -- "$final_json" | jq -r '.idempotency.classification')" == "idempotent_rerun" ]] || release_die "${label} duplicate/rerun did not report idempotent_rerun"
     [[ "$(print -r -- "$final_json" | jq -r '.counts.errors')" == "0" ]] || release_die "${label} duplicate/rerun reported non-zero errors"
+    [[ "$(print -r -- "$final_json" | jq -r '.counts.committed')" == "0" ]] || release_die "${label} duplicate/rerun committed new files"
+    if [[ -n "$expected_candidates" ]]; then
+        [[ "$(print -r -- "$final_json" | jq -r '.counts.candidates')" == "$expected_candidates" ]] || release_die "${label} duplicate/rerun candidate count differs from $expected_candidates"
+    fi
+    if [[ -n "$expected_duplicates" ]]; then
+        [[ "$(print -r -- "$final_json" | jq -r '.counts.duplicate_not_copied')" == "$expected_duplicates" ]] || release_die "${label} duplicate/rerun expected $expected_duplicates duplicates"
+        [[ "$(release_smoke_count_library_files "$dest_path")" == "$expected_duplicates" ]] || release_die "${label} duplicate/rerun changed the library file count"
+    fi
     release_smoke_assert_receipt_integrity "${label} duplicate/rerun" "$final_json"
 }
 
@@ -302,11 +337,12 @@ function release_smoke_run_ingest_fixture_suite() {
     release_smoke_write_source_manifest "$source_one" "$source_one_before"
     release_smoke_write_source_manifest "$source_two" "$source_two_before"
 
-    release_smoke_run_first_pass "SD_CARD1" "$binary" "$source_one" "$dest_one"
-    release_smoke_run_duplicate_rerun "SD_CARD1" "$binary" "$source_one" "$dest_one"
+    # SD_CARD2: 29 candidates plus 3 sidecars (SRT, WAV, XML) = 32 committed files.
+    release_smoke_run_first_pass "SD_CARD1" "$binary" "$source_one" "$dest_one" 11 11
+    release_smoke_run_duplicate_rerun "SD_CARD1" "$binary" "$source_one" "$dest_one" 11 11
 
-    release_smoke_run_first_pass "SD_CARD2" "$binary" "$source_two" "$dest_two"
-    release_smoke_run_duplicate_rerun "SD_CARD2" "$binary" "$source_two" "$dest_two"
+    release_smoke_run_first_pass "SD_CARD2" "$binary" "$source_two" "$dest_two" 29 32
+    release_smoke_run_duplicate_rerun "SD_CARD2" "$binary" "$source_two" "$dest_two" 29 32
 
     release_note "Capturing post-run source manifests..."
     release_smoke_write_source_manifest "$source_one" "$source_one_after"

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -80,25 +81,37 @@ def wait_for_verified_before_commit(receipt_path: Path, timeout_seconds: float) 
 def parse_ndjson_events(path: Path) -> list[dict]:
     events: list[dict] = []
     with path.open() as handle:
-        for line in handle:
+        for line_number, line in enumerate(handle, start=1):
             line = line.strip()
             if not line:
                 continue
             try:
                 events.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+            except json.JSONDecodeError as error:
+                raise AssertionError(f"malformed receipt JSON at {path}:{line_number}: {error}") from error
     return events
 
 
+def library_files(dest: Path) -> Dict[str, Path]:
+    files: Dict[str, Path] = {}
+    for path in dest.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(dest)
+        if relative.parts[0] in {"_ingest_receipts", "_ingest_staging"}:
+            continue
+        files[str(relative)] = path
+    return files
+
+
 def extract_retained_staging_session(receipt_path: Path, dest: Path) -> Optional[Path]:
-    staging_root = dest / "_ingest_staging"
+    staging_root = (dest / "_ingest_staging").resolve()
     for event in parse_ndjson_events(receipt_path):
         data = event.get("data", {})
         staging_path = data.get("staging_path")
         if not isinstance(staging_path, str):
             continue
-        staging_file = Path(staging_path)
+        staging_file = Path(staging_path).resolve()
         if not staging_file.is_relative_to(staging_root):
             continue
         relative = staging_file.relative_to(staging_root)
@@ -137,8 +150,11 @@ def run_crash_and_recover(binary: Path, source: Path, scenario_root: Path) -> No
 
     process.kill()
     stdout, stderr = process.communicate(timeout=15.0)
-    if process.returncode == 0:
-        raise AssertionError(f"expected non-zero exit after forced crash\nstdout:\n{stdout}\nstderr:\n{stderr}")
+    # Popen reports death by signal as the negative signal number.
+    if process.returncode != -signal.SIGKILL:
+        raise AssertionError(
+            f"expected SIGKILL exit status -9, got {process.returncode}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        )
 
     crash_receipt_content = receipt_path.read_text(encoding="utf-8", errors="ignore")
     if '"event_type":"SESSION_STARTED"' not in crash_receipt_content:
@@ -147,6 +163,13 @@ def run_crash_and_recover(binary: Path, source: Path, scenario_root: Path) -> No
         raise AssertionError("crash run receipt missing FILE_VERIFIED")
     if '"event_type":"FILE_COMMIT_STARTED"' in crash_receipt_content:
         raise AssertionError("crash run should not reach FILE_COMMIT_STARTED")
+    parse_ndjson_events(receipt_path)
+
+    expected_file_count = len(source_before)
+    if expected_file_count != 11:
+        raise AssertionError(f"expected SD_CARD1 to hold 11 files, found {expected_file_count}")
+    if library_files(dest):
+        raise AssertionError(f"crash before commit must leave no library files: {sorted(library_files(dest))}")
 
     retained_staging_session = extract_retained_staging_session(receipt_path, dest)
     if retained_staging_session is None:
@@ -158,18 +181,41 @@ def run_crash_and_recover(binary: Path, source: Path, scenario_root: Path) -> No
 
     recovery_summary = run_fyluro(binary, source, dest)
     assert_success(recovery_summary, "recovery run")
-    if recovery_summary["counts"]["committed"] == 0:
-        raise AssertionError("recovery run should commit files")
+    if recovery_summary["counts"]["committed"] != expected_file_count:
+        raise AssertionError(
+            f"recovery run should commit exactly {expected_file_count} files, "
+            f"got {recovery_summary['counts']['committed']}"
+        )
+
+    recovery_events = parse_ndjson_events(Path(recovery_summary["receipt"]["path"]))
+    committed_final_paths = {
+        str(Path(event["data"]["final_path"]).resolve().relative_to(dest.resolve()))
+        for event in recovery_events
+        if event["event_type"] == "FILE_COMMITTED" and event["data"].get("status") == "committed"
+    }
+    on_disk = library_files(dest)
+    if set(on_disk) != committed_final_paths or len(on_disk) != expected_file_count:
+        raise AssertionError(
+            f"destination files differ from FILE_COMMITTED events: disk={sorted(on_disk)} receipt={sorted(committed_final_paths)}"
+        )
+    source_hashes = sorted(entry["sha256"] for entry in source_before.values())
+    dest_hashes = sorted(sha256_file(path) for path in on_disk.values())
+    if source_hashes != dest_hashes:
+        raise AssertionError("recovered destination file SHA-256 values differ from the source")
 
     if not retained_staging_session.exists():
         raise AssertionError("retained staging session from crash should remain available after recovery rerun")
 
     rerun_summary = run_fyluro(binary, source, dest)
     assert_success(rerun_summary, "post-recovery rerun")
+    parse_ndjson_events(Path(rerun_summary["receipt"]["path"]))
     if rerun_summary["counts"]["committed"] != 0:
         raise AssertionError("post-recovery rerun should not commit new files")
-    if rerun_summary["counts"]["duplicate_not_copied"] == 0:
-        raise AssertionError("post-recovery rerun should classify files as duplicates")
+    if rerun_summary["counts"]["duplicate_not_copied"] != expected_file_count:
+        raise AssertionError(
+            f"post-recovery rerun should classify all {expected_file_count} files as duplicates, "
+            f"got {rerun_summary['counts']['duplicate_not_copied']}"
+        )
     if rerun_summary["idempotency"]["classification"] != "idempotent_rerun":
         raise AssertionError("post-recovery rerun should report idempotent_rerun")
 

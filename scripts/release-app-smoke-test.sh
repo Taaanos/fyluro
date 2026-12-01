@@ -16,13 +16,15 @@ the check that catches Bundle.module placement bugs.)
 Usage:
   scripts/release-app-smoke-test.sh --version <version> [--with-launcher-check]
 
---with-launcher-check additionally launches the real fyluro-launcher binary
-against a disposable fake "SD card" (a small HFS+ disk image with a DCIM
-folder) to verify the automatic-scan-on-launch path doesn't crash. This is
-NOT run automatically by release-prepare.sh -- run it manually before
-shipping any release that touches launcher startup or auto-scan code, since
-it depends on window-server/session behavior on the machine running it and
-can be flakier than the mandatory CLI check.
+The script also verifies the shipped .zip against its .sha256 file and tests
+the app unpacked from that .zip.
+
+--with-launcher-check additionally launches the packaged fyluro-launcher
+binary, checks that it stays alive for 5 seconds, and checks that it writes
+no new crash report. It does NOT prove auto-scan: the App Sandbox, the
+disk-image volume filter and -nobrowse mounts stop a fake card from
+triggering it. Scan-on-launch is covered by the LauncherAppE2E* tests. This
+check is NOT run by release-prepare.sh. It depends on window-server behavior.
 EOF
 }
 
@@ -63,8 +65,39 @@ app_bundle_src="$(release_app_bundle_path)"
 
 [[ -d "$app_bundle_src" ]] || release_die "packaged app bundle not found: $app_bundle_src (run scripts/package-macos-app.sh --version $version first)"
 
-info_plist="$app_bundle_src/Contents/Info.plist"
-[[ -f "$info_plist" ]] || release_die "packaged app bundle missing Info.plist: $info_plist"
+release_verify_assets "$version"
+zip_path="$(release_zip_path "$version")"
+checksum_path="$(release_checksum_path "$version")"
+
+release_note "Verifying release archive checksum..."
+(
+    cd "$(dirname "$zip_path")"
+    /usr/bin/shasum -a 256 -c "$(basename "$checksum_path")" >/dev/null
+) || release_die "release archive failed sha256 verification: $checksum_path"
+
+temp_root="$(mktemp -d "${TMPDIR:-/tmp}/fyluro-app-smoke.XXXXXX")"
+temp_app_bundle="$temp_root/unpacked/$app_bundle_name"
+launcher_pid=""
+
+function cleanup() {
+    if [[ -n "$launcher_pid" ]]; then
+        kill "$launcher_pid" >/dev/null 2>&1 || true
+        wait "$launcher_pid" 2>/dev/null || true
+    fi
+    rm -rf "$temp_root"
+}
+
+trap cleanup EXIT
+
+# Test the app from the shipped archive, outside the repo. A copy of dist/Fyluro.app
+# cannot catch a bad archive or a build-machine fallback.
+release_note "Unpacking the shipped archive outside the repo..."
+mkdir -p "$temp_root/unpacked"
+/usr/bin/ditto -x -k "$zip_path" "$temp_root/unpacked"
+[[ -d "$temp_app_bundle" ]] || release_die "archive did not contain $app_bundle_name: $zip_path"
+
+info_plist="$temp_app_bundle/Contents/Info.plist"
+[[ -f "$info_plist" ]] || release_die "unpacked app bundle missing Info.plist: $info_plist"
 
 packaged_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info_plist" 2>/dev/null || true)"
 [[ "$packaged_version" == "$version" ]] || release_die "packaged app version ($packaged_version) does not match requested version ($version); rerun scripts/package-macos-app.sh --version $version"
@@ -73,39 +106,15 @@ bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info_plist
 [[ "$bundle_id" == "com.thanosam.fyluro" ]] || release_die "packaged app Info.plist CFBundleIdentifier is '$bundle_id', expected com.thanosam.fyluro"
 
 for icon_file in Assets.car AppIcon.icns; do
-    [[ -f "$app_bundle_src/Contents/Resources/$icon_file" ]] || release_die "packaged app bundle missing icon resource: $icon_file"
+    [[ -f "$temp_app_bundle/Contents/Resources/$icon_file" ]] || release_die "packaged app bundle missing icon resource: $icon_file"
 done
 icon_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$info_plist" 2>/dev/null || true)"
 [[ "$icon_name" == "AppIcon" ]] || release_die "packaged app Info.plist CFBundleIconName is '$icon_name', expected AppIcon"
 
-temp_root="$(mktemp -d "${TMPDIR:-/tmp}/fyluro-app-smoke.XXXXXX")"
-temp_app_bundle="$temp_root/$app_bundle_name"
-
-image_path=""
-mount_point=""
-launcher_pid=""
-
-function cleanup() {
-    if [[ -n "$launcher_pid" ]]; then
-        kill "$launcher_pid" >/dev/null 2>&1 || true
-        wait "$launcher_pid" 2>/dev/null || true
-    fi
-    if [[ -n "$mount_point" ]]; then
-        hdiutil detach "$mount_point" -force >/dev/null 2>&1 || true
-    fi
-    rm -rf "$temp_root"
-    [[ -n "$image_path" && -f "$image_path" ]] && rm -f "$image_path"
-}
-
-trap cleanup EXIT
-
-release_note "Relocating packaged app outside the repo (this is what makes the check meaningful -- see usage)..."
-/usr/bin/ditto "$app_bundle_src" "$temp_app_bundle"
-
-/usr/bin/codesign --verify --deep --strict "$temp_app_bundle" || release_die "relocated app bundle failed codesign verification"
+/usr/bin/codesign --verify --deep --strict "$temp_app_bundle" || release_die "unpacked app bundle failed codesign verification"
 
 cli_binary="$temp_app_bundle/Contents/MacOS/fyluro"
-[[ -x "$cli_binary" ]] || release_die "relocated app bundle missing CLI binary: $cli_binary"
+[[ -x "$cli_binary" ]] || release_die "unpacked app bundle missing CLI binary: $cli_binary"
 
 release_note "Running ingest smoke checks against the packaged CLI binary..."
 release_smoke_run_ingest_fixture_suite "$cli_binary" "$temp_root/cli-smoke"
@@ -113,53 +122,37 @@ release_smoke_run_ingest_fixture_suite "$cli_binary" "$temp_root/cli-smoke"
 release_note "Packaged app CLI smoke checks passed."
 
 if (( with_launcher_check )); then
-    release_require_command hdiutil
-
     launcher_binary="$temp_app_bundle/Contents/MacOS/fyluro-launcher"
-    [[ -x "$launcher_binary" ]] || release_die "relocated app bundle missing launcher binary: $launcher_binary"
-
-    release_note "Creating disposable fake SD card for launcher auto-scan check..."
-    fixture_root="$temp_root/fake-sd-card"
-    mkdir -p "$fixture_root/DCIM/100RKSMK"
-    : > "$fixture_root/DCIM/100RKSMK/IMG_0001.JPG"
-
-    image_path="$temp_root/rksmoke.dmg"
-    hdiutil create -quiet -size 10m -fs HFS+ -volname RKSMOKE -srcfolder "$fixture_root" "$image_path" >/dev/null
-
-    mount_point="/Volumes/RKSMOKE"
-    hdiutil attach -quiet -nobrowse -mountpoint "$mount_point" "$image_path" >/dev/null
+    [[ -x "$launcher_binary" ]] || release_die "unpacked app bundle missing launcher binary: $launcher_binary"
 
     diagnostic_reports_dir="$HOME/Library/Logs/DiagnosticReports"
-    launch_marker="$(mktemp "${TMPDIR:-/tmp}/fyluro-launcher-marker.XXXXXX")"
+    launch_marker="$temp_root/launcher-marker"
+    : > "$launch_marker"
 
-    release_note "Launching packaged fyluro-launcher against the fake SD card..."
+    release_note "Launching packaged fyluro-launcher (clean-launch check only, no auto-scan claim)..."
     "$launcher_binary" >/dev/null 2>&1 &
     launcher_pid=$!
 
     sleep 5
 
     if ! kill -0 "$launcher_pid" 2>/dev/null; then
-        release_die "fyluro-launcher exited/crashed during the auto-scan launcher check"
+        launcher_pid=""
+        release_die "fyluro-launcher exited or crashed during the launch check"
     fi
 
     if [[ -d "$diagnostic_reports_dir" ]]; then
         while IFS= read -r -d '' report; do
             if [[ "$report" -nt "$launch_marker" ]]; then
-                release_die "fyluro-launcher produced a new crash report during the auto-scan launcher check: $report"
+                release_die "fyluro-launcher produced a new crash report during the launch check: $report"
             fi
-        done < <(find "$diagnostic_reports_dir" -maxdepth 1 -name 'fyluro-launcher-*' -print0 2>/dev/null)
+        done < <(find "$diagnostic_reports_dir" -maxdepth 1 \( -name 'fyluro-launcher-*' -o -name 'Fyluro-*' \) -print0 2>/dev/null)
     fi
-
-    rm -f "$launch_marker"
 
     kill "$launcher_pid" >/dev/null 2>&1 || true
     wait "$launcher_pid" 2>/dev/null || true
     launcher_pid=""
 
-    hdiutil detach "$mount_point" -force >/dev/null 2>&1 || true
-    mount_point=""
-
-    release_note "Packaged app launcher auto-scan check passed."
+    release_note "Packaged app launcher clean-launch check passed."
 fi
 
 release_note "Packaged app smoke checks passed."

@@ -171,28 +171,80 @@ receipt_file="$(find "$ingest_dest/_ingest_receipts" -name '*.ndjson' | head -n 
 if ! grep -q '‮' "$receipt_file"; then
     release_die "NDJSON receipt did not preserve exact raw U+202E source path"
 fi
+jq -e -s '
+    ([.[] | select(.event_type == "SUMMARY")] | last) as $s
+    | $s != null and $s.data.verified_ok == true
+      and $s.data.totals_by_outcome.committed == 3
+      and $s.data.totals_by_outcome.errors == 0
+' "$receipt_file" >/dev/null || release_die "receipt is not valid NDJSON with SUMMARY committed=3, errors=0, verified_ok=true"
 
-# Also verify ANSI control sequence sanitization across StructuredLogger, FinalSummaryRenderer (human), and VolumeResolverError.
+library_files=("${(@f)$(find "$ingest_dest" -type f ! -path "$ingest_dest/_ingest_receipts/*" ! -path "$ingest_dest/_ingest_staging/*")}")
+[[ "${#library_files[@]}" == "3" ]] || release_die "expected exactly 3 committed files on disk, found ${#library_files[@]}"
+
+function assert_committed_file() {
+    local name="$1" expected_bytes="$2" expected_dir="$3"
+    # Match by basename in zsh: find -name would treat the [ ] in the hostile name as a glob.
+    local -a matches=()
+    local candidate
+    for candidate in "${library_files[@]}"; do
+        [[ "${candidate:t}" == "$name" ]] && matches+=("$candidate")
+    done
+    [[ "${#matches[@]}" == "1" ]] || release_die "expected exactly one committed copy of a hostile-named file (${expected_dir}), found ${#matches[@]}"
+    [[ "$(<"${matches[1]}")" == "$expected_bytes" ]] || release_die "committed hostile-named file (${expected_dir}) has wrong bytes"
+    [[ "${matches[1]}" == */"$expected_dir"/* ]] || release_die "committed hostile-named file landed outside /$expected_dir/: ${matches[1]}"
+}
+assert_committed_file "$max_len_name" "fake-jpeg-bytes-max-length" "Photos"
+assert_committed_file "$rtl_name" "fake-mp4-bytes-rtl-spoof" "Videos"
+assert_committed_file "$control_name" "fake-jpeg-bytes-control-char" "Photos"
+
+# Hostile destination path: the human FinalSummaryRenderer prints the receipt
+# path, so it must sanitize it.
+escaped_ansi='\u{001B}[2J\u{001B}[31mHACKED\u{001B}[0m'
 control_src="$temp_root/src_$control_name"
-control_dest="$temp_root/dest_ctrl"
+control_dest="$temp_root/dest_$control_name"
 mkdir -p "$control_src" "$control_dest"
 print -n "fake-mp4-bytes-ctrl" > "$control_src/${control_name%.jpg}.mp4"
 ln -s "/nonexistent/target" "$control_src/link_${control_name}"
-ctrl_ingest_output="$("$binary" --source "$control_src" --dest "$control_dest" --verbose 2>&1 || true)"
+set +e
+ctrl_ingest_output="$("$binary" --source "$control_src" --dest "$control_dest" --verbose 2>&1)"
+ctrl_exit=$?
+set -e
+[[ "$ctrl_exit" == "0" ]] || release_die "control-sequence ingest expected exit 0, got $ctrl_exit"
 if print -r -- "$ctrl_ingest_output" | grep -q $'\x1b'; then
     release_die "control-sequence ingest output contains raw ESC byte"
 fi
 if ! print -r -- "$ctrl_ingest_output" | grep -qF '\u{001B}[2J'; then
     release_die "control-sequence ingest output did not emit escaped ANSI sequence marker"
 fi
+if ! print -r -- "$ctrl_ingest_output" | grep '^Receipt:' | grep -qF "$escaped_ansi"; then
+    release_die "human summary Receipt line did not escape the hostile destination path"
+fi
+
+# Failure path: renders the Failure block (reason and staging lines).
+fail_dest="$temp_root/dest_fail_$control_name"
+mkdir -p "$fail_dest"
+set +e
+fail_output="$(FYLURO_TEST_FAIL_COPY_ON_NTH_FILE=1 FYLURO_TEST_FAIL_COPY_ERROR_MESSAGE="fail_$control_name" "$binary" --source "$control_src" --dest "$fail_dest" --max-parallel-copies 1 2>&1)"
+fail_exit=$?
+set -e
+[[ "$fail_exit" == "5" ]] || release_die "copy-failure ingest expected exit 5, got $fail_exit"
+if print -r -- "$fail_output" | grep -q $'\x1b'; then
+    release_die "failure summary output contains raw ESC byte"
+fi
+print -r -- "$fail_output" | grep '^- reason:' | grep -qF "$escaped_ansi" || release_die "failure summary reason line did not escape ANSI sequence"
+print -r -- "$fail_output" | grep '^- staging:' | grep -qF "$escaped_ansi" || release_die "failure summary staging line did not escape ANSI sequence"
 
 overlap_dest="$temp_root/overlap_check/sub_$control_name"
 mkdir -p "$temp_root/overlap_check"
-overlap_output="$("$binary" --source "$temp_root/overlap_check" --dest "$overlap_dest" 2>&1 || true)"
+set +e
+overlap_output="$("$binary" --source "$temp_root/overlap_check" --dest "$overlap_dest" 2>&1)"
+overlap_exit=$?
+set -e
+[[ "$overlap_exit" != "0" ]] || release_die "overlapping source/destination must exit non-zero"
 if print -r -- "$overlap_output" | grep -q $'\x1b'; then
     release_die "CLI volume error output contains raw ESC byte"
 fi
-if ! print -r -- "$overlap_output" | grep -qF '\u{001B}[2J\u{001B}[31mHACKED\u{001B}[0m'; then
+if ! print -r -- "$overlap_output" | grep -qF "$escaped_ansi"; then
     release_die "CLI volume error output did not escape ANSI control sequence"
 fi
 

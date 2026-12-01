@@ -23,6 +23,8 @@ FIXTURE_PROFILE_FULL = "full"
 PHOTO_COMPRESSION_SEGMENTS = {"RAW", "Non-RAW"}
 SIDECAR_EXTENSIONS = {"thm", "xmp", "aae", "xml", "srt", "cpi", "nksc", "dop", "pp3", "json"}
 KNOWN_CAMERA_LABEL = "ilce-7cm2"
+AUDIO_EXTENSIONS = {"wav", "mp3", "m4a", "aac", "caf", "aif", "aiff"}
+VIDEO_EXTENSIONS = {"mov", "mp4", "m4v", "insv"}
 FAST_SOURCE_SUBSET_PATHS: Dict[str, Tuple[str, ...]] = {
     "sd1": (
         "DCIM/IMG_8236.HEIC",
@@ -145,6 +147,34 @@ PATH_SCHEMES: Sequence[PathSchemeConfig] = [
         include_camera_folder=False,
         split_photo_compression=True,
         cli_args=("--path-chronological", "YYYY/MM", "--path-no-camera", "--path-split-raw"),
+    ),
+    PathSchemeConfig(
+        slug="yyyy-camera-nosplit",
+        chronological_layout="YYYY",
+        include_camera_folder=True,
+        split_photo_compression=False,
+        cli_args=("--path-chronological", "YYYY"),
+    ),
+    PathSchemeConfig(
+        slug="yyyy-no-camera-nosplit",
+        chronological_layout="YYYY",
+        include_camera_folder=False,
+        split_photo_compression=False,
+        cli_args=("--path-chronological", "YYYY", "--path-no-camera"),
+    ),
+    PathSchemeConfig(
+        slug="yyyy-camera-split-raw",
+        chronological_layout="YYYY",
+        include_camera_folder=True,
+        split_photo_compression=True,
+        cli_args=("--path-chronological", "YYYY", "--path-split-raw"),
+    ),
+    PathSchemeConfig(
+        slug="yyyy-no-camera-split-raw",
+        chronological_layout="YYYY",
+        include_camera_folder=False,
+        split_photo_compression=True,
+        cli_args=("--path-chronological", "YYYY", "--path-no-camera", "--path-split-raw"),
     ),
 ]
 DEFAULT_PATH_SCHEME = PATH_SCHEMES[0]
@@ -375,7 +405,13 @@ def assert_event_presence(
 
 def assert_touched_paths(summary_payload: dict, dest: Path, source: Path) -> None:
     touched = summary_payload["touched_paths"]
-    receipt_fallback_prefix = str(Path(tempfile.gettempdir()) / "fyluro" / "_ingest_receipts")
+    dest_root = dest.resolve()
+    source_root = source.resolve()
+    receipt_fallback_root = (Path(tempfile.gettempdir()) / "fyluro" / "_ingest_receipts").resolve()
+
+    def inside(value: str, root: Path) -> bool:
+        # Path.is_relative_to compares whole components; startswith would accept "<dest>-sibling".
+        return Path(value).resolve().is_relative_to(root)
 
     for key in [
         "created_directories",
@@ -386,20 +422,20 @@ def assert_touched_paths(summary_payload: dict, dest: Path, source: Path) -> Non
         "deleted_paths",
     ]:
         for value in touched.get(key, []):
-            if not value.startswith(str(dest)):
+            if not inside(value, dest_root):
                 raise AssertionError(f"{key} escaped destination root: {value}")
-            if value.startswith(str(source)):
+            if inside(value, source_root):
                 raise AssertionError(f"{key} incorrectly touched source root: {value}")
 
     for move_key in ["move_operations", "planned_move_operations"]:
         for entry in touched.get(move_key, []):
-            if not entry["from"].startswith(str(dest)) or not entry["to"].startswith(str(dest)):
+            if not inside(entry["from"], dest_root) or not inside(entry["to"], dest_root):
                 raise AssertionError(f"{move_key} escaped destination root: {entry}")
 
     for receipt_path in touched.get("written_receipt_files", []):
-        if receipt_path.startswith(str(dest)):
+        if inside(receipt_path, dest_root):
             continue
-        if receipt_path.startswith(receipt_fallback_prefix):
+        if inside(receipt_path, receipt_fallback_root):
             continue
         raise AssertionError(f"receipt write escaped allowed roots: {receipt_path}")
 
@@ -518,12 +554,27 @@ def assert_expected_final_files(
                 raise AssertionError(f"unexpected renamed duplicate file: {renamed_duplicate}")
 
 
-def is_sidecar_path(relative_path: str) -> bool:
-    return Path(relative_path).suffix.lower().lstrip(".") in SIDECAR_EXTENSIONS
+def is_sidecar_path(relative_path: str, all_relative_paths: Iterable[str] = ()) -> bool:
+    path = Path(relative_path)
+    extension = path.suffix.lower().lstrip(".")
+    if extension in SIDECAR_EXTENSIONS:
+        return True
+    # A .wav next to a same-named video is that video's companion audio, not a candidate.
+    if extension == "wav":
+        stem_key = (str(path.parent), path.stem.lower())
+        for other in all_relative_paths:
+            other_path = Path(other)
+            if (
+                other_path.suffix.lower().lstrip(".") in VIDEO_EXTENSIONS
+                and (str(other_path.parent), other_path.stem.lower()) == stem_key
+            ):
+                return True
+    return False
 
 
 def media_candidate_count(plan_mapping: Dict[str, str]) -> int:
-    return sum(1 for source_relative in plan_mapping.keys() if not is_sidecar_path(source_relative))
+    all_paths = list(plan_mapping.keys())
+    return sum(1 for source_relative in all_paths if not is_sidecar_path(source_relative, all_paths))
 
 
 def assert_relative_path_matches_scheme(relative_path: Path, path_scheme: PathSchemeConfig, scenario_name: str) -> None:
@@ -534,27 +585,38 @@ def assert_relative_path_matches_scheme(relative_path: Path, path_scheme: PathSc
     if components[0] == "_unsorted":
         index = 1
     else:
-        if len(components) < 4:
-            raise AssertionError(f"{scenario_name}: final path has too few components: {relative_path}")
-
         year_component = components[0]
-        month_component = components[1]
-
         if not (year_component.isdigit() and len(year_component) == 4):
             raise AssertionError(f"{scenario_name}: invalid year component in final path: {relative_path}")
 
-        if path_scheme.chronological_layout == "YYYY/YYYYMM":
-            if not (month_component.isdigit() and len(month_component) == 6 and month_component.startswith(year_component)):
-                raise AssertionError(
-                    f"{scenario_name}: expected YYYY/YYYYMM chronology, got {relative_path}"
-                )
-        elif path_scheme.chronological_layout == "YYYY/MM":
-            if not (month_component.isdigit() and len(month_component) == 2):
-                raise AssertionError(f"{scenario_name}: expected YYYY/MM chronology, got {relative_path}")
+        if path_scheme.chronological_layout == "YYYY":
+            index = 1
         else:
-            raise AssertionError(f"{scenario_name}: unsupported chronology layout: {path_scheme.chronological_layout}")
+            if len(components) < 4:
+                raise AssertionError(f"{scenario_name}: final path has too few components: {relative_path}")
+            month_component = components[1]
+            if path_scheme.chronological_layout == "YYYY/YYYYMM":
+                if not (month_component.isdigit() and len(month_component) == 6 and month_component.startswith(year_component)):
+                    raise AssertionError(
+                        f"{scenario_name}: expected YYYY/YYYYMM chronology, got {relative_path}"
+                    )
+            elif path_scheme.chronological_layout == "YYYY/MM":
+                if not (month_component.isdigit() and len(month_component) == 2):
+                    raise AssertionError(f"{scenario_name}: expected YYYY/MM chronology, got {relative_path}")
+            else:
+                raise AssertionError(f"{scenario_name}: unsupported chronology layout: {path_scheme.chronological_layout}")
+            index = 2
 
-        index = 2
+        if len(components) < index + 2:
+            raise AssertionError(f"{scenario_name}: final path has too few components: {relative_path}")
+
+    # Audio uses a flat <chronological>/audio/<filename> bucket and ignores the camera and media folders (spec Section 4).
+    if index < len(components) - 1 and components[index] == "audio":
+        if relative_path.suffix.lower().lstrip(".") not in AUDIO_EXTENSIONS:
+            raise AssertionError(f"{scenario_name}: non-audio file placed in audio bucket: {relative_path}")
+        if index + 1 != len(components) - 1:
+            raise AssertionError(f"{scenario_name}: audio path must be flat <chronological>/audio/<filename>: {relative_path}")
+        return
 
     if path_scheme.include_camera_folder:
         if index >= len(components) - 1:
@@ -613,6 +675,8 @@ def chronology_components_for_scheme(path_scheme: PathSchemeConfig) -> List[str]
         return [f"{year:04d}", f"{year:04d}{month:02d}"]
     if path_scheme.chronological_layout == "YYYY/MM":
         return [f"{year:04d}", f"{month:02d}"]
+    if path_scheme.chronological_layout == "YYYY":
+        return [f"{year:04d}"]
     raise AssertionError(f"unsupported chronology layout: {path_scheme.chronological_layout}")
 
 
