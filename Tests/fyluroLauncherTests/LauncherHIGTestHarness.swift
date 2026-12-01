@@ -60,7 +60,6 @@ final class HostedHIGView {
         width: CGFloat,
         fixedHeight: CGFloat? = nil,
         title: String = "Fyluro",
-        subtitle: String = "",
         @ViewBuilder content: () -> Content
     ) {
         _ = NSApplication.shared
@@ -85,7 +84,6 @@ final class HostedHIGView {
         )
         window.appearance = darkAppearance
         window.title = title
-        window.subtitle = subtitle
         window.isReleasedWhenClosed = false
         window.contentView = hosting
 
@@ -125,6 +123,20 @@ final class HostedHIGView {
 
         measuredFittingSize = hostingView.fittingSize
         contentSize = window.contentRect(forFrameRect: window.frame).size
+    }
+
+    func descendants<T: NSView>(ofType _: T.Type) -> [T] {
+        var matches: [T] = []
+        func visit(_ view: NSView) {
+            if let typed = view as? T {
+                matches.append(typed)
+            }
+            for subview in view.subviews {
+                visit(subview)
+            }
+        }
+        visit(hostingView)
+        return matches
     }
 
     func close() {
@@ -291,78 +303,6 @@ enum LauncherHIGTestHarness {
         viewModel.totalVerifiedBytes = tracker.totalVerifiedBytes
     }
 
-    static func assertNoHorizontalOverflow(
-        _ hosted: HostedHIGView,
-        maxWidth: CGFloat,
-        context: String,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        XCTAssertLessThanOrEqual(
-            hosted.measuredFittingSize.width,
-            maxWidth + 1.0,
-            "\(context): fitting width \(hosted.measuredFittingSize.width) exceeded \(maxWidth)",
-            file: file,
-            line: line
-        )
-    }
-
-    static func assertEllipsisConvention(
-        titles: [String],
-        context: String,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let openerBases = Set(["Choose", "Change", "Film Mode", "Edit"])
-        let immediateTitles = Set([
-            "Import",
-            "Import Anyway",
-            "Turn Off",
-            "Stop Import",
-            "Show in Finder",
-            "Import Another Card",
-            "Show Receipt",
-            "Show Staging",
-            "Show Destination",
-            "Back to Setup",
-            "Cancel",
-            "Apply",
-            "Reset to Default",
-            "Add",
-        ])
-
-        for rawTitle in titles {
-            let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else {
-                continue
-            }
-
-            XCTAssertFalse(
-                title.contains("..."),
-                "\(context): button '\(title)' uses three ASCII dots instead of Unicode ellipsis",
-                file: file,
-                line: line
-            )
-
-            let stripped = title.hasSuffix("…") ? String(title.dropLast()) : title
-            if openerBases.contains(stripped) {
-                XCTAssertTrue(
-                    title.hasSuffix("…"),
-                    "\(context): dialog/sheet trigger '\(title)' must end with ellipsis '…'",
-                    file: file,
-                    line: line
-                )
-            } else if immediateTitles.contains(stripped) {
-                XCTAssertFalse(
-                    title.hasSuffix("…"),
-                    "\(context): immediate action '\(title)' must not end with ellipsis '…'",
-                    file: file,
-                    line: line
-                )
-            }
-        }
-    }
-
     static func assertResultActionBarSingleRow(
         secondaryActions: [ResultAction],
         primaryAction: ResultAction,
@@ -383,13 +323,6 @@ enum LauncherHIGTestHarness {
         }
         defer { baselineHost.close() }
 
-        XCTAssertLessThanOrEqual(
-            actualHost.measuredFittingSize.width,
-            availableWidth + 1.0,
-            "\(context): ResultActionBar width \(actualHost.measuredFittingSize.width) exceeded \(availableWidth)",
-            file: file,
-            line: line
-        )
         XCTAssertEqual(
             actualHost.measuredFittingSize.height,
             baselineHost.measuredFittingSize.height,

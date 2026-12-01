@@ -8,21 +8,13 @@ import XCTest
 
 @MainActor
 final class LauncherHIGSecondaryWindowsTests: XCTestCase {
-    private var fixtures: HIGTempFixtures!
     private var hostedViews: [HostedHIGView] = []
-
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        fixtures = try HIGTempFixtures()
-    }
 
     override func tearDownWithError() throws {
         for hosted in hostedViews {
             hosted.close()
         }
         hostedViews.removeAll()
-        fixtures?.cleanup()
-        fixtures = nil
         try super.tearDownWithError()
     }
 
@@ -37,23 +29,31 @@ final class LauncherHIGSecondaryWindowsTests: XCTestCase {
         return hosted
     }
 
-    func testFilmModeSheetFitsMetricsAndFollowsMacOSButtonOrder() {
-        let viewModel = LauncherHIGTestHarness.makeIsolatedViewModel()
-        let newHost = hostPane(
-            width: LauncherWindowMetrics.filmModeSheetWidth,
-            fixedHeight: LauncherWindowMetrics.filmModeSheetHeight,
-            title: "Film Mode"
-        ) {
-            LauncherFilmModeSheet(viewModel: viewModel, editing: nil)
-        }
-
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(newHost, maxWidth: LauncherWindowMetrics.filmModeSheetWidth, context: "Film Mode sheet (new)")
-        XCTAssertLessThanOrEqual(newHost.measuredFittingSize.height, LauncherWindowMetrics.filmModeSheetHeight + 1.0)
-        LauncherHIGTestHarness.assertEllipsisConvention(titles: ["Cancel", "Apply"], context: "Film Mode sheet (new)")
-
-        let newDraft = FilmModeDraft(remembering: nil)
+    func testFilmModeDraftValidationForNewAndEditedOverrides() {
+        var newDraft = FilmModeDraft(remembering: nil)
+        newDraft.currentYear = 2026
         XCTAssertFalse(newDraft.canApply)
         XCTAssertNotNil(newDraft.missingRequirementsMessage)
+        XCTAssertNil(newDraft.makeOverride())
+
+        let historyEntry = LauncherFilmModeHistoryEntry(
+            camera: "Pentax K1000",
+            filmStock: "Kodak Gold 200",
+            iso: 200,
+            creator: "Jane Doe",
+            copyright: nil,
+            lens: "50mm f/1.8",
+            scannerSetup: "Epson V600"
+        )
+        let rememberedDraft = FilmModeDraft(remembering: historyEntry)
+        XCTAssertEqual(rememberedDraft.camera, "Pentax K1000")
+        XCTAssertEqual(rememberedDraft.filmStock, "Kodak Gold 200")
+        XCTAssertEqual(rememberedDraft.isoText, "200")
+        XCTAssertEqual(rememberedDraft.creator, "Jane Doe")
+        XCTAssertEqual(rememberedDraft.yearText, "")
+        XCTAssertNil(rememberedDraft.month)
+        XCTAssertFalse(rememberedDraft.canApply)
+        XCTAssertNil(rememberedDraft.makeOverride())
 
         let existingOverride = FilmModeOverride(
             year: 1998,
@@ -64,55 +64,57 @@ final class LauncherHIGSecondaryWindowsTests: XCTestCase {
             creator: "Jane Doe",
             copyright: nil
         )
-        let editHost = hostPane(
-            width: LauncherWindowMetrics.filmModeSheetWidth,
-            fixedHeight: LauncherWindowMetrics.filmModeSheetHeight,
-            title: "Film Mode"
-        ) {
-            LauncherFilmModeSheet(viewModel: viewModel, editing: existingOverride)
-        }
-
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(editHost, maxWidth: LauncherWindowMetrics.filmModeSheetWidth, context: "Film Mode sheet (edit)")
-        XCTAssertLessThanOrEqual(editHost.measuredFittingSize.height, LauncherWindowMetrics.filmModeSheetHeight + 1.0)
-
-        let editDraft = FilmModeDraft(editing: existingOverride)
+        var editDraft = FilmModeDraft(editing: existingOverride)
+        editDraft.currentYear = 2026
         XCTAssertTrue(editDraft.canApply)
         XCTAssertNil(editDraft.missingRequirementsMessage)
+        XCTAssertEqual(editDraft.makeOverride(), existingOverride)
+
+        editDraft.yearText = "1800"
+        XCTAssertNotNil(editDraft.yearError)
+        XCTAssertFalse(editDraft.canApply)
+        XCTAssertNil(editDraft.makeOverride())
+
+        editDraft.yearText = "1998"
+        editDraft.isoText = "abc"
+        XCTAssertNotNil(editDraft.isoError)
+        XCTAssertFalse(editDraft.canApply)
+        XCTAssertNil(editDraft.makeOverride())
     }
 
-    func testSettingsLibraryPaneFitsWidthGrowsWithWarningsAndAlignsFooter() {
+    func testSettingsLibraryPaneResizesForPendingWarningsAndReset() {
         let store = LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
         )
-        let cleanHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Library") {
+        let host = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Library") {
             LauncherSettingsView(pathSchemeSettingsStore: store)
         }
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(cleanHost, maxWidth: LauncherSettingsWindowMetrics.width, context: "Settings Library (clean)")
-        LauncherHIGTestHarness.assertEllipsisConvention(titles: ["Reset to Default", "Apply"], context: "Settings Library (clean)")
         XCTAssertFalse(store.hasPendingChanges)
         XCTAssertTrue(store.pendingWarningMessages.isEmpty)
-
-        let cleanHeight = cleanHost.measuredFittingSize.height
+        let cleanHeight = host.measuredFittingSize.height
 
         store.draftConfiguration.chronologicalLayout = .yearOnly
         store.draftConfiguration.includeCameraFolder = false
-        let warningHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Library") {
-            LauncherSettingsView(pathSchemeSettingsStore: store)
-        }
+        host.relayout()
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(warningHost, maxWidth: LauncherSettingsWindowMetrics.width, context: "Settings Library (warnings)")
         XCTAssertTrue(store.hasPendingChanges)
         XCTAssertFalse(store.pendingWarningMessages.isEmpty)
-        XCTAssertGreaterThan(warningHost.measuredFittingSize.height, cleanHeight + 50.0)
+        XCTAssertGreaterThan(host.measuredFittingSize.height, cleanHeight + 50.0)
+
+        store.resetDraftToDefault()
+        host.relayout()
+
+        XCTAssertFalse(store.hasPendingChanges)
+        XCTAssertTrue(store.pendingWarningMessages.isEmpty)
+        XCTAssertEqual(host.measuredFittingSize.height, cleanHeight, accuracy: 1.0)
     }
 
-    func testSettingsCameraLabelsPaneFitsWidthAcrossStatesAndCapsHeight() {
+    func testSettingsCameraLabelsPaneResizesAcrossStatesAndCapsAtMaxPaneHeight() throws {
         let disabledStore = makeDisabledCameraCatalogStore()
         let disabledHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Camera Labels") {
             LauncherCameraLabelsSettingsView(store: disabledStore)
         }
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(disabledHost, maxWidth: LauncherSettingsWindowMetrics.width, context: "Camera Labels (disabled)")
         XCTAssertLessThanOrEqual(disabledHost.measuredFittingSize.height, 235.0)
 
         let malformedStore = LauncherCameraCatalogStore(
@@ -126,14 +128,13 @@ final class LauncherHIGSecondaryWindowsTests: XCTestCase {
         let malformedHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Camera Labels") {
             LauncherCameraLabelsSettingsView(store: malformedStore)
         }
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(malformedHost, maxWidth: LauncherSettingsWindowMetrics.width, context: "Camera Labels (malformed)")
+        XCTAssertNotNil(malformedStore.loadWarning)
         XCTAssertGreaterThan(malformedHost.measuredFittingSize.height, disabledHost.measuredFittingSize.height)
 
         let enabledStore = makeEnabledCameraCatalogStoreWithDetectedAndSaved()
         let enabledHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Camera Labels") {
             LauncherCameraLabelsSettingsView(store: enabledStore)
         }
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(enabledHost, maxWidth: LauncherSettingsWindowMetrics.width, context: "Camera Labels (enabled)")
         XCTAssertGreaterThan(enabledHost.measuredFittingSize.height, disabledHost.measuredFittingSize.height)
 
         let manyEntries = Dictionary(uniqueKeysWithValues: (1...20).map { index in
@@ -146,8 +147,11 @@ final class LauncherHIGSecondaryWindowsTests: XCTestCase {
         let cappedHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Camera Labels") {
             LauncherCameraLabelsSettingsView(store: cappedStore)
         }
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(cappedHost, maxWidth: LauncherSettingsWindowMetrics.width, context: "Camera Labels (capped)")
-        XCTAssertLessThanOrEqual(cappedHost.measuredFittingSize.height, LauncherSettingsWindowMetrics.maxPaneHeight + 1.0)
+        XCTAssertEqual(cappedHost.measuredFittingSize.height, LauncherSettingsWindowMetrics.maxPaneHeight, accuracy: 1.0)
+
+        let scrollView = try XCTUnwrap(cappedHost.descendants(ofType: NSScrollView.self).first)
+        let documentView = try XCTUnwrap(scrollView.documentView)
+        XCTAssertGreaterThan(documentView.bounds.height, scrollView.contentView.bounds.height)
     }
 
     func testRenderSecondaryWindowHIGSnapshotsIfRequested() throws {

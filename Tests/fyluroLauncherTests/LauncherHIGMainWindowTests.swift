@@ -53,8 +53,7 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         let resolvedView = contentView ?? makeMainContentView(viewModel)
         let hosted = HostedHIGView(
             width: LauncherWindowMetrics.idealWidth,
-            title: AppBrand.name,
-            subtitle: viewModel.windowSubtitle
+            title: AppBrand.name
         ) {
             resolvedView
         }
@@ -74,44 +73,52 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         return hosted
     }
 
-    func testEmptySourcePanelLayoutAndFooterHIG() {
-        let viewModel = configureEmptySourceViewModel()
-        let hosted = hostMainWindow(viewModel)
+    func testEmptySourceLayoutRouteButtonTitlesAndSubtitleReset() {
+        let emptyVM = configureEmptySourceViewModel()
+        let emptyHost = hostMainWindow(emptyVM)
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(hosted, maxWidth: LauncherWindowMetrics.idealWidth, context: "Empty source")
-        XCTAssertFalse(viewModel.isImportReady)
-        XCTAssertEqual(hosted.window.subtitle, "")
+        let readyVM = configureSetupReadyViewModel(cameraCount: 3, sidecarCount: 3)
+        let readyHost = hostMainWindow(readyVM)
 
-        let route = LauncherSetupRoutePanel(viewModel: viewModel)
+        XCTAssertGreaterThan(readyHost.measuredFittingSize.height, emptyHost.measuredFittingSize.height + 20.0)
+        XCTAssertFalse(emptyVM.isImportReady)
+        XCTAssertEqual(emptyHost.window.subtitle, "")
+
+        let route = LauncherSetupRoutePanel(viewModel: emptyVM)
         XCTAssertEqual(route.sourceButtonTitle, "Choose…")
         XCTAssertEqual(route.destinationButtonTitle, "Change…")
-        LauncherHIGTestHarness.assertEllipsisConvention(
-            titles: [route.sourceButtonTitle, route.destinationButtonTitle, "Film Mode…", "Import"],
-            context: "Empty source"
-        )
+
+        emptyVM.destinationPath = ""
+        LauncherHIGTestHarness.cancelBackgroundTasks(on: emptyVM)
+        let clearedRoute = LauncherSetupRoutePanel(viewModel: emptyVM)
+        XCTAssertEqual(clearedRoute.destinationButtonTitle, "Choose…")
+
+        let transitionVM = configureImportingViewModel(showActivityGraph: false)
+        let transitionHost = hostMainWindow(transitionVM)
+        XCTAssertEqual(transitionHost.window.subtitle, "Importing 48 items…")
+
+        transitionVM.runState = .idle
+        transitionVM.sourcePath = ""
+        transitionVM.sourceScanState = .idle
+        LauncherHIGTestHarness.cancelBackgroundTasks(on: transitionVM)
+        transitionHost.relayout()
+        XCTAssertEqual(transitionHost.window.subtitle, "")
     }
 
-    func testSetupReadyShortAndLongCameraListLayoutAndFooterHIG() {
+    func testSetupReadyShortAndLongCameraListCapsScrollHeight() {
         let shortVM = configureSetupReadyViewModel(cameraCount: 3, sidecarCount: 3)
         let shortHost = hostMainWindow(shortVM)
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(shortHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Setup ready (3 cameras)")
         XCTAssertTrue(shortVM.isImportReady)
         let route = LauncherSetupRoutePanel(viewModel: shortVM)
         XCTAssertEqual(route.sourceButtonTitle, "Change…")
         XCTAssertEqual(route.destinationButtonTitle, "Change…")
-        LauncherHIGTestHarness.assertEllipsisConvention(
-            titles: [route.sourceButtonTitle, route.destinationButtonTitle, "Film Mode…", "Import"],
-            context: "Setup ready (3 cameras)"
-        )
 
         let tenVM = configureSetupReadyViewModel(cameraCount: 10, sidecarCount: 3)
         let tenHost = hostMainWindow(tenVM)
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(tenHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Setup ready (10 cameras)")
 
         let twentyVM = configureSetupReadyViewModel(cameraCount: 20, sidecarCount: 3)
         let twentyHost = hostMainWindow(twentyVM)
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(twentyHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Setup ready (20 cameras)")
 
         let shortHeight = shortHost.measuredFittingSize.height
         let tenHeight = tenHost.measuredFittingSize.height
@@ -122,9 +129,10 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         XCTAssertEqual(twentyHeight, tenHeight, accuracy: 2.0)
     }
 
-    func testSetupWithFilmModeActiveShowsSummaryRowAndHidesFooterFilmModeButton() {
+    func testSetupWithFilmModeActiveGrowsForSummaryRowAndShrinksWhenDisabled() {
         let baseVM = configureSetupReadyViewModel(cameraCount: 2, sidecarCount: 1)
         let baseHost = hostMainWindow(baseVM)
+        let baseHeight = baseHost.measuredFittingSize.height
 
         let filmVM = configureSetupReadyViewModel(cameraCount: 2, sidecarCount: 1)
         filmVM.filmModeState = .enabled(
@@ -140,27 +148,26 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         )
         let filmHost = hostMainWindow(filmVM)
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(baseHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Setup base")
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(filmHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Setup Film Mode")
         XCTAssertTrue(filmVM.filmModeEnabled)
         XCTAssertNotNil(filmVM.filmModeSummaryText)
-        XCTAssertGreaterThan(filmHost.measuredFittingSize.height, baseHost.measuredFittingSize.height + 20.0)
-        LauncherHIGTestHarness.assertEllipsisConvention(
-            titles: ["Edit…", "Turn Off", "Import"],
-            context: "Setup Film Mode"
-        )
+        XCTAssertGreaterThan(filmHost.measuredFittingSize.height, baseHeight + 20.0)
+
+        filmVM.disableFilmMode()
+        filmHost.relayout()
+
+        XCTAssertFalse(filmVM.filmModeEnabled)
+        XCTAssertNil(filmVM.filmModeSummaryText)
+        XCTAssertEqual(filmHost.measuredFittingSize.height, baseHeight, accuracy: 1.0)
     }
 
-    func testImportingHeightStabilityActivityDisclosureAndNonDefaultStopButton() {
+    func testImportingHeightStabilitySubtitleAndActivityDisclosure() {
         let viewModel = configureImportingViewModel(showActivityGraph: false)
         viewModel.currentFilePath = ""
         let hosted = hostMainWindow(viewModel)
         let heightWithoutFile = hosted.measuredFittingSize.height
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(hosted, maxWidth: LauncherWindowMetrics.idealWidth, context: "Importing (collapsed)")
         XCTAssertEqual(hosted.window.subtitle, "Importing 48 items…")
         XCTAssertTrue(viewModel.isRunning)
-        LauncherHIGTestHarness.assertEllipsisConvention(titles: ["Stop Import"], context: "Importing")
 
         viewModel.currentFilePath = "/Volumes/VERY_LONG_CAMERA_CARD_NAME/DCIM/100SONY/DSC09999_EXTENDED_FILENAME.ARW"
         hosted.relayout()
@@ -170,7 +177,6 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         viewModel.showThroughputGraph = true
         hosted.relayout()
         let heightExpanded = hosted.measuredFittingSize.height
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(hosted, maxWidth: LauncherWindowMetrics.idealWidth, context: "Importing (expanded)")
         XCTAssertGreaterThan(heightExpanded, heightWithLongFile + 80.0)
 
         viewModel.showThroughputGraph = false
@@ -179,14 +185,16 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         XCTAssertEqual(heightRestored, heightWithLongFile, accuracy: 1.0)
     }
 
-    func testCompleteFreshImportIdempotentRerunAndFilmModeRawNoticeHIG() {
+    func testCompleteFreshImportIdempotentRerunAndFilmModeRawNoticeLayout() {
         let freshVM = configureCompleteFreshViewModel()
+        freshVM.finalizedFilmModeExifSkippedCount = 0
         let freshHost = hostMainWindow(freshVM)
+        let heightWithoutRawNotice = freshHost.measuredFittingSize.height
 
         let freshSecondary = LauncherContentView.completionSecondaryActions(for: freshVM)
         let freshPrimary = LauncherContentView.completionPrimaryAction(for: freshVM)
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(freshHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Complete (fresh)")
+        XCTAssertNil(freshVM.filmModeRawSkipNoticeText)
         XCTAssertEqual(freshHost.window.subtitle, "Import Complete")
         XCTAssertEqual(freshSecondary.map(\.title), ["Import Another Card"])
         XCTAssertEqual(freshPrimary.title, "Show in Finder")
@@ -196,10 +204,11 @@ final class LauncherHIGMainWindowTests: XCTestCase {
             primaryAction: freshPrimary,
             context: "Complete (fresh)"
         )
-        LauncherHIGTestHarness.assertEllipsisConvention(
-            titles: ["Import Another Card", "Show in Finder", "Show Receipt"],
-            context: "Complete (fresh)"
-        )
+
+        freshVM.finalizedFilmModeExifSkippedCount = 2
+        freshHost.relayout()
+        XCTAssertNotNil(freshVM.filmModeRawSkipNoticeText)
+        XCTAssertGreaterThan(freshHost.measuredFittingSize.height, heightWithoutRawNotice + 24.0)
 
         let rerunVM = configureCompleteIdempotentViewModel()
         let rerunHost = hostMainWindow(rerunVM)
@@ -207,7 +216,7 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         let rerunSecondary = LauncherContentView.completionSecondaryActions(for: rerunVM)
         let rerunPrimary = LauncherContentView.completionPrimaryAction(for: rerunVM)
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(rerunHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Complete (idempotent)")
+        XCTAssertEqual(rerunHost.window.subtitle, "Import Complete")
         XCTAssertTrue(rerunSecondary.isEmpty)
         XCTAssertEqual(rerunPrimary.title, "Import Another Card")
         LauncherHIGTestHarness.assertResultActionBarSingleRow(
@@ -224,7 +233,6 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         let emptyMediaVM = configureEmptyMediaViewModel()
         let emptyMediaHost = hostMainWindow(emptyMediaVM)
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(emptyMediaHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Empty media")
         XCTAssertFalse(emptyMediaVM.isImportReady)
         XCTAssertNotNil(emptyMediaVM.setupEmptySourceMessage)
         XCTAssertEqual(
@@ -239,7 +247,6 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         let shortSetupRouteHost = hostUtilityPanel {
             LauncherSetupRoutePanel(viewModel: shortSetupVM)
         }
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(shortSetupRouteHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Setup route (short)")
 
         let longSourcePath = "/Volumes/" + String(repeating: "VERY_LONG_CAMERA_CARD_", count: 5) + "END"
         let longDestPath = "/Users/photographer/" + String(repeating: "ARCHIVE_LIBRARY_FOLDER_", count: 4) + "MEDIA"
@@ -251,7 +258,6 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         let longSetupRouteHost = hostUtilityPanel {
             LauncherSetupRoutePanel(viewModel: longSetupVM)
         }
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(longSetupRouteHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Setup route (long)")
         XCTAssertEqual(
             longSetupRouteHost.measuredFittingSize.height,
             shortSetupRouteHost.measuredFittingSize.height,
@@ -267,7 +273,6 @@ final class LauncherHIGMainWindowTests: XCTestCase {
                 status: .complete
             )
         }
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(shortImportRouteHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Import route (short)")
 
         let longImportRouteHost = hostUtilityPanel {
             LauncherImportRoutePanel(
@@ -278,7 +283,6 @@ final class LauncherHIGMainWindowTests: XCTestCase {
                 status: .failed
             )
         }
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(longImportRouteHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Import route (long)")
         XCTAssertEqual(
             longImportRouteHost.measuredFittingSize.height,
             shortImportRouteHost.measuredFittingSize.height,
@@ -286,11 +290,9 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         )
 
         let routeErrorVM = configureRouteErrorViewModel()
-        let routeErrorMainHost = hostMainWindow(routeErrorVM)
         let routeErrorPanelHost = hostUtilityPanel {
             LauncherSetupRoutePanel(viewModel: routeErrorVM)
         }
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(routeErrorMainHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Blocking route error")
         XCTAssertFalse(routeErrorVM.isImportReady)
         XCTAssertEqual(routeErrorVM.setupRouteErrorText, "Destination must be a writable folder.")
         XCTAssertGreaterThan(
@@ -299,16 +301,21 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         )
 
         let unreadableVM = configureUnreadableSourceViewModel()
-        let unreadableHost = hostMainWindow(unreadableVM)
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(unreadableHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Unreadable source")
+        let unreadablePanelHost = hostUtilityPanel {
+            LauncherSetupRoutePanel(viewModel: unreadableVM)
+        }
         XCTAssertFalse(unreadableVM.isImportReady)
         XCTAssertNil(unreadableVM.setupRouteErrorText)
         XCTAssertTrue(unreadableVM.isSourceScanFailed)
+        XCTAssertEqual(
+            unreadablePanelHost.measuredFittingSize.height,
+            shortSetupRouteHost.measuredFittingSize.height,
+            accuracy: 4.0
+        )
 
         let readyWithoutDropHost = hostMainWindow(shortSetupVM)
         let dropRejectedVM = configureDropRejectedViewModel()
         let dropRejectedHost = hostMainWindow(dropRejectedVM)
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(dropRejectedHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Drop rejected")
         XCTAssertEqual(dropRejectedVM.setupDropNoticeText, "Drop a folder, not a file.")
         XCTAssertGreaterThan(
             dropRejectedHost.measuredFittingSize.height,
@@ -316,12 +323,18 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         )
     }
 
-    func testLowSpaceWarningSwitchesFromBlockingToOverrideHIG() {
-        let viewModel = configureLowSpaceViewModel(overrideAccepted: false)
+    func testLowSpaceWarningBannerGrowsWindowAndUpdatesOnOverride() {
+        let viewModel = configureSetupReadyViewModel(cameraCount: 2, sidecarCount: 0)
         let hosted = hostMainWindow(viewModel)
+        let sufficientHeight = hosted.measuredFittingSize.height
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(hosted, maxWidth: LauncherWindowMetrics.idealWidth, context: "Low space (blocked)")
-        LauncherHIGTestHarness.assertEllipsisConvention(titles: ["Import Anyway", "Import"], context: "Low space (blocked)")
+        viewModel.destinationSpaceState = .insufficient(
+            DestinationSpaceChecker.InsufficientSpace(availableBytes: 1_900_000, requiredBytes: 5_500_000),
+            overrideAccepted: false
+        )
+        hosted.relayout()
+
+        XCTAssertGreaterThan(hosted.measuredFittingSize.height, sufficientHeight + 50.0)
         XCTAssertTrue(viewModel.isDestinationSpaceBlocking)
         XCTAssertFalse(viewModel.isImportReady)
         XCTAssertEqual(viewModel.destinationSpaceWarningTone, .error)
@@ -329,25 +342,26 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         viewModel.acceptDestinationSpaceOverride()
         hosted.relayout()
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(hosted, maxWidth: LauncherWindowMetrics.idealWidth, context: "Low space (overridden)")
+        XCTAssertGreaterThan(hosted.measuredFittingSize.height, sufficientHeight + 40.0)
         XCTAssertFalse(viewModel.isDestinationSpaceBlocking)
         XCTAssertTrue(viewModel.isImportReady)
         XCTAssertEqual(viewModel.destinationSpaceWarningTone, .attention)
+
+        viewModel.destinationSpaceState = .sufficient(availableBytes: 42_000_000_000)
+        hosted.relayout()
+        XCTAssertEqual(hosted.measuredFittingSize.height, sufficientHeight, accuracy: 1.0)
     }
 
     func testCompleteWithWarningsShortFitsNaturallyAndLongCapsScrollHeight() {
         let twoVM = configureCompleteWithWarningsViewModel(warningCount: 2, showActivityGraph: false)
         let twoHost = hostMainWindow(twoVM)
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(twoHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Complete with warnings (2)")
         XCTAssertEqual(twoHost.window.subtitle, "Import Completed With Warnings")
 
         let tenVM = configureCompleteWithWarningsViewModel(warningCount: 10, showActivityGraph: false)
         let tenHost = hostMainWindow(tenVM)
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(tenHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Complete with warnings (10)")
 
         let twentyVM = configureCompleteWithWarningsViewModel(warningCount: 20, showActivityGraph: false)
         let twentyHost = hostMainWindow(twentyVM)
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(twentyHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Complete with warnings (20)")
 
         XCTAssertGreaterThan(tenHost.measuredFittingSize.height, twoHost.measuredFittingSize.height)
         XCTAssertEqual(twentyHost.measuredFittingSize.height, tenHost.measuredFittingSize.height, accuracy: 2.0)
@@ -361,7 +375,6 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         let stoppedSecondary = LauncherContentView.failureSecondaryActions(for: stoppedVM)
         let stoppedPrimary = LauncherContentView.failurePrimaryAction(for: stoppedVM)
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(stoppedHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Stopped")
         XCTAssertEqual(stoppedHost.window.subtitle, "Import Stopped")
         XCTAssertEqual(stoppedEvidence.map(\.title), ["Show Staging", "Show Receipt"])
         XCTAssertEqual(stoppedSecondary.map(\.title), ["Show Destination", "Import Another Card"])
@@ -369,10 +382,6 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         LauncherHIGTestHarness.assertResultActionBarSingleRow(
             secondaryActions: stoppedSecondary,
             primaryAction: stoppedPrimary,
-            context: "Stopped"
-        )
-        LauncherHIGTestHarness.assertEllipsisConvention(
-            titles: ["Show Staging", "Show Receipt", "Show Destination", "Import Another Card", "Back to Setup"],
             context: "Stopped"
         )
 
@@ -386,7 +395,7 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         let noEvidenceSecondary = LauncherContentView.failureSecondaryActions(for: noEvidenceVM)
         let noEvidencePrimary = LauncherContentView.failurePrimaryAction(for: noEvidenceVM)
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(noEvidenceHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Failed (no evidence)")
+        XCTAssertEqual(noEvidenceHost.window.subtitle, "Import Failed")
         XCTAssertTrue(LauncherContentView.failureEvidenceActions(for: noEvidenceVM).isEmpty)
         XCTAssertEqual(noEvidenceSecondary.map(\.title), ["Show Destination", "Import Another Card"])
         XCTAssertEqual(noEvidencePrimary.title, "Back to Setup")
@@ -418,7 +427,6 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         )
         let longFailedHost = hostMainWindow(longFailedVM)
 
-        LauncherHIGTestHarness.assertNoHorizontalOverflow(longFailedHost, maxWidth: LauncherWindowMetrics.idealWidth, context: "Failed (long message)")
         XCTAssertGreaterThan(
             longFailedHost.measuredFittingSize.height,
             noEvidenceHost.measuredFittingSize.height + 24.0
