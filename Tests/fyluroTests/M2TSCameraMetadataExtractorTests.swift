@@ -68,10 +68,13 @@ final class M2TSCameraMetadataExtractorTests: XCTestCase {
 
     func testReturnsNilWhenPMTHasNoH264Stream() throws {
         let pat = patPacket(pmtPID: 0x0100)
-        // AC-3 audio (0x81) only, no video stream.
+        // AC-3 audio (0x81) only, no video stream; include 3rd packet with valid SEI so PAT/PMT runs.
         let pmt = pmtPacket(streamType: 0x81, elementaryPID: 0x0101)
+        let mdpm = mdpmEntry(tag: 0xE0, value: [0x10, 0x11, 0, 0]) // Canon
+        let sei = nalUnit(type: 0x06, rbsp: seiTypeSizePayload(type: 5, payload: mdpmUUIDMarker + [1] + mdpm))
+        let audio = tsPacket(pid: 0x0101, pusi: true, payload: pesHeader() + sei)
 
-        let fileURL = try writeFile(pat + pmt, name: "sample.mts")
+        let fileURL = try writeFile(pat + pmt + audio, name: "sample.mts")
 
         XCTAssertNil(extractor.identity(for: fileURL))
     }
@@ -171,8 +174,9 @@ final class M2TSCameraMetadataExtractorTests: XCTestCase {
     private func pmtPacket(streamType: UInt8, elementaryPID: UInt16, programNumber: UInt16 = 1) -> Data {
         var section: [UInt8] = [0x02] // table_id (PMT)
         var body: [UInt8] = []
-        body += [0xE0, 0x00] // pcr_pid (unused by our parser)
-        body += [0xF0, 0x00] // program_info_length = 0
+        body += [0xE1, 0x01] // non-zero pcr_pid
+        let programDescriptors: [UInt8] = [0x05, 0x04, 0x48, 0x44, 0x4D, 0x56]
+        body += [0xF0, UInt8(programDescriptors.count)] + programDescriptors // non-zero program_info_length
         body += [streamType, UInt8(0xE0 | (elementaryPID >> 8)), UInt8(elementaryPID & 0xFF), 0xF0, 0x00] // one stream entry
         let sectionLength = body.count + 5 + 4 // + program_number/version/section fields (5) + CRC(4)
         section += [UInt8(0xB0 | ((sectionLength >> 8) & 0x0F)), UInt8(sectionLength & 0xFF)]

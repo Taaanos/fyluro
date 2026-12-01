@@ -66,7 +66,7 @@ final class GoProGPMFMetadataDecoderTests: XCTestCase {
         data.append(UInt8(ascii: "L")) // uint32, not a string
         data.append(4)
         data.append(contentsOf: [0x00, 0x01])
-        data.append(Data([0x00, 0x00, 0x00, 0x01]))
+        data.append(Data([0x41, 0x42, 0x43, 0x44]))
 
         let decoded = GoProGPMFMetadataDecoder().decode(data)
 

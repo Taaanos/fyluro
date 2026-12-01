@@ -27,7 +27,7 @@ final class EmbeddedVideoMetadataTextParserTests: XCTestCase {
         let snapshot = EmbeddedVideoMetadataTextParser().parse(
             rawText: "",
             printableStrings: [
-                "BXR-Z0",
+                "HERO9 Black",
                 #"<CreationDate value="2024-06-21T22:05:01+01:00"/>"#,
                 #"<Device manufacturer="Sony" modelName="ILCE-7CM2" serialNo="4294967295"/>"#,
             ],
@@ -91,7 +91,7 @@ final class EmbeddedVideoMetadataTextParserTests: XCTestCase {
     func testEmbeddedParserIgnoresOpaqueDJISensorCodeWithoutLowercase() {
         let snapshot = EmbeddedVideoMetadataTextParser().parse(
             rawText: "",
-            printableStrings: ["DJI AC006-", "DJI FC8482-"],
+            printableStrings: ["DJI AC006", "DJI FC8482"],
             parser: VideoCreationDateParser()
         )
 

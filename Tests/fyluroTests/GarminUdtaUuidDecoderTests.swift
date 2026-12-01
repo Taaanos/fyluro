@@ -18,7 +18,8 @@ final class GarminUdtaUuidDecoderTests: XCTestCase {
 
     func testReturnsNilWhenLengthExceedsAvailableBytes() {
         var content = Data(repeating: 0, count: 8)
-        content.append(0x14) // claims 20 bytes but none follow
+        content.append(0x14) // claims 20 bytes
+        content.append(Data("VIRB".utf8)) // total > 9 bytes so bounds check runs
         XCTAssertNil(decoder.decode(content).model)
     }
 
@@ -30,6 +31,7 @@ final class GarminUdtaUuidDecoderTests: XCTestCase {
     func testReturnsNilForZeroLength() {
         var content = Data(repeating: 0, count: 8)
         content.append(0x00)
+        content.append(Data("VIRB 360".utf8)) // total > 9 bytes so length > 0 guard runs
         XCTAssertNil(decoder.decode(content).model)
     }
 }

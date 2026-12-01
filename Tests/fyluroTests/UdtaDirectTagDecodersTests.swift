@@ -20,8 +20,11 @@ final class UdtaDirectTagDecodersTests: XCTestCase {
 
     func testDJIModelTagHasNoInternationalHeaderByDesign() {
         let decoded = UdtaDirectTagDecoders.registryEntries["\u{A9}mdl"]!(Data("DJI Osmo Action 6".utf8))
-
         XCTAssertEqual(decoded.model, "DJI Osmo Action 6")
+
+        let prefixed = Data([0x00, 0x04, 0x15, 0xC7]) + Data("Osmo".utf8)
+        XCTAssertEqual(UdtaDirectTagDecoders.registryEntries["\u{A9}mod"]!(prefixed).model, "Osmo")
+        XCTAssertNil(UdtaDirectTagDecoders.registryEntries["\u{A9}mdl"]!(prefixed).model)
     }
 
     func testRicohAtSignVariantTags() {
@@ -45,7 +48,7 @@ final class UdtaDirectTagDecodersTests: XCTestCase {
     }
 
     func testTrimsNulPaddingAndWhitespace() {
-        let decoded = UdtaDirectTagDecoders.registryEntries["slno"]!(Data("SN123\0\0\0".utf8))
+        let decoded = UdtaDirectTagDecoders.registryEntries["slno"]!(Data(" \t\nSN123 \r\n\0\0\0".utf8))
 
         XCTAssertEqual(decoded.serial, "SN123")
     }
@@ -55,10 +58,9 @@ final class UdtaDirectTagDecodersTests: XCTestCase {
         XCTAssertNil(UdtaDirectTagDecoders.registryEntries["\u{A9}mak"]!(Data(repeating: 0, count: 4)).make)
     }
 
-    func testFourCCsExposesEveryRegisteredKey() {
-        XCTAssertEqual(UdtaDirectTagDecoders.fourCCs, Set(UdtaDirectTagDecoders.registryEntries.keys))
-        XCTAssertTrue(UdtaDirectTagDecoders.fourCCs.contains("cmid"))
-        XCTAssertTrue(UdtaDirectTagDecoders.fourCCs.contains("SNum"))
+    func testDecodesSerialFromCmidAndSNumTags() {
+        XCTAssertEqual(UdtaDirectTagDecoders.registryEntries["cmid"]!(Data("CAM-ID-42\0".utf8)).serial, "CAM-ID-42")
+        XCTAssertEqual(UdtaDirectTagDecoders.registryEntries["SNum"]!(Data("SN-9988\0".utf8)).serial, "SN-9988")
     }
 
     private func internationalText(_ value: String) -> Data {

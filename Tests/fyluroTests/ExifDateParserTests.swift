@@ -12,9 +12,17 @@ final class ExifDateParserTests: XCTestCase {
 
     func testParsesExifDateTimeWithoutOffsetUsingLocalTimeZoneFormat() throws {
         let parser = ExifDateParser()
-        let parsed = parser.parse("2025:01:15 12:34:56")
+        let parsed = try XCTUnwrap(parser.parse("2025:01:15 12:34:56"))
 
-        XCTAssertNotNil(parsed)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: parsed)
+        XCTAssertEqual(components.year, 2025)
+        XCTAssertEqual(components.month, 1)
+        XCTAssertEqual(components.day, 15)
+        XCTAssertEqual(components.hour, 12)
+        XCTAssertEqual(components.minute, 34)
+        XCTAssertEqual(components.second, 56)
     }
 
     func testReturnsNilForInvalidExifDateTime() {

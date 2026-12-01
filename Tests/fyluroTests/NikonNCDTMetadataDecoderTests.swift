@@ -20,11 +20,16 @@ final class NikonNCDTMetadataDecoderTests: XCTestCase {
     }
 
     func testIgnoresNonASCIIFormatRecordsForIdentityTags() {
-        // Same tag ID as Make, but format 4 (int32u): must not be read as a string.
-        let nctg = nctgRecord(tag: 0x01, format: 4, value: Data([0x00, 0x00, 0x00, 0x2A]))
+        // Same tag ID as Make, but format 4 (int32u): count=1 with non-NUL bytes
+        // ensures format==2 check rejects it rather than truncation or NUL handling.
+        var nctg = nctgRecord(tag: 0x01, format: 4, count: 1, value: Data([0x41, 0x42, 0x43, 0x44]))
+        nctg += nctgRecord(tag: 0x02, format: 2, value: Data("NIKON Z9\0".utf8))
         let ncdt = box("NCTG", payload: nctg)
 
-        XCTAssertNil(decoder.decode(ncdt).make)
+        let decoded = decoder.decode(ncdt)
+
+        XCTAssertNil(decoded.make)
+        XCTAssertEqual(decoded.model, "NIKON Z9")
     }
 
     func testReturnsNilFieldsWhenNCTGChildAbsent() {
@@ -54,16 +59,17 @@ final class NikonNCDTMetadataDecoderTests: XCTestCase {
         nctg.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
         nctg.append(contentsOf: [0x00, 0xFF]) // format 0xFF: not a valid EXIF format code
         nctg.append(contentsOf: [0x00, 0x01])
+        nctg += nctgRecord(tag: 0x01, format: 2, value: Data("NIKON CORPORATION\0".utf8))
         let ncdt = box("NCTG", payload: nctg)
 
         XCTAssertNil(decoder.decode(ncdt).make)
     }
 
-    private func nctgRecord(tag: UInt32, format: UInt16, value: Data) -> Data {
+    private func nctgRecord(tag: UInt32, format: UInt16, count: UInt16? = nil, value: Data) -> Data {
         var data = Data()
         data.append(contentsOf: withUnsafeBytes(of: tag.bigEndian) { Array($0) })
         data.append(contentsOf: withUnsafeBytes(of: format.bigEndian) { Array($0) })
-        data.append(contentsOf: withUnsafeBytes(of: UInt16(value.count).bigEndian) { Array($0) })
+        data.append(contentsOf: withUnsafeBytes(of: (count ?? UInt16(value.count)).bigEndian) { Array($0) })
         data.append(value)
         return data
     }

@@ -130,7 +130,7 @@ final class CameraLabelerTests: XCTestCase {
         XCTAssertNil(inferred.serial)
     }
 
-    func testAssessCardCarriesFirstRawModelCodePerLabelAndNoneForUnknownOrAudio() {
+    func testAssessCardCarriesFirstRawModelCodePerLabelAndNoneForUnknownOrAudio() throws {
         func photo(_ name: String, model: String?) -> MediaCandidate {
             MediaCandidate(
                 absolutePath: "/source/DCIM/\(name)",
@@ -162,15 +162,24 @@ final class CameraLabelerTests: XCTestCase {
 
         let assessment = CameraLabeler().assessCard(candidates: [
             photo("A.JPG", model: " SM-A546B "),
-            photo("B.JPG", model: "SM-A546B"),
+            photo("B.JPG", model: "SM A546B"),
             photo("C.JPG", model: nil),
             audio,
         ])
 
-        let rawByLabel = Dictionary(uniqueKeysWithValues: assessment.distribution.map { ($0.cameraLabel, $0.rawModelCode) })
-        XCTAssertEqual(rawByLabel["sm-a546b"] ?? nil, "SM-A546B")
-        XCTAssertNil(rawByLabel["unknown-camera"] ?? nil)
-        XCTAssertNil(rawByLabel["audio"] ?? nil)
+        let entriesByLabel = Dictionary(uniqueKeysWithValues: assessment.distribution.map { ($0.cameraLabel, $0) })
+        let samsung = try XCTUnwrap(entriesByLabel["sm-a546b"])
+        XCTAssertEqual(samsung.fileCount, 2)
+        XCTAssertEqual(samsung.rawModelCode, "SM-A546B")
+
+        let unknown = try XCTUnwrap(entriesByLabel["unknown-camera"])
+        XCTAssertEqual(unknown.fileCount, 1)
+        XCTAssertNil(unknown.rawModelCode)
+
+        let audioEntry = try XCTUnwrap(entriesByLabel["audio"])
+        XCTAssertEqual(audioEntry.fileCount, 1)
+        XCTAssertNil(audioEntry.rawModelCode)
+
         XCTAssertEqual(assessment.totalCandidates, 4)
     }
 }

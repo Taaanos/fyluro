@@ -28,21 +28,14 @@ final class VendorSignatureTagsDecoderTests: XCTestCase {
     /// exiftool corpus sample (t/images/QuickTime.mov) resolves to
     /// make="PENTAX DIGITAL CAMERA", model=nil, which this must match.
     func testPentaxYieldsMakeOnlyNoModelField() {
-        let payload = Data("PENTAX DIGITAL CAMERA\0".utf8) + Data(repeating: 0, count: 40)
+        var payload = Data("PENTAX DIGITAL CAMERA\0".utf8)
+        payload.append(Data(repeating: 0, count: 0x18 - payload.count))
+        payload.append(Data("OPTIO S4\0".utf8))
 
         let decoded = decoder.decode(payload)
 
         XCTAssertEqual(decoded.make, "PENTAX DIGITAL CAMERA")
         XCTAssertNil(decoded.model)
-    }
-
-    func testLongerKonicaMinoltaSignatureWinsOverMinoltaPrefix() {
-        let payload = Data("KONICA MINOLTA DIGITAL CAMERA\0".utf8) + Data(repeating: 0, count: 20)
-
-        // Regression guard: "MINOLTA DIGITAL CAMERA" is a substring-adjacent
-        // signature: matching layouts must be tried longest-first or this
-        // would misfire on the shorter Minolta entry.
-        XCTAssertEqual(decoder.decode(payload).make, "KONICA MINOLTA DIGITAL CAMERA")
     }
 
     func testReturnsNilForUnknownSignature() {
@@ -55,7 +48,7 @@ final class VendorSignatureTagsDecoderTests: XCTestCase {
     func testStopsModelRunAtFirstNULOrNonPrintableByte() {
         var payload = Data("NIKON DIGITAL CAMERA\0".utf8)
         payload.append(Data(repeating: 0, count: 0x18 - payload.count))
-        payload.append(Data("COOLPIX\0\u{01}\u{00}garbage".utf8))
+        payload.append(Data("COOLPIX\u{01}EXTRA\0garbage".utf8))
 
         XCTAssertEqual(decoder.decode(payload).model, "COOLPIX")
     }

@@ -124,18 +124,17 @@ final class H264SEIMDPMParserTests: XCTestCase {
     }
 
     func testRemovesEmulationPreventionBytesBeforeParsing() {
-        // Construct MDPM bytes such that a raw "00 00 01" would appear
-        // mid-payload if not escaped; verify the escaped form (00 00 03 01)
-        // still parses correctly once unescaped back to 00 00 01.
-        let mdpm = mdpmEntry(tag: 0xE0, value: [0x00, 0x00, 0x01, 0x00]) // contains 00 00 01
-        let sei = seiPayload(type: 5, payload: mdpmUUIDMarker + [UInt8(1)] + mdpm)
+        // Place an escaped entry before tag 0xE0 so unescaped alignment is required to decode Canon.
+        let entries = mdpmEntry(tag: 0x01, value: [0x00, 0x00, 0x01, 0x00])
+            + mdpmEntry(tag: 0xE0, value: [0x10, 0x11, 0x00, 0x00])
+        let sei = seiPayload(type: 5, payload: mdpmUUIDMarker + [UInt8(2)] + entries)
         let escapedRBSP = H264SEIMDPMParserTests.emulationPreventionEncode(sei)
+        XCTAssertGreaterThan(escapedRBSP.count, sei.count)
         let stream = [UInt8(0), 0, 1, 0x06] + escapedRBSP + [0, 0, 1, 0x09] // followed by another NAL to bound this one
 
-        // Make code 0x0000 has no entry in convMake, so this specifically
-        // checks that parsing doesn't crash/misalign on the escaped bytes,
-        // not that a particular make is found.
-        _ = parser.parse(Data(stream))
+        let decoded = parser.parse(Data(stream))
+
+        XCTAssertEqual(decoded.make, "Canon")
     }
 
     func testFindsSEIAmongMultipleNalUnitsInOneStream() {
