@@ -45,7 +45,6 @@ extension LauncherViewModel {
             sourcePath = path
         case .rejected(let message):
             dropRejectedMessage = message
-            statusMessage = message
         }
     }
 
@@ -64,7 +63,6 @@ extension LauncherViewModel {
             destinationPath = path
         case .rejected(let message):
             dropRejectedMessage = message
-            statusMessage = message
         }
     }
 

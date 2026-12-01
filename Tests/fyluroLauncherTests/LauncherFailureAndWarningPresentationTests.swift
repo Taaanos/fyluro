@@ -68,15 +68,11 @@ final class LauncherFailureAndWarningPresentationTests: XCTestCase {
         viewModel.statusMessage = "Source must be a readable folder."
         XCTAssertNil(viewModel.setupRouteErrorText)
         XCTAssertNil(viewModel.setupDropNoticeText)
-        XCTAssertNil(viewModel.setupStatusNotice)
-        XCTAssertNil(viewModel.setupStatusNoticeText)
 
         viewModel.sourceScanState = .idle
         viewModel.statusMessage = "Destination must be a writable folder."
         XCTAssertEqual(viewModel.setupRouteErrorText, "Destination must be a writable folder.")
         XCTAssertNil(viewModel.setupDropNoticeText)
-        XCTAssertEqual(viewModel.setupStatusNotice?.tone, .error)
-        XCTAssertEqual(viewModel.setupStatusNotice?.text, "Destination must be a writable folder.")
 
         let droppedFileURL = FileManager.default.temporaryDirectory.appendingPathComponent("not-a-folder-\(UUID().uuidString).txt")
         FileManager.default.createFile(atPath: droppedFileURL.path, contents: Data())
@@ -84,8 +80,13 @@ final class LauncherFailureAndWarningPresentationTests: XCTestCase {
 
         // Rejected drop keeps route error visible too when both apply.
         viewModel.acceptDroppedSource([droppedFileURL])
+        XCTAssertEqual(viewModel.setupRouteErrorText, "Destination must be a writable folder.")
         XCTAssertNotNil(viewModel.setupDropNoticeText)
-        XCTAssertEqual(viewModel.setupStatusNotice?.tone, .attention)
+
+        viewModel.dropRejectedMessage = nil
+        viewModel.acceptDroppedDestination([droppedFileURL])
+        XCTAssertEqual(viewModel.setupRouteErrorText, "Destination must be a writable folder.")
+        XCTAssertNotNil(viewModel.setupDropNoticeText)
 
         // Rejected drop also surfaces when state is ready.
         viewModel.dropRejectedMessage = nil
@@ -93,9 +94,8 @@ final class LauncherFailureAndWarningPresentationTests: XCTestCase {
         viewModel.statusMessage = "Import ready"
         viewModel.acceptDroppedSource([droppedFileURL])
         XCTAssertNil(viewModel.setupRouteErrorText)
+        XCTAssertEqual(viewModel.statusMessage, "Import ready")
         XCTAssertNotNil(viewModel.setupDropNoticeText)
-        XCTAssertEqual(viewModel.setupStatusNotice?.tone, .attention)
-        XCTAssertNotNil(viewModel.setupStatusNotice?.text)
     }
 
     func testDestinationSpaceWarningSwitchesToneAndTitleOnOverride() {

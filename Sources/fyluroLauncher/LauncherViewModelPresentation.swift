@@ -102,20 +102,6 @@ extension LauncherViewModel {
         return dropMessage
     }
 
-    var setupStatusNotice: (tone: LauncherTone, text: String)? {
-        if let dropMessage = setupDropNoticeText {
-            return (.attention, dropMessage)
-        }
-        if let routeError = setupRouteErrorText {
-            return (.error, routeError)
-        }
-        return nil
-    }
-
-    var setupStatusNoticeText: String? {
-        setupStatusNotice?.text
-    }
-
     var setupScopeSummaryText: String {
         switch sourceScanState {
         case .idle:

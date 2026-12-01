@@ -241,6 +241,7 @@ struct SourceScannerTraversal {
         .isHiddenKey,
         .fileSizeKey,
         .contentModificationDateKey,
+        .creationDateKey,
     ]
 
     static let systemEntries: Set<String> = [
