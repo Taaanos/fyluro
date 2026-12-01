@@ -127,7 +127,7 @@ struct LauncherVolumeInspector: LauncherVolumeInspecting {
         return false
     }
 
-    private static func isDiskImageDescription(_ description: [String: Any]) -> Bool {
+    static func isDiskImageDescription(_ description: [String: Any]) -> Bool {
         if let model = description[kDADiskDescriptionDeviceModelKey as String] as? String,
            model.localizedCaseInsensitiveContains("Disk Image") {
             return true

@@ -19,6 +19,13 @@ final class LauncherThroughputTrackerTests: XCTestCase {
         tracker.recordCopiedBytes(250_000_000, at: start.addingTimeInterval(3.0))
         let rateAtThreeSeconds = tracker.liveBytesPerSecond(at: start.addingTimeInterval(3.0))
         XCTAssertEqual(rateAtThreeSeconds ?? 0, 83_333_333, accuracy: 100_000)
+
+        tracker.recordCopiedBytes(260_000_000, at: start.addingTimeInterval(4.0))
+        tracker.recordCopiedBytes(270_000_000, at: start.addingTimeInterval(5.0))
+        let rateAtFiveSeconds = tracker.liveBytesPerSecond(at: start.addingTimeInterval(5.0))
+        // Window evicts t = 0.0 and t = 0.5, spanning t = 1.0 (100 MB) to t = 5.0 (270 MB) -> 42.5 MB/s,
+        // distinct from the cumulative average of 54.0 MB/s.
+        XCTAssertEqual(rateAtFiveSeconds ?? 0, 42_500_000, accuracy: 100_000)
     }
 
     func testStallDropsLiveRateAndTickToZero() {
@@ -100,7 +107,9 @@ final class LauncherThroughputTrackerTests: XCTestCase {
     func testFormattingHelpers() {
         XCTAssertEqual(LauncherThroughputTracker.formattedRate(0), "0 B/s")
         XCTAssertEqual(LauncherThroughputTracker.formattedRate(-5), "0 B/s")
-        XCTAssertTrue(LauncherThroughputTracker.formattedRate(150_000_000).hasSuffix("/s"))
+        let formatted = LauncherThroughputTracker.formattedRate(150_000_000)
+        XCTAssertNotEqual(formatted, "0 B/s")
+        XCTAssertTrue(formatted.contains("MB/s"), "Expected MB/s unit in formatted rate, got: \(formatted)")
 
         XCTAssertEqual(LauncherThroughputTracker.formattedElapsed(0), "0s")
         XCTAssertEqual(LauncherThroughputTracker.formattedElapsed(45), "45s")

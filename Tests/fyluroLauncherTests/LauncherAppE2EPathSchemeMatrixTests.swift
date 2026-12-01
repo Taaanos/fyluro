@@ -72,9 +72,18 @@ extension LauncherAppE2ETests {
                     XCTAssertGreaterThanOrEqual(mediaWindowCount, 1)
                     XCTAssertLessThanOrEqual(mediaWindowCount, LauncherFinderDirectoryResolver.defaultMaxWindows)
 
+                    let revealedCountBefore = run.finder.revealedURLs.count
                     run.viewModel.openDestination()
                     run.viewModel.openReceipt()
-                    XCTAssertGreaterThanOrEqual(run.finder.revealedURLs.count, 2)
+                    let expectedReceiptOpenPath = try XCTUnwrap(run.viewModel.preferredReceiptOpenPath)
+                    XCTAssertEqual(expectedReceiptOpenPath, run.viewModel.pdfSummaryPath)
+                    let postRunRevealed = Array(run.finder.revealedURLs.dropFirst(revealedCountBefore)).map { urls in
+                        urls.map { $0.standardizedFileURL.path }
+                    }
+                    XCTAssertEqual(postRunRevealed, [
+                        [destination.standardizedFileURL.path],
+                        [URL(fileURLWithPath: expectedReceiptOpenPath).standardizedFileURL.path],
+                    ])
                 }
             }
         }

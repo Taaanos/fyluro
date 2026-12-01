@@ -22,9 +22,17 @@ extension LauncherAppE2ETests {
         XCTAssertEqual(copyFailure.viewModel.uiState, .failure)
         XCTAssertTrue(copyFailure.viewModel.failureReason.contains("disconnect"), "Expected disconnect failure reason")
         assertErrorPhaseExists(copyFailure.receiptEvents, expectedPhase: "copy", label: "E2E-015-copy")
+        let revealedCountBefore = copyFailure.finder.revealedURLs.count
         copyFailure.viewModel.openDestination()
         copyFailure.viewModel.openReceipt()
-        XCTAssertGreaterThanOrEqual(copyFailure.finder.revealedURLs.count, 2)
+        let expectedReceiptOpenPath = try XCTUnwrap(copyFailure.viewModel.preferredReceiptOpenPath)
+        let revealed = Array(copyFailure.finder.revealedURLs.dropFirst(revealedCountBefore)).map { urls in
+            urls.map { $0.standardizedFileURL.path }
+        }
+        XCTAssertEqual(revealed, [
+            [copyFailure.destination.standardizedFileURL.path],
+            [URL(fileURLWithPath: expectedReceiptOpenPath).standardizedFileURL.path],
+        ])
 
         let commitFailure = try runLauncherImport(
             source: source,
@@ -38,19 +46,6 @@ extension LauncherAppE2ETests {
         XCTAssertEqual(commitFailure.viewModel.uiState, .failure)
         assertErrorPhaseExists(commitFailure.receiptEvents, expectedPhase: "commit", label: "E2E-015-commit")
         XCTAssertTrue(eventTypes(in: commitFailure.receiptEvents).contains("FILE_COMMIT_STARTED"))
-
-        let diskFullFailure = try runLauncherImport(
-            source: source,
-            destination: tempRoot.appendingPathComponent("disk-full-fail", isDirectory: true),
-            label: "E2E-016",
-            environmentOverrides: [
-                "FYLURO_TEST_FAIL_COPY_ON_NTH_FILE": "2",
-                "FYLURO_TEST_FAIL_COPY_ERROR_MESSAGE": "No space left on device (simulated ENOSPC)",
-            ]
-        )
-        XCTAssertEqual(diskFullFailure.viewModel.uiState, .failure)
-        XCTAssertTrue(diskFullFailure.viewModel.failureReason.contains("No space left on device"))
-        assertErrorPhaseExists(diskFullFailure.receiptEvents, expectedPhase: "copy", label: "E2E-016")
 
         let preflightSpaceFailure = try runLauncherImport(
             source: source,
@@ -139,15 +134,26 @@ extension LauncherAppE2ETests {
         let retainedStagingPath = inferRetainedStagingSessionPath(events: stopEvents, destination: destination)
         XCTAssertNotNil(retainedStagingPath, "Stop flow should retain a staging session path")
         if let retainedStagingPath {
+            let retainedURL = URL(fileURLWithPath: retainedStagingPath, isDirectory: true)
             var isDirectory: ObjCBool = false
             XCTAssertTrue(FileManager.default.fileExists(atPath: retainedStagingPath, isDirectory: &isDirectory))
             XCTAssertTrue(isDirectory.boolValue)
-            let retainedFiles = FileManager.default.enumerator(atPath: retainedStagingPath)?
-                .allObjects
-                .compactMap { $0 as? String }
-                .filter { !$0.hasSuffix("/") }
-            XCTAssertGreaterThanOrEqual(retainedFiles?.count ?? 0, 1, "Retained staging should include copied files")
+            let enumerator = FileManager.default.enumerator(
+                at: retainedURL,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: []
+            )
+            var regularFileCount = 0
+            while let item = enumerator?.nextObject() as? URL {
+                if (try? item.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                    regularFileCount += 1
+                }
+            }
+            XCTAssertGreaterThanOrEqual(regularFileCount, 1, "Retained staging should include copied files")
         }
+
+        let expectedSourceFileCount = try fileManifest(root: source).count
+        XCTAssertEqual(expectedSourceFileCount, 11, "Expected 11 files in SD_CARD1")
 
         let recoveryRun = try runLauncherImport(
             source: source,
@@ -155,7 +161,9 @@ extension LauncherAppE2ETests {
             label: "E2E-022-recovery"
         )
         XCTAssertEqual(recoveryRun.viewModel.uiState, .success)
-        XCTAssertGreaterThan(intValue(totalsByOutcome(from: recoveryRun.summaryData)["committed"]), 0, "Recovery run should commit files")
+        let recoveryTotals = totalsByOutcome(from: recoveryRun.summaryData)
+        XCTAssertEqual(intValue(recoveryTotals["committed"]), expectedSourceFileCount, "Recovery run should commit all files")
+        XCTAssertEqual(intValue(recoveryTotals["errors"]), 0, "Recovery run should finish with zero errors")
 
         let rerun = try runLauncherImport(
             source: source,

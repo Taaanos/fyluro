@@ -93,28 +93,42 @@ final class LauncherFinderDirectoryResolverTests: XCTestCase {
     }
 
     func testNeverTraversesAboveDestinationPath() {
-        let leaves = [
-            "/Volumes/Library/2022/Photos",
-            "/Volumes/Library/2023/Photos",
-            "/Volumes/Library/2024/Photos",
-            "/Volumes/Library/2025/Photos",
-            "/Volumes/Library/2026/Photos",
-        ]
-
-        let actions = LauncherFinderDirectoryResolver.resolveActions(
-            for: leaves,
-            destinationPath: destination
-        )
-
-        let expectedYears = [
+        let leavesIncludingDestination = [
+            destination,
             "/Volumes/Library/2022",
             "/Volumes/Library/2023",
             "/Volumes/Library/2024",
-            "/Volumes/Library/2025",
-            "/Volumes/Library/2026",
+        ]
+
+        let clampedDestinationActions = LauncherFinderDirectoryResolver.resolveActions(
+            for: leavesIncludingDestination,
+            destinationPath: destination
+        )
+
+        let expectedDestinationChildren = [
+            "/Volumes/Library/2022",
+            "/Volumes/Library/2023",
+            "/Volumes/Library/2024",
         ].map { URL(fileURLWithPath: $0, isDirectory: true) }
 
-        XCTAssertEqual(actions, [.revealInParent(expectedYears)])
+        XCTAssertEqual(clampedDestinationActions, [.revealInParent(expectedDestinationChildren)])
+
+        let outsideLeaves = [
+            "/Volumes/OtherA/Photos",
+            "/Volumes/OtherB/Photos",
+            "/Volumes/OtherC/Photos",
+            "/Volumes/OtherD/Photos",
+        ]
+
+        let clampedOutsideActions = LauncherFinderDirectoryResolver.resolveActions(
+            for: outsideLeaves,
+            destinationPath: destination
+        )
+
+        XCTAssertEqual(
+            clampedOutsideActions,
+            [.revealInParent(outsideLeaves.map { URL(fileURLWithPath: $0, isDirectory: true) })]
+        )
     }
 
     func testMixedDepthPrunesRedundantDescendantAndHighlightsTopLevelChildren() {

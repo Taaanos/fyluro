@@ -23,6 +23,9 @@ extension LauncherAppE2ETests {
     }
 
     func assertCommittedFileMtimePreservation(summaryData: [String: Any], label: String) throws {
+        let expectedCommittedCount = intValue(totalsByOutcome(from: summaryData)["committed"])
+        XCTAssertGreaterThan(expectedCommittedCount, 0, "\(label): expected committed files in summary")
+
         let outcomes = arrayValue(summaryData["per_file_outcomes"])
         var compared = 0
         for outcomeValue in outcomes {
@@ -37,6 +40,7 @@ extension LauncherAppE2ETests {
             let sourcePath = stringValue(outcome["source_path"])
             let finalPath = stringValue(outcome["final_path"])
             guard !sourcePath.isEmpty, !finalPath.isEmpty else {
+                XCTFail("\(label): committed outcome missing source_path or final_path")
                 continue
             }
 
@@ -44,6 +48,7 @@ extension LauncherAppE2ETests {
             let finalAttributes = try FileManager.default.attributesOfItem(atPath: finalPath)
             guard let sourceMTime = sourceAttributes[.modificationDate] as? Date,
                   let finalMTime = finalAttributes[.modificationDate] as? Date else {
+                XCTFail("\(label): missing modificationDate for \(finalPath)")
                 continue
             }
 
@@ -52,12 +57,13 @@ extension LauncherAppE2ETests {
             compared += 1
         }
 
-        XCTAssertGreaterThan(compared, 0, "\(label): expected at least one committed file mtime comparison")
+        XCTAssertEqual(compared, expectedCommittedCount, "\(label): expected mtime comparison for every committed file")
     }
 
     func assertDestinationConstrainedWrites(summaryData: [String: Any], destination: URL, label: String) {
         let destinationPath = destination.standardizedFileURL.path
         let touched = dictionaryValue(summaryData["touched_paths"])
+        XCTAssertFalse(touched.isEmpty, "\(label): touched_paths must not be empty")
 
         let pathKeys = [
             "created_directories",
@@ -67,10 +73,18 @@ extension LauncherAppE2ETests {
             "deleted_paths",
         ]
 
+        var totalCheckedPaths = 0
         for key in pathKeys {
-            for path in stringArray(touched[key]) {
+            let paths = stringArray(touched[key])
+            totalCheckedPaths += paths.count
+            let allowReceiptFailoverTemp = (key == "written_receipt_files")
+            for path in paths {
                 XCTAssertTrue(
-                    isPathAllowedByDestinationConstraint(path, destinationPath: destinationPath),
+                    isPathAllowedByDestinationConstraint(
+                        path,
+                        destinationPath: destinationPath,
+                        allowReceiptFailoverTemp: allowReceiptFailoverTemp
+                    ),
                     "\(label): touched path escaped destination constraints (\(key)): \(path)"
                 )
             }
@@ -82,6 +96,7 @@ extension LauncherAppE2ETests {
             }
             let fromPath = stringValue(move["from"])
             let toPath = stringValue(move["to"])
+            totalCheckedPaths += 2
             XCTAssertTrue(
                 isPathAllowedByDestinationConstraint(fromPath, destinationPath: destinationPath),
                 "\(label): move.from escaped destination constraints: \(fromPath)"
@@ -91,22 +106,42 @@ extension LauncherAppE2ETests {
                 "\(label): move.to escaped destination constraints: \(toPath)"
             )
         }
+
+        XCTAssertGreaterThan(totalCheckedPaths, 0, "\(label): expected non-empty touched_paths")
     }
 
-    func isPathAllowedByDestinationConstraint(_ path: String, destinationPath: String) -> Bool {
+    func isPathAllowedByDestinationConstraint(
+        _ path: String,
+        destinationPath: String,
+        allowReceiptFailoverTemp: Bool = false
+    ) -> Bool {
         guard !path.isEmpty else {
             return false
         }
 
-        let normalizedPath = URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.path
-        let normalizedDestination = URL(fileURLWithPath: destinationPath, isDirectory: true).standardizedFileURL.path
+        let normalizedPath = URL(fileURLWithPath: path, isDirectory: false)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+            .path
+        let normalizedDestination = URL(fileURLWithPath: destinationPath, isDirectory: true)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+            .path
         if normalizedPath == normalizedDestination || normalizedPath.hasPrefix(normalizedDestination + "/") {
             return true
         }
 
         // Allow receipt failover writes in local temp only.
-        if normalizedPath.contains("/fyluro/_ingest_receipts/") {
-            return true
+        if allowReceiptFailoverTemp {
+            let tempReceiptsDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+                .appendingPathComponent("fyluro", isDirectory: true)
+                .appendingPathComponent("_ingest_receipts", isDirectory: true)
+                .standardizedFileURL
+                .resolvingSymlinksInPath()
+                .path
+            if normalizedPath.hasPrefix(tempReceiptsDir + "/") {
+                return true
+            }
         }
 
         return false
@@ -119,6 +154,11 @@ extension LauncherAppE2ETests {
         label: String
     ) {
         let destinationPrefix = destination.standardizedFileURL.path + "/"
+        var datedCount = 0
+        var rawPhotoCount = 0
+        var nonRawPhotoCount = 0
+        let nonRawExtensions: Set<String> = ["jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "webp", "gif"]
+
         for fullPath in writtenFinalFiles {
             XCTAssertTrue(fullPath.hasPrefix(destinationPrefix), "\(label): final path should stay in destination: \(fullPath)")
             let relativePath = String(fullPath.dropFirst(destinationPrefix.count))
@@ -132,6 +172,7 @@ extension LauncherAppE2ETests {
             if components[0] == "_unsorted" {
                 index = 1
             } else {
+                datedCount += 1
                 switch scheme.chronologicalLayout {
                 case .yearYearMonthCompact:
                     XCTAssertTrue(matchesRegex(components[safe: 0] ?? "", pattern: #"^\d{4}$"#), "\(label): expected year in \(relativePath)")
@@ -162,9 +203,18 @@ extension LauncherAppE2ETests {
             index += 1
 
             if mediaComponent == "Photos" {
-                let hasCompressionDirectory = components[safe: index] == "RAW" || components[safe: index] == "Non-RAW"
+                let compressionSegment = components[safe: index]
+                let hasCompressionDirectory = compressionSegment == "RAW" || compressionSegment == "Non-RAW"
                 if scheme.splitPhotoCompression {
                     XCTAssertTrue(hasCompressionDirectory, "\(label): expected RAW/Non-RAW segment in \(relativePath)")
+                    let ext = URL(fileURLWithPath: fullPath).pathExtension.lowercased()
+                    if PhotoCompressionClassifier.rawExtensions.contains(ext) {
+                        XCTAssertEqual(compressionSegment, "RAW", "\(label): expected RAW photo in RAW folder: \(relativePath)")
+                        rawPhotoCount += 1
+                    } else if nonRawExtensions.contains(ext) {
+                        XCTAssertEqual(compressionSegment, "Non-RAW", "\(label): expected Non-RAW photo in Non-RAW folder: \(relativePath)")
+                        nonRawPhotoCount += 1
+                    }
                     index += 1
                 } else {
                     XCTAssertFalse(hasCompressionDirectory, "\(label): unexpected RAW/Non-RAW segment in \(relativePath)")
@@ -174,6 +224,12 @@ extension LauncherAppE2ETests {
             }
 
             XCTAssertEqual(index, components.count - 1, "\(label): expected filename as final path component in \(relativePath)")
+        }
+
+        XCTAssertGreaterThan(datedCount, 0, "\(label): expected at least one dated (non-_unsorted) final path")
+        if scheme.splitPhotoCompression {
+            XCTAssertGreaterThan(rawPhotoCount, 0, "\(label): expected at least one RAW photo in RAW folder")
+            XCTAssertGreaterThan(nonRawPhotoCount, 0, "\(label): expected at least one Non-RAW photo in Non-RAW folder")
         }
     }
 

@@ -160,7 +160,7 @@ extension LauncherAppE2ETests {
         let enumerator = FileManager.default.enumerator(
             at: root,
             includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
+            options: []
         )
 
         while let item = enumerator?.nextObject() as? URL {
@@ -210,23 +210,13 @@ extension LauncherAppE2ETests {
     }
 
     func resolveReceiptPath(viewModel: LauncherViewModel, destination: URL) -> String? {
-        if !viewModel.receiptPath.isEmpty, FileManager.default.fileExists(atPath: viewModel.receiptPath) {
-            return viewModel.receiptPath
+        XCTAssertFalse(viewModel.receiptPath.isEmpty, "Expected viewModel.receiptPath to be populated")
+        guard !viewModel.receiptPath.isEmpty,
+              FileManager.default.fileExists(atPath: viewModel.receiptPath) else {
+            return nil
         }
 
-        if let discovered = activeReceiptPath(viewModel: viewModel, destination: destination) {
-            return discovered
-        }
-
-        let outputLines = viewModel.outputText.split(separator: "\n").map(String.init)
-        for line in outputLines.reversed() where line.hasPrefix("Receipt: ") {
-            let parsed = String(line.dropFirst("Receipt: ".count))
-            if FileManager.default.fileExists(atPath: parsed) {
-                return parsed
-            }
-        }
-
-        return nil
+        return viewModel.receiptPath
     }
 
     func inferRetainedStagingSessionPath(events: [[String: Any]], destination: URL) -> String? {
