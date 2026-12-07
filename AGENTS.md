@@ -76,7 +76,13 @@ Write all new or edited docs and all chat replies in ASD-STE100:
 - Use one word for one meaning. Avoid idioms.
 - Do not rewrite old docs without a request.
 
+## Architecture Decisions (ADRs)
+
+- Read `docs/decisions.md` before architectural or cross-cutting changes. Open `docs/decisions/NNN-slug.md` only when full context is needed.
+- Record new architectural, boundary, or cross-cutting product decisions as `docs/decisions/NNN-slug.md` (`ADR-NNN`) with one row in `docs/decisions.md`.
+- Never renumber old ADRs. Mark a superseded ADR in place with `Superseded by ADR-M`.
+
 ## References (load only when needed)
 
-- **Decision log:** Record behavior or direction decisions in `docs/adr/` or the spec (Date, Context, Decision, Why, Revisit trigger).
+- **Decision log:** See `docs/decisions.md` for the index and `docs/decisions/` for individual records.
 - **Scripts:** Run `ls scripts/` for dev, fixture, e2e, and release scripts. Every script accepts `-h`.

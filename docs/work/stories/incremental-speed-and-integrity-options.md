@@ -2,7 +2,7 @@
 
 **Status:** `parked` (preliminary research only; not scheduled)
 **Raised:** 2026-11-20 · **Type:** Preliminary research and design evaluation (requires owner decisions, an ADR, and spec review before any code)
-**Related:** `I-2`, `I-3`, `I-5`, `I-7`, [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 1, 3, 7, 8, 11), [0001-no-verification-opt-out.md](../../adr/0001-no-verification-opt-out.md), [0005-hardware-verification-cache-bypass.md](../../adr/0005-hardware-verification-cache-bypass.md), `ST-13`, `ST-18`.
+**Related:** `I-2`, `I-3`, `I-5`, `I-7`, [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 1, 3, 7, 8, 11), [001-no-verification-opt-out.md](../../decisions/001-no-verification-opt-out.md), [005-hardware-verification-cache-bypass.md](../../decisions/005-hardware-verification-cache-bypass.md), `ST-13`, `ST-18`.
 
 > [!NOTE]
 > **Preliminary research:** This file records initial analysis only. None of these options are approved or scheduled. Every option must obey the priority order in `ROL-6` Section 1 (`Data integrity > Storage medium safety and longevity > Raw speed`) unless the owner explicitly approves a spec and ADR change.
@@ -11,7 +11,7 @@
 
 Investigate ways to increase ingest speed incrementally on fresh and repeat imports without adding any extra HDD or SSD wear.
 
-Every candidate below keeps drive wear equal to or lower than the current baseline (`ADR 0005`).
+Every candidate below keeps drive wear equal to or lower than the current baseline (`ADR-005`).
 
 ## Current baseline (100 GB import)
 
@@ -37,7 +37,7 @@ Before copying a file into staging, check whether the planned **final destinatio
 1. **Film Mode (`I-4`):** Film Mode rewrites photo EXIF bytes at commit, so a Film Mode photo never matches an existing library file by source hash. Disable Option 0 for Film Mode photos.
 2. **Same-size hash collisions:** If two different files share a filename and exact byte size, hashing the source file before Copy reads that source file twice (rare, zero destination wear).
 3. **RAM cache pressure:** Reading existing library files with `F_NOCACHE` prevents large repeat imports from evicting open user apps from macOS memory.
-4. **Spec alignment:** `ROL-6` Section 11 and `ADR 0001` currently state that repeat runs re-copy and re-verify every file. Adopting Option 0 requires a small spec and ADR update even though it never trusts stored state.
+4. **Spec alignment:** `ROL-6` Section 11 and `ADR-001` currently state that repeat runs re-copy and re-verify every file. Adopting Option 0 requires a small spec and ADR update even though it never trusts stored state.
 
 ---
 
@@ -77,7 +77,7 @@ Before copying to staging, skip files when the final library path already has ma
 - **Speed:** 10x to 100x faster on repeat runs of unformatted cards.
 - **HDD / SSD wear:** Dramatically lowers SSD writes and HDD spin time on repeat runs.
 - **Integrity:** Misses silent bit-rot in already-committed library files and external edits that preserve `size` and `mtime`.
-- **Spec impact:** Directly reopens `ADR 0001` Option B.
+- **Spec impact:** Directly reopens `ADR-001` Option B.
 
 ---
 
@@ -89,13 +89,13 @@ Copy all files to staging, run one `F_FULLFSYNC` barrier, verify only `stat().st
 - **Speed:** ~2x faster on HDDs; 30% to 50% faster on SSDs.
 - **HDD / SSD wear:** Halves HDD active time; same SSD writes.
 - **Integrity:** Catches truncation and OS write errors only. **Misses all silent byte-level corruption.**
-- **Spec impact:** Directly violates `I-5` and `ADR 0001` Option A. Listed only as the outer boundary of the spectrum; not recommended.
+- **Spec impact:** Directly violates `I-5` and `ADR-001` Option A. Listed only as the outer boundary of the spectrum; not recommended.
 
 ---
 
 ## Rejected options (do not pursue)
 
-1. **Swapping SHA-256 for a faster non-cryptographic hash (XXH3, CRC32):** Apple Silicon hardware `CC_SHA256` runs at 1.5 to 2.5 GB/s per core. Card readers, HDDs, and USB SSDs are I/O-bound, so CPU hash swaps yield near-zero real speedup (`ADR 0001`).
+1. **Swapping SHA-256 for a faster non-cryptographic hash (XXH3, CRC32):** Apple Silicon hardware `CC_SHA256` runs at 1.5 to 2.5 GB/s per core. Card readers, HDDs, and USB SSDs are I/O-bound, so CPU hash swaps yield near-zero real speedup (`ADR-001`).
 2. **Skipping staging (`I-3`) to write directly into final folders:** Same-volume atomic `rename(2)` takes microseconds per file (~0.25s per 5,000 files). Skipping staging gives ~0% speedup while destroying crash isolation (`I-7`) and clean library boundaries.
 3. **Increasing parallel copy streams on rotational HDDs:** Increases HDD head seeking and slows transfers down (`ST-13`).
 
@@ -107,4 +107,4 @@ Copy all files to staging, run one `F_FULLFSYNC` barrier, verify only `stat().st
 
 ## Next step
 
-Keep this story parked as preliminary research. If repeat-ingest speed or SSD write reduction becomes a priority, split **Option 0** into its own scoped ticket and evaluate the `ROL-6` / `ADR 0001` update first.
+Keep this story parked as preliminary research. If repeat-ingest speed or SSD write reduction becomes a priority, split **Option 0** into its own scoped ticket and evaluate the `ROL-6` / `ADR-001` update first.

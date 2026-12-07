@@ -1,8 +1,8 @@
 # ST-8: Hardware-verified storage writes (fsync and cache bypass)
 
-**Status:** `done` (2026-11-20; see [0005-hardware-verification-cache-bypass.md](../../adr/0005-hardware-verification-cache-bypass.md))
-**Raised:** 2026-11-15 · **Type:** Behavior and performance evaluation (ADR 0005 and spec update)
-**Related:** `I-5`, `I-3`, [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 3, 8, 9, 10), [0001-no-verification-opt-out.md](../../adr/0001-no-verification-opt-out.md), [0005-hardware-verification-cache-bypass.md](../../adr/0005-hardware-verification-cache-bypass.md).
+**Status:** `done` (2026-11-20; see [005-hardware-verification-cache-bypass.md](../../decisions/005-hardware-verification-cache-bypass.md))
+**Raised:** 2026-11-15 · **Type:** Behavior and performance evaluation (`ADR-005` and spec update)
+**Related:** `I-5`, `I-3`, [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 3, 8, 9, 10), [001-no-verification-opt-out.md](../../decisions/001-no-verification-opt-out.md), [005-hardware-verification-cache-bypass.md](../../decisions/005-hardware-verification-cache-bypass.md).
 
 ## Why this story exists
 
@@ -55,6 +55,6 @@ Enforcing physical disk reads has a major performance cost:
 2. **If a gate exists, which mode should be the default?**
    Direct hardware verification (`hardwareVerification = true`) is the default. Both modes use the same two-pass batch pipeline.
 3. **Does Invariant `I-5` permit a software-level vs hardware-level verification choice?**
-   Invariant `I-5` and Section 8 of `docs/ROL-6-spec-and-invariants.md` now define the two-pass batch hardware verification pipeline (`F_NOCACHE` on staging writes and reads, single `F_FULLFSYNC` barrier between Pass 1 and Pass 2) as the default behavior, gated by `hardwareVerification` (see ADR 0005).
+   Invariant `I-5` and Section 8 of `docs/ROL-6-spec-and-invariants.md` now define the two-pass batch hardware verification pipeline (`F_NOCACHE` on staging writes and reads, single `F_FULLFSYNC` barrier between Pass 1 and Pass 2) as the default behavior, gated by `hardwareVerification` (see `ADR-005`).
 4. **Should source camera card reads also use `F_NOCACHE`?**
    No. Leave source camera card reads buffered. Apply `F_NOCACHE` and the single `F_FULLFSYNC` barrier to destination staging writes and verification read-backs only.

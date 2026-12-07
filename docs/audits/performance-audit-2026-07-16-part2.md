@@ -20,7 +20,7 @@ directly from source during the audit (three parallel exploration passes, then
 direct re-reads of every Tier-1 candidate), not taken from summaries alone.
 
 As in round 1, none of these findings touch the hashing / verification /
-durability invariants protected by `docs/adr/0001-no-verification-opt-out.md` or
+durability invariants protected by `docs/decisions/001-no-verification-opt-out.md` or
 `docs/testing/red-team-ingest-test-matrix.md`. Where a fast path *would* require weakening
 durability, it is called out as explicitly out of scope rather than recommended
 (see "Out of scope" below).
@@ -278,12 +278,12 @@ coalesce/throttle the preview update; gate the counter publishes on the existing
 **Recommendation**: memoize `CTFont` by `(size, weight)` in a dictionary inside
 `PDFReceiptTextRenderer`. Fully self-contained. Lowest priority.
 
-### Out of scope — durability guarantee (updated 2026-11-15: see ADR 0003)
+### Out of scope — durability guarantee (updated 2026-11-15: see `ADR-003`)
 
-> **Update (2026-11-15):** Superseded by [ADR 0003](../adr/0003-receipt-flush-policy.md).
+> **Update (2026-11-15):** Superseded by [ADR-003](../decisions/003-receipt-flush-policy.md).
 > `ReceiptWriter` now keeps `write()` immediate per event and flushes at phase
 > boundaries, on errors, every 2 seconds during long phases, and with
-> `F_FULLFSYNC` on `SESSION_FINISHED`. ADR 0001 covers media verification, not
+> `F_FULLFSYNC` on `SESSION_FINISHED`. `ADR-001` covers media verification, not
 > receipt flush frequency.
 
 `ReceiptWriter.append` previously performed a `write()` + `fsync(fd)` on **every**
@@ -405,13 +405,13 @@ behavior to validate. What was actually verified this pass:
   scan-loop infer, discarded `cameraLabelCounts`, `ScanSummary.init`'s defaulting
   `assessCard`, and the prep-time re-infer.
 - The durability rationale for leaving `ReceiptWriter`'s per-line `fsync` untouched
-  was checked against `docs/adr/0001-no-verification-opt-out.md`.
+  was checked against `docs/decisions/001-no-verification-opt-out.md`.
 
 ## Spec Check
 
 Spec source:
 - `docs/ROL-6-spec-and-invariants.md`
-- `docs/adr/0001-no-verification-opt-out.md`
+- `docs/decisions/001-no-verification-opt-out.md`
 
 No spec sections are in conflict. Findings A–H all sit in the pre-copy planning,
 post-copy path-resolution, or reporting/UI layers and preserve every verification

@@ -66,7 +66,7 @@ scripts/run-e2e-tests.sh       # run all E2E scripts
 | [Contributing](CONTRIBUTING.md) | Pull request checklist and rules. |
 | [Working rules](AGENTS.md) | Writing rules, the work loop and the Definition of done. |
 | [Work index](docs/work/README.md) | Active bugs and stories quick view. |
-| [Decision records](docs/adr) | Why we made key decisions. |
+| [Decision records](docs/decisions.md) | Why we made key decisions. |
 | [CHANGELOG](CHANGELOG.md) | Changes in each release. |
 
 ## License

@@ -25,7 +25,7 @@ public struct IngestRequest: Sendable {
     public var useCameraCatalog: Bool
     /// `true` flushes each copied staging file to physical storage (`F_FULLFSYNC` on Darwin,
     /// falling back to `fsync`) and disables OS page caching (`F_NOCACHE`) on the read-back
-    /// verification descriptor (ROL-6 Sections 3 and 8, ADR 0005). Fixed at run start (I-10).
+    /// verification descriptor (ROL-6 Sections 3 and 8, ADR-005). Fixed at run start (I-10).
     public var hardwareVerification: Bool
 
     public init(

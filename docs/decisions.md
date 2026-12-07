@@ -1,0 +1,14 @@
+# Architecture Decision Records
+
+Read this index before architectural or cross-cutting changes. Open `docs/decisions/NNN-slug.md` only when full context is needed. Never renumber old ADRs.
+
+| ID | Summary | Area | Status | Affects |
+| :--- | :--- | :--- | :--- | :--- |
+| [ADR-001](decisions/001-no-verification-opt-out.md) | Keep post-copy verification mandatory with no ledger skip | Verification / Engine | Accepted | `StagingCopyEngine.swift`, `ROL-6` §3, §8, §11 |
+| [ADR-002](decisions/002-camera-labels-experimental-setting.md) | Gate camera labels behind experimental app-only setting | Camera Catalog / App | Accepted | `Fyluro.app`, `IngestRequest.swift`, `ROL-6` §6 |
+| [ADR-003](decisions/003-receipt-flush-policy.md) | Flush receipts at boundaries, errors, and 2s intervals | Receipts / Storage | Accepted | `ReceiptWriter`, `ROL-6` §10, `ST-14` |
+| [ADR-004](decisions/004-app-sandbox-with-ad-hoc-signing.md) | Enable App Sandbox with ad-hoc signing; keep CLI unsandboxed | Security / Distribution | Accepted | `Fyluro.app`, `fyluro` CLI, `ROL-6` §3 |
+| [ADR-005](decisions/005-hardware-verification-cache-bypass.md) | Use two-pass batch copy and verify with `F_NOCACHE` and `F_FULLFSYNC` | Verification / Storage | Accepted | `StagingCopyEngine.swift`, `IngestRequest.swift`, `ROL-6` §3, §8–10, `ST-18` |
+| [ADR-006](decisions/006-macos-13-minimum-deployment-target.md) | Keep macOS 13 as minimum deployment target for UI overhaul | UI / Platform | Accepted | `Package.swift`, `Fyluro.app`, `docs/ui-overhaul/` |
+| [ADR-007](decisions/007-shared-camera-folder-names.md) | Allow multiple camera codes to share one library folder name | Camera Catalog / Library | Accepted | `Fyluro.app`, `ROL-6` §6 |
+| [ADR-008](decisions/008-single-parallel-copy-stream-in-app.md) | Lock app to `max_parallel_copies = 1`; keep CLI flag | Storage / Performance | Accepted | `Fyluro.app`, `fyluro` CLI, `IngestRequest.swift`, `ROL-6` §10 |

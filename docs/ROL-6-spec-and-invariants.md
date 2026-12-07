@@ -19,7 +19,7 @@ The app may expose workflows that are intentionally not available from the CLI s
 ## Design priorities (2026-11-20)
 When I/O or performance trade-offs arise, follow this priority order:
 1. **Data integrity (`I-1` to `I-10`):** Never weaken verification, staging, no-overwrite, or source read-only guarantees.
-2. **Storage medium safety and longevity:** Respect HDD head seeks and SSD write amplification. Avoid per-file hardware flush barriers (`F_FULLFSYNC`), per-event receipt `fsync` calls (`ADR 0003`), and parallel writes on rotational disks (`ST-13`). Prefer sequential passes and batched flushes (`ADR 0005`).
+2. **Storage medium safety and longevity:** Respect HDD head seeks and SSD write amplification. Avoid per-file hardware flush barriers (`F_FULLFSYNC`), per-event receipt `fsync` calls (`ADR-003`), and parallel writes on rotational disks (`ST-13`). Prefer sequential passes and batched flushes (`ADR-005`).
 3. **Raw speed:** Optimize speed only after data integrity and storage medium longevity are met.
 
 ## 2) User-visible outcome
@@ -64,12 +64,12 @@ Known limitations of Film Mode (accepted 2026-10-04):
 - A Film Mode file never matches an existing library file by hash. A second ingest of the same file is not classified as a duplicate.
 
 ### I-5. Verification cannot be turned off or skipped
-Verification is defined in Section 8. No user-facing setting may disable or weaken it. No stored state (ledger, manifest or cache) may let a file skip it. See ADR 0001 (`docs/adr/0001-no-verification-opt-out.md`) and ADR 0005 (`docs/adr/0005-hardware-verification-cache-bypass.md`).
+Verification is defined in Section 8. No user-facing setting may disable or weaken it. No stored state (ledger, manifest or cache) may let a file skip it. See `ADR-001` (`docs/decisions/001-no-verification-opt-out.md`) and `ADR-005` (`docs/decisions/005-hardware-verification-cache-bypass.md`).
 The engine has an internal `verifyAfterCopy` flag. Only tests may set it to `false`. Production code must set it to `true`.
 The engine also has a `hardwareVerification` flag (`true` by default, fixed at run start per `I-10`). When `true`, the code disables OS page caching (`F_NOCACHE`) on staging write descriptors during Pass 1 (copy), issues one hardware flush barrier (`F_FULLFSYNC`, or `fsync` when unsupported) on the destination volume after Pass 1 finishes, and disables OS page caching (`F_NOCACHE`) on read-back descriptors during Pass 2 (verify).
 
 ### I-6. The receipt is always written
-Receipt logging starts at session start and continues through all phases, including failures. Each event writes to the receipt file immediately. The code flushes the receipt to disk at phase boundaries, on errors, every 2 seconds during long phases, and at session finish (with `F_FULLFSYNC`, or `fsync` when unsupported). See ADR 0003 (`docs/adr/0003-receipt-flush-policy.md`).
+Receipt logging starts at session start and continues through all phases, including failures. Each event writes to the receipt file immediately. The code flushes the receipt to disk at phase boundaries, on errors, every 2 seconds during long phases, and at session finish (with `F_FULLFSYNC`, or `fsync` when unsupported). See `ADR-003` (`docs/decisions/003-receipt-flush-policy.md`).
 - The primary sink is the destination receipts path. If a write or flush to it fails, the code switches to the local temp fallback, replays any unflushed lines, and continues to log.
 - If neither sink can be opened at session start, the session does not start.
 
@@ -276,7 +276,7 @@ A file is `verified` only when all are true:
 
 The check re-reads the staged file. It does not re-read the final file after the move.
 This check catches transfer errors and immediate write corruption at ingest time. It does not prevent, monitor, or repair post-ingest bitrot.
-No user-facing setting can disable or weaken this check, and no stored state can skip it (I-5, ADR 0001, ADR 0005).
+No user-facing setting can disable or weaken this check, and no stored state can skip it (I-5, `ADR-001`, `ADR-005`).
 
 Session `VERIFIED` means:
 - every file that reached copy phase passed per-file verification, and
@@ -397,11 +397,7 @@ Finalize:
 - **App behavior:** The app always uses `1` copy stream. Settings does not expose a parallel-copy control.
 - **CLI behavior:** When `--max-parallel-copies` is omitted, the CLI uses `1`. When the user passes `--max-parallel-copies` explicitly, the CLI honors that count for advanced benchmarking. The `--max-parallel-copies` help text states that `1` should be used for rotational media.
 - **Pipeline invariant:** `max_parallel_copies` controls copy-and-verify worker concurrency only. Pipeline order (`I-3`), mandatory verification (`I-5`), and single-file commits do not change.
-- **Decision record (2026-11-26, supersedes 2026-11-16):**
-  - **Context:** Parallel writes cause slow head seeks on rotational HDDs, and USB bridges can hide medium properties. A single 1 MiB sequential stream already saturates an internal Mac SSD.
-  - **Decision:** Lock the app to `max_parallel_copies = 1` and remove the parallel-copy Settings UI. Keep `--max-parallel-copies` (default `1`) in the CLI for advanced users and benchmarking. Keep IOKit destination medium detection in engine receipts.
-  - **Why:** One sequential stream protects rotational HDDs and unknown USB bridges, avoids interleaved camera card reads and SSD write amplification, and keeps the app UI simple.
-  - **Revisit trigger:** Measured hardware benchmarks show a clear real-world speedup from parallel streams on removable camera cards and external SSDs without extra write amplification.
+- **Decision record:** See `ADR-008` (`docs/decisions/008-single-parallel-copy-stream-in-app.md`, supersedes 2026-11-16).
 
 ### Run modes and lifecycle
 
@@ -421,7 +417,7 @@ A dry run does the scan and the plan, and it stops.
 #### Crash and restart
 If the process stops without finishing (a crash or a kill), the receipt has no `SESSION_FINISHED` event, and the staging folder stays.
 - The app does not resume a session. It does not remove old staging folders. It keeps them untouched until the user removes them.
-- The next run is a new session with a new `SessionID`. It scans, copies and verifies everything again (I-5, ADR 0001). Files that an earlier run already committed are classified as duplicates.
+- The next run is a new session with a new `SessionID`. It scans, copies and verifies everything again (I-5, `ADR-001`). Files that an earlier run already committed are classified as duplicates.
 - A run of the same card after a completed run commits no new files, and its idempotency classification is `idempotent_rerun`.
 
 #### Command-surface note

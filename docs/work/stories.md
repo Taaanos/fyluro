@@ -18,8 +18,10 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-18 | User-facing UI toggle for hardware verification depth | `parked` | Yes (UX and Settings placement) | [Below](#st-18-user-facing-ui-toggle-for-hardware-verification-depth) |
 | ST-19 | Incremental speed and integrity options (preliminary research) | `parked` | Yes (Q1 to Q3 in file) | [incremental-speed-and-integrity-options.md](stories/incremental-speed-and-integrity-options.md) |
 | ST-20 | Custom path engine and preset templates | `parked` | Yes (refinement Q1 to Q8) | [custom-path-engine.md](stories/custom-path-engine.md) |
+| ST-21 | Local Mac folder to library organization on the same volume | `parked` | Yes (Q1 to Q7 in file) | [same-volume-local-folder-organization.md](stories/same-volume-local-folder-organization.md) |
+| ST-22 | Preserve and handle Finder tags, labels, and extended attributes | `parked` | Yes (allowlist, exFAT, and duplicate rules) | [Below](#st-22-preserve-and-handle-finder-tags-labels-and-extended-attributes) |
 | ST-13 | Single copy stream for rotational HDD destinations | `done` | No | [Below](#completed-stories) |
-| ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after ADR 0003) | [Below](#st-14-receipt-write-batching-for-post-phase-bursts) |
+| ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after `ADR-003`) | [Below](#st-14-receipt-write-batching-for-post-phase-bursts) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No | [Below](#completed-stories) |
 | ST-17 | GitHub Actions CI and E2E test pipeline | `parked` | No (solo dev; revisit for PRs) | [Below](#st-17-github-actions-ci-and-e2e-test-pipeline) |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No | [Below](#completed-stories) |
@@ -88,20 +90,20 @@ Answer questions Q1 to Q8 in [film-mode-metadata-strategy.md](stories/film-mode-
 
 - **Status:** `open` (not started)
 - **Type:** Performance evaluation (check `I-6` and Section 10)
-- **Spec / Invariants:** I-6, ROL-6 Section 10, ADR 0003
+- **Spec / Invariants:** I-6, ROL-6 Section 10, `ADR-003`
 - **Code:** `Sources/FyluroEngine/ReceiptWriter.swift`, `Sources/FyluroEngine/IngestReceiptEvents.swift`, `Sources/FyluroEngine/IngestPipelinePhases.swift`
 
 **Goal:**
-Evaluate the remaining cost of the post-phase loops (`FILE_COPIED`, `FILE_VERIFY_STARTED`, `FILE_VERIFIED`, `FILE_COMMIT_STARTED`, `FILE_COMMITTED`) now that `ADR 0003` removed per-line `fsync` calls. On 5,000 files, those loops still run roughly 25,000 `write()` calls, JSON encodes, and `onLineAppended` callbacks.
+Evaluate the remaining cost of the post-phase loops (`FILE_COPIED`, `FILE_VERIFY_STARTED`, `FILE_VERIFIED`, `FILE_COMMIT_STARTED`, `FILE_COMMITTED`) now that `ADR-003` removed per-line `fsync` calls. On 5,000 files, those loops still run roughly 25,000 `write()` calls, JSON encodes, and `onLineAppended` callbacks.
 
 **Questions to evaluate:**
-1. Measure CPU and wall time of the 5,000-file loops with `ADR 0003` active.
+1. Measure CPU and wall time of the 5,000-file loops with `ADR-003` active.
 2. Decide if buffering burst `write()` calls into one buffer improves speed enough to justify the complexity.
 3. Define how `injectedDestinationAppendFailureAtEventIndex` and `onLineAppended` behave across a multi-event write buffer (and check overlap with `ST-5` Finding G).
 4. Check if `FILE_VERIFY_STARTED` and `FILE_VERIFIED` still add value when written back-to-back after verification ends.
 
 **Next step:**
-Benchmark a 5,000-file ingest after `ADR 0003` and decide whether burst `write()` batching is needed.
+Benchmark a 5,000-file ingest after `ADR-003` and decide whether burst `write()` batching is needed.
 
 ---
 
@@ -144,7 +146,7 @@ Decide whether this is still needed after the UI overhaul, then scope a small st
   - [performance-audit-2026-07-16-part2.md](../audits/performance-audit-2026-07-16-part2.md)
 
 **Goal:**
-Implement the remaining performance improvements that do not weaken verification or durability (`I-5`, `I-6`, ADR 0001):
+Implement the remaining performance improvements that do not weaken verification or durability (`I-5`, `I-6`, `ADR-001`):
 - Round 1 remaining: Finding 3 (sidecar sibling cache threading), Finding 4 (regex re-scan in `EmbeddedVideoMetadataTextParser`).
 - Round 2 remaining: Findings B to H (hoist normalizer regexes, CLI logger formatter, `isOpaqueModelCode` strip, `createDirectory` dedup, triple `CameraLabeler.infer`, Launcher receipt-preview coalescing, PDF font memoization).
 
@@ -205,8 +207,8 @@ Measure `swift test` and `*e2e*-test.sh` runtimes on a GitHub `macos-15` runner,
 
 - **Status:** `parked` (split from `ST-8` on 2026-11-20)
 - **Type:** Behavior and UI setting (needs spec and ADR review before code)
-- **Spec / Invariants:** I-5, I-10, ROL-6 Sections 3 and 8, ADR 0001, ADR 0005
-- **Related:** [hardware-verification-cache-bypass.md](stories/hardware-verification-cache-bypass.md), [0005-hardware-verification-cache-bypass.md](../adr/0005-hardware-verification-cache-bypass.md)
+- **Spec / Invariants:** I-5, I-10, ROL-6 Sections 3 and 8, `ADR-001`, `ADR-005`
+- **Related:** [hardware-verification-cache-bypass.md](stories/hardware-verification-cache-bypass.md), [005-hardware-verification-cache-bypass.md](../decisions/005-hardware-verification-cache-bypass.md)
 
 **Goal:**
 Expose the engine's `hardwareVerification` flag (`F_FULLFSYNC` and `F_NOCACHE`, currently on by default) as a user-facing toggle in Settings (for example in the `Transfers` tab) with clear speed and durability trade-off notices for slow external mechanical hard drives.
@@ -215,7 +217,7 @@ Expose the engine's `hardwareVerification` flag (`F_FULLFSYNC` and `F_NOCACHE`, 
 `ST-8` enabled direct hardware verification by default and gated it behind `IngestRequest.hardwareVerification` and `StagingCopyEngine.Configuration.hardwareVerification`. We will add the UI setting later if users with slow external drives need it.
 
 **Next step:**
-Decide the Settings tab placement, warning copy, and whether the setting is app-only or also exposed on the CLI, then update `ROL-6` and `ADR 0005`.
+Decide the Settings tab placement, warning copy, and whether the setting is app-only or also exposed on the CLI, then update `ROL-6` and `ADR-005`.
 
 ---
 
@@ -223,7 +225,7 @@ Decide the Settings tab placement, warning copy, and whether the setting is app-
 
 - **Status:** `parked` (preliminary research added 2026-11-20)
 - **Type:** Preliminary research and design evaluation (needs owner answers Q1 to Q3, an ADR, and spec review)
-- **Spec / Invariants:** I-2, I-3, I-5, I-7, ROL-6 Sections 1, 3, 7, 8, and 11, ADR 0001, ADR 0005
+- **Spec / Invariants:** I-2, I-3, I-5, I-7, ROL-6 Sections 1, 3, 7, 8, and 11, `ADR-001`, `ADR-005`
 - **Detail file:** [incremental-speed-and-integrity-options.md](stories/incremental-speed-and-integrity-options.md)
 
 **Goal:**
@@ -250,6 +252,44 @@ Refine open questions 1 to 8 in [custom-path-engine.md](stories/custom-path-engi
 
 ---
 
+### ST-21. Local Mac folder to library organization on the same volume
+
+- **Status:** `parked` (added 2026-12-02; needs refinement and ADR)
+- **Type:** Behavior and storage feature (needs an ADR and spec updates before code)
+- **Spec / Invariants:** I-1, I-2, I-3, I-4, I-5, I-7, I-8, I-9, I-10, ROL-6 Sections 1, 3, 7, 8, and 11, `ADR-001`, `ADR-004`, `ADR-005`
+- **Detail file:** [same-volume-local-folder-organization.md](stories/same-volume-local-folder-organization.md)
+
+**Goal:**
+Support organizing a local Mac folder into a Fyluro library on the same volume.
+Document APFS `clonefile(2)` benefits, quirks, and invariant trade-offs so we can pick up this design cleanly later.
+
+**Next step:**
+Decide open questions 1 to 7 in [same-volume-local-folder-organization.md](stories/same-volume-local-folder-organization.md), then write an ADR before changing the spec or engine.
+
+---
+
+### ST-22. Preserve and handle Finder tags, labels, and extended attributes
+
+- **Status:** `parked` (tentative; added 2026-12-02)
+- **Type:** Behavior feature (needs spec review before code)
+- **Spec / Invariants:** I-2, I-4, I-5, I-8, I-9, ROL-6 Sections 3 and 7
+- **Related:** `ST-21`
+
+**Goal:**
+Preserve useful macOS Finder metadata when organizing local Mac folders into a library, without copying unsafe system attributes.
+
+**Scope and risks to evaluate:**
+- **Allowlist instead of copy-all:** Copy only user Finder metadata (such as `com.apple.metadata:_kMDItemUserTags`, `com.apple.FinderInfo` label bits, and `com.apple.metadata:kMDItemFinderComment`). Skip system attributes such as `com.apple.quarantine`, `com.apple.provenance`, and `com.apple.macl`.
+- **exFAT and AppleDouble (`._*`) files:** On exFAT destinations, writing extended attributes creates hidden `._*` sidecar files. Check how this interacts with `I-9` and duplicate scanning.
+- **Duplicate handling (`I-2`):** Decide what happens when a source file matches an existing library file by hash, but carries different Finder tags. Updating the existing library file would conflict with `I-2`.
+- **Verification scope (`I-5`):** Data-fork SHA-256 verification does not cover extended attributes. Define whether Fyluro verifies copied attributes separately or records warnings when the destination filesystem drops them.
+- **Interaction with `ST-21` (`clonefile`):** APFS `clonefile(2)` copies all extended attributes automatically. If `ST-21` uses cloning, Fyluro still needs the same attribute strip/allowlist policy.
+
+**Next step:**
+Confirm the attribute allowlist, exFAT behavior, and duplicate-tag rule when local Mac folder organization (`ST-21`) starts.
+
+---
+
 ## Completed stories
 
 - **ST-4 (2026-11-25):** Brand, app icon, and visual identity finalized (`Fyluro`, Icon Composer `.icon` bundle, and `fyluro.thanosam.com`).
@@ -261,4 +301,4 @@ Refine open questions 1 to 8 in [custom-path-engine.md](stories/custom-path-engi
 - **ST-13 (2026-11-16):** Safe single copy stream default and IOKit destination medium detection. `IOKitDestinationMediumDetector` detects `rotational_hdd`, `solid_state`, or `unknown` at session start and logs `destination_medium_type` in `SESSION_STARTED` and `command_started`. App, CLI, and engine default `max_parallel_copies` to `1`; explicit CLI `--max-parallel-copies` flags remain honored. Settings adds a `Transfers` tab showing the detected medium, locking HDDs to `1`, and allowing `1` or `2` on non-HDD destinations. Covered by `DestinationMediumDetectorTests`, `LauncherTransferSettingsTests`, and `FyluroCLIParallelCopiesTests`.
 - **ST-16 (2026-11-16):** Clean-clone synthetic E2E fixtures. Added deterministic pure-Python builders in `scripts/build-e2e-fixtures.py` (`--synthetic`, default) for `SD_CARD1` and `SD_CARD2` (43 files, ~14 KB), updated `Tests/TestingDirs/fixture-manifest.json`, and updated E2E and smoke test scripts to generate synthetic fixtures automatically when absent. See [synthetic-e2e-fixtures.md](stories/synthetic-e2e-fixtures.md).
 - **ST-15 (2026-11-20):** GitHub Actions public release pipeline. Added `.github/workflows/release.yml` on `macos-26` (Xcode 26) to run `swift test`, `scripts/run-e2e-tests.sh`, `scripts/package-macos-app.sh`, `scripts/release-app-smoke-test.sh`, `actions/attest-build-provenance`, and GitHub Release creation on `v*.*.*` tags or `workflow_dispatch`. Updated `README.md` with `.sha256`, `gh attestation verify`, and Gatekeeper instructions. Verified on `macos-26` via `workflow_dispatch` (run `44694313657`). See [github-actions-ci.md](stories/github-actions-ci.md).
-- **ST-8 (2026-11-20):** Hardware-verified storage writes (Option C: two-pass batch copy and unbuffered verify). `StagingCopyEngine` now runs Pass 1 (copy all files to staging via POSIX file descriptors with `F_NOCACHE` on staging writes, storing `sourceHash` in memory), issues one `fcntl(fd, F_FULLFSYNC)` barrier on the destination volume (with `fsync` fallback) after Pass 1 finishes, and runs Pass 2 (verify all staged files with `F_NOCACHE`, per-chunk cancellation checks, and live `.phaseChanged(.verify)` / `.fileVerifyProgress` / `.fileVerified` events). Launcher UI now splits Copy (`18% -> 52%`) and Verify (`52% -> 86%`) progress bands with live verified-item text. Gated behind `hardwareVerification: Bool = true` on `IngestRequest` and `StagingCopyEngine.Configuration`, and recorded as `hardware_verification` in `SESSION_STARTED` and `command_started`. Future UI toggle parked as `ST-18`. See [hardware-verification-cache-bypass.md](stories/hardware-verification-cache-bypass.md) and [0005-hardware-verification-cache-bypass.md](../adr/0005-hardware-verification-cache-bypass.md).
+- **ST-8 (2026-11-20):** Hardware-verified storage writes (Option C: two-pass batch copy and unbuffered verify). `StagingCopyEngine` now runs Pass 1 (copy all files to staging via POSIX file descriptors with `F_NOCACHE` on staging writes, storing `sourceHash` in memory), issues one `fcntl(fd, F_FULLFSYNC)` barrier on the destination volume (with `fsync` fallback) after Pass 1 finishes, and runs Pass 2 (verify all staged files with `F_NOCACHE`, per-chunk cancellation checks, and live `.phaseChanged(.verify)` / `.fileVerifyProgress` / `.fileVerified` events). Launcher UI now splits Copy (`18% -> 52%`) and Verify (`52% -> 86%`) progress bands with live verified-item text. Gated behind `hardwareVerification: Bool = true` on `IngestRequest` and `StagingCopyEngine.Configuration`, and recorded as `hardware_verification` in `SESSION_STARTED` and `command_started`. Future UI toggle parked as `ST-18`. See [hardware-verification-cache-bypass.md](stories/hardware-verification-cache-bypass.md) and [005-hardware-verification-cache-bypass.md](../decisions/005-hardware-verification-cache-bypass.md).

@@ -68,7 +68,7 @@ public protocol SourceScanMetadataCaching: Sendable {
 
 /// In-memory only, never persisted, scoped to a single scan dispatch
 /// (seconds to minutes). This is not the ledger design
-/// `docs/adr/0001-no-verification-opt-out.md` rejects: it never crosses a
+/// `docs/decisions/001-no-verification-opt-out.md` rejects: it never crosses a
 /// process/session boundary and never gates copy/hash/verify/commit -- only
 /// which tier of *source* metadata extraction runs for one file within one
 /// ingest attempt. A wrong entry (caught by the fingerprint check below in

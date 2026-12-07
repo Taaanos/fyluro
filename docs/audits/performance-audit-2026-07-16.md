@@ -17,7 +17,7 @@ stronger claim about it.
 **Everything below lives in the scan/plan phase, upstream of staging and
 verification.** None of these findings touch the hashing/verification safety
 invariants covered by `docs/testing/red-team-ingest-test-matrix.md` or
-`docs/adr/0001-no-verification-opt-out.md` — this is about wasted CPU/I/O before
+`docs/decisions/001-no-verification-opt-out.md` — this is about wasted CPU/I/O before
 any copy begins, not about weakening any correctness or safety guarantee.
 
 This is a documentation-only pass: findings and recommendations, no source
@@ -205,9 +205,9 @@ is no runtime behavior to validate. What was actually verified in this session:
 
 Spec source:
 - `docs/ROL-6-spec-and-invariants.md`
-- `docs/adr/0001-no-verification-opt-out.md` (explicitly rejects speed-vs-safety
+- `docs/decisions/001-no-verification-opt-out.md` (explicitly rejects speed-vs-safety
   tradeoffs — cited here because every recommendation in this document is scoped
   to the pre-copy scan/plan phase and does not touch verification)
 
 No spec sections are in conflict: all findings sit upstream of the verification
-and commit invariants that ADR 0001 and the red-team matrix protect.
+and commit invariants that `ADR-001` and the red-team matrix protect.
