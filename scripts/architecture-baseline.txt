@@ -1,0 +1,7 @@
+# Ratchet baseline for scripts/check-architecture.sh (ADR-009).
+# Counts can go down. They must not go up.
+# Update with: scripts/check-architecture.sh --update
+core_sdk_import_files=4
+core_io_files=20
+bool_state_flags=26
+force_try_cast=4
