@@ -32,7 +32,7 @@ Invariant changes require user approval and a spec update in the same commit.
 3. Settle open questions before you write code.
 4. Update the spec in the same commit with user approval if behavior changes.
 5. Build the smallest safe change. Prefer `IngestSimulationTests` and e2e tests (`LauncherAppE2E*`, `scripts/*e2e*-test.sh`).
-6. Run `swift test` (includes `IngestSimulationTests`) before each commit. Run targeted e2e tests before commit when needed.
+6. Run `swift test` (includes `IngestSimulationTests`) and `scripts/check-architecture.sh` before each commit. Run targeted e2e tests before commit when needed.
 7. Run `scripts/release-app-smoke-test.sh --version <v> --with-launcher-check` if you change launcher startup, source detection, or scan-on-launch (`LauncherViewModelActions.swift`, `LauncherVolumeDefaults.swift`, `LauncherContentView.swift`).
 8. Include a "Spec check" note in your chat reply with the spec sections used.
 9. Run `scripts/run-e2e-tests.sh` once before you push to `origin/main` if `Sources/` or `Package.swift` changed.
@@ -47,11 +47,66 @@ Invariant changes require user approval and a spec update in the same commit.
 - Make one commit per ticket or logical change. Stage only changed files.
 - Use a conventional prefix (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`) with scope and intent.
 - Do not add `Co-Authored-By` or other attribution lines.
+- When you finish a story or ticket, suggest a commit message in your chat reply. Use the format above.
 
-## Code and Tests
+## Architecture (Functional Core, Imperative Shell)
 
-- Make every state machine explicit. Define valid states and transitions in code instead of implicit flags.
-- Make every test prove a behavior and provide clear value. Do not add tests that only mirror code or assert trivial defaults.
+See ADR-009. Dependencies point inward only: interfaces -> `FyluroEngine` -> `FyluroCore`.
+- `FyluroCore`: pure domain. Value types, enums, planners, parsers, and state transitions. No I/O.
+- `FyluroEngine`: imperative shell. Filesystem, AVFoundation, ImageIO, clocks, receipts, and logging.
+- `fyluro`, `fyluroLauncher`: interfaces. Parse input, call the engine, and show output. No domain rules.
+
+Rules:
+- Write state transitions as pure functions: `(State, Event) -> State` (or `throws`).
+- Do side effects in the shell, after the transition returns.
+- Give decoders bytes or a read-only byte source. Do not give them file paths.
+- Add a protocol only at a real seam (filesystem, clock, volume). Do not add protocols for one implementation.
+
+## Domain Modeling
+
+- Model each lifecycle as an `enum` with associated values. Do not add `Bool` flags for state.
+- Make every state machine explicit. Define valid states and transitions in code.
+- Use spec terms for types, cases, and events. Do not add synonyms.
+- Wrap rule-bearing primitives in a `struct` with a throwing `init` that validates the value.
+- Use `let`, `struct`, and `enum` in `FyluroCore`. Make domain types `Sendable`.
+
+## Compiler Gates
+
+- Do not use `default:` in a `switch` over a Fyluro enum. The compiler must flag new cases.
+- Use `@unknown default` only for Apple SDK enums.
+- Do not add compiler warnings.
+- Do not add `try!`, `as!`, or force unwraps in `Sources/`. Tests can use them.
+- Add `@unchecked Sendable` or `nonisolated(unsafe)` only with a comment that explains why it is safe.
+
+## Contracts
+
+Treat these as locked contracts: the spec, the receipt format, CLI flags and exit codes, and the library layout.
+To change a contract, update the spec or ADR first. Get user approval. Then write code.
+
+## Tests
+
+- Pure core: write property tests with a fixed seed. State invariants as properties (for example, I-2 and I-9 for path planners).
+- Shell: write black-box tests through `IngestSimulationTests` and e2e scripts.
+- Make every test prove a behavior. Do not add tests that mirror code or check trivial defaults.
+- Keep existing example tests. Delete one only when a property test covers the same behavior.
+
+## Plan Handshake
+
+Post a plan and wait for approval before you change any of these:
+a state machine, a module boundary, a contract, or more than 5 files.
+The plan lists: affected modules, states and transitions, invariants (I-n), and tests.
+Work on one vertical slice per session.
+
+## Boy Scout Rule (Incremental Compliance)
+
+- New code: follow all the rules above.
+- Changed code: fix only the types and functions that you change.
+- Other code: do not refactor it.
+- Put cleanup in a separate `refactor:` commit before the behavior commit.
+- Do not refactor an invariant guard in the same commit as a behavior change.
+- If the cleanup is larger than the change itself, stop. Log it in `docs/work/` and ask the user.
+- Run `scripts/check-architecture.sh`. Violation counts must not go up.
+- When you remove a violation, run `scripts/check-architecture.sh --update` in the same commit.
 
 ## Code Comments
 

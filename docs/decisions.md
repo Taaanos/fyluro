@@ -12,3 +12,4 @@ Read this index before architectural or cross-cutting changes. Open `docs/decisi
 | [ADR-006](decisions/006-macos-13-minimum-deployment-target.md) | Keep macOS 13 as minimum deployment target for UI overhaul | UI / Platform | Accepted | `Package.swift`, `Fyluro.app`, `docs/ui-overhaul/` |
 | [ADR-007](decisions/007-shared-camera-folder-names.md) | Allow multiple camera codes to share one library folder name | Camera Catalog / Library | Accepted | `Fyluro.app`, `ROL-6` §6 |
 | [ADR-008](decisions/008-single-parallel-copy-stream-in-app.md) | Lock app to `max_parallel_copies = 1`; keep CLI flag | Storage / Performance | Accepted | `Fyluro.app`, `fyluro` CLI, `IngestRequest.swift`, `ROL-6` §10 |
+| [ADR-009](decisions/009-functional-core-ratchet-compliance.md) | Use functional core, imperative shell; reach compliance with a ratchet | Architecture / Process | Accepted | `AGENTS.md`, `FyluroCore`, `FyluroEngine`, `scripts/check-architecture.sh` |
