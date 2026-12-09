@@ -29,7 +29,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-10 | Live mount detection and Disk Image (.dmg) filtering | `done` | No | [Below](#completed-stories) |
 | ST-11 | Graceful CLI signal handling (SIGINT, SIGTERM, SIGHUP) | `done` | No | [Below](#completed-stories) |
 | ST-12 | Sanitize control and bidi characters in human CLI output (RT-P2-04) | `done` | No | [Below](#completed-stories) |
-| ST-2 | Eject card after a verified import | `parked` | Yes (UX and error rules) | [Below](#st-2-eject-card-after-a-verified-import) |
+| ST-2 | Eject card after a verified import | `open` | Yes (approve ROL-6 note) | [Below](#st-2-eject-card-after-a-verified-import) |
 | ST-3 | Setup-mistake prevention (preflight, checklist, layout summary) | `parked` | Yes (scope and layout) | [Below](#st-3-setup-mistake-prevention) |
 | ST-4 | Rebrand, app icon, and visual identity | `done` | No | [Below](#completed-stories) |
 | ST-5 | Performance audit follow-ups (scan, commit, UI, PDF) | `parked` | No | [Below](#st-5-performance-audit-follow-ups) |
@@ -111,7 +111,7 @@ Benchmark a 5,000-file ingest after `ADR-003` and decide whether burst `write()`
 
 ### ST-2. Eject card after a verified import
 
-- **Status:** `parked`
+- **Status:** `open` (design settled 2026-12-08; not started)
 - **Source:** Moved from `docs/ui-overhaul/README.md` (2026-10-03 plan)
 - **Spec / Invariants:** I-1, ROL-6 Section 2
 
@@ -119,8 +119,21 @@ Benchmark a 5,000-file ingest after `ADR-003` and decide whether burst `write()`
 Let the user eject the source card after a verified import from the Complete screen.
 This fits `I-1` because ejecting unmounts the card only after ingest ends.
 
+**Decisions (owner, 2026-12-08):**
+- **Trigger:** An Eject button on the Complete screen. Auto-eject is optional.
+- **Auto-eject:** Off by default. A Preferences setting turns it on.
+- **Enable rule:** Eject only after a fully verified import with no failures.
+- **Scope:** Show eject only for ejectable external volumes. Do not show it for internal folders.
+- **Failure:** Show the error and the blocking reason, if known. Let the user retry. Never force the unmount.
+- **Feedback:** Show "Card ejected. Safe to remove."
+- **CLI:** Add an `--eject` flag with the same rules.
+- **Writes:** Eject only unmounts. It never writes to the source (I-1).
+
+**Draft ROL-6 note (needs owner approval):**
+Add to Section 2: "After a run ends as `VERIFIED` with no failed files, the user or an opt-in setting can eject the source volume. Eject only unmounts the volume. It runs after ingest ends and never writes to the source. If unmount fails, the app reports the error and leaves the volume mounted."
+
 **Next step:**
-Design the UI trigger, define behavior when unmount fails or another app uses the volume, and check ROL-6 before starting.
+Approve the ROL-6 note. Then build the smallest change. Add tests for the enable rule and the failure path. Update the user docs in `fyluro-site`.
 
 ---
 
