@@ -78,7 +78,9 @@ final class CameraMetadataFixtureRegressionTests: XCTestCase {
             )
         }
 
-        print(report.joined(separator: "\n"))
+        if ProcessInfo.processInfo.environment["FYLURO_VERBOSE_TESTS"] == "1" {
+            print(report.joined(separator: "\n"))
+        }
 
         XCTAssertGreaterThan(verifiedExpectedCount, 0, "Expected at least one known video fixture under \(fixturesRoot.path)")
         let hasStandardCards = FileManager.default.fileExists(atPath: fixturesRoot.appendingPathComponent("SD_CARD1").path)

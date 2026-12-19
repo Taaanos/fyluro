@@ -9,16 +9,21 @@ function usage() {
 Prepare a local Fyluro release by validating, packaging, and updating release metadata.
 
 Usage:
-  scripts/release-prepare.sh (--bump major|minor|patch | --version <version>) [--dry-run]
+  scripts/release-prepare.sh (--bump major|minor|patch | --version <version>) [--dry-run] [--skip-e2e]
 
 Examples:
   scripts/release-prepare.sh --bump minor
   scripts/release-prepare.sh --version 0.2.0
   scripts/release-prepare.sh --bump patch --dry-run
+  scripts/release-prepare.sh --bump patch --skip-e2e
+
+Options:
+  --skip-e2e   Skip local E2E execution when release.yml will run the full gate on tag push.
 EOF
 }
 
 dry_run=0
+skip_e2e=0
 bump=""
 target_version=""
 
@@ -36,6 +41,9 @@ while [[ $# -gt 0 ]]; do
             ;;
         --dry-run)
             dry_run=1
+            ;;
+        --skip-e2e)
+            skip_e2e=1
             ;;
         -h|--help)
             usage
@@ -89,8 +97,12 @@ swift test
 release_note "Running local smoke ingest checks..."
 "$RELEASE_SCRIPT_DIR/release-smoke-test.sh"
 
-release_note "Running full e2e test suite..."
-"$RELEASE_SCRIPT_DIR/run-e2e-tests.sh"
+if (( skip_e2e )); then
+    release_note "Skipping local e2e test suite (--skip-e2e)."
+else
+    release_note "Running full e2e test suite..."
+    "$RELEASE_SCRIPT_DIR/run-e2e-tests.sh"
+fi
 
 release_note "Building macOS release bundle..."
 "$RELEASE_SCRIPT_DIR/package-macos-app.sh" --version "$target_version"

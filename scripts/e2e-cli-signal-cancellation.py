@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import signal
@@ -180,14 +181,18 @@ def main() -> int:
     if not source.is_dir():
         raise AssertionError(f"missing source fixture: {source}")
 
-    for sig, name in (
-        (signal.SIGINT, "SIGINT"),
-        (signal.SIGTERM, "SIGTERM"),
-        (signal.SIGHUP, "SIGHUP"),
-    ):
-        verify_graceful_signal(binary=binary, source=source, sig=sig, sig_name=name)
+    checks = [
+        ("SIGINT", lambda: verify_graceful_signal(binary=binary, source=source, sig=signal.SIGINT, sig_name="SIGINT")),
+        ("SIGTERM", lambda: verify_graceful_signal(binary=binary, source=source, sig=signal.SIGTERM, sig_name="SIGTERM")),
+        ("SIGHUP", lambda: verify_graceful_signal(binary=binary, source=source, sig=signal.SIGHUP, sig_name="SIGHUP")),
+        ("double-SIGTERM", lambda: verify_second_signal_force_exit(binary=binary, source=source)),
+    ]
 
-    verify_second_signal_force_exit(binary=binary, source=source)
+    with ThreadPoolExecutor(max_workers=len(checks)) as pool:
+        futures = {pool.submit(fn): label for label, fn in checks}
+        for future in as_completed(futures):
+            future.result()
+
     print("CLI signal cancellation E2E checks passed.")
     return 0
 

@@ -61,8 +61,10 @@ final class CameraLabelFixtureRegressionTests: XCTestCase {
             .map { Self.label(fileURL: $0, fixturesRoot: fixturesRoot) }
             .sorted { $0.relativePath < $1.relativePath }
 
-        // Printed for manual before/after diffing across refactors.
-        print(labeled.map { "\($0.relativePath) -> \($0.cameraLabel)" }.joined(separator: "\n"))
+        // Printed for manual before/after diffing across refactors when FYLURO_VERBOSE_TESTS=1.
+        if ProcessInfo.processInfo.environment["FYLURO_VERBOSE_TESTS"] == "1" {
+            print(labeled.map { "\($0.relativePath) -> \($0.cameraLabel)" }.joined(separator: "\n"))
+        }
 
         // The raw-code-never-leaks invariant is more robust than an exact
         // before/after diff to hand-maintain here: it holds regardless of

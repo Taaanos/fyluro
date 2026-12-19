@@ -98,8 +98,10 @@ extension LauncherAppE2ETests {
         let destination = tempRoot.appendingPathComponent("recovery-dest", isDirectory: true)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
 
+        // In-process stopIngest() sets cooperative cancellation checked after this sleep;
+        // 3s gives >60x margin over the 20ms poll loop without wasting 27s per run.
         let recoveryViewModel = makeViewModel(cliEnvironmentOverrides: [
-            "FYLURO_TEST_SLEEP_BEFORE_COMMIT_SECONDS": "30",
+            "FYLURO_TEST_SLEEP_BEFORE_COMMIT_SECONDS": "3",
         ])
         recoveryViewModel.sourcePath = source.path
         recoveryViewModel.destinationPath = destination.path

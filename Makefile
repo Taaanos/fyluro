@@ -4,7 +4,7 @@ VERSION ?= $(shell tr -d '[:space:]' < VERSION)
 INSTALL_DIR ?= /Applications
 INSTALL_DIR_RESOLVED = $(patsubst ~%,$(HOME)%,$(INSTALL_DIR))
 
-.PHONY: help build dev package install clean test e2e check smoke fixtures fixtures-check hig-test hig-test-main hig-snapshots hig-snapshots-main
+.PHONY: help build dev package install clean test test-fast test-changed test-quiet e2e e2e-fast check smoke fixtures fixtures-check hig-test hig-test-main hig-snapshots hig-snapshots-main
 
 ##@ Help
 
@@ -36,8 +36,20 @@ clean: ## Clean Swift build artifacts and dist/
 test: ## Run unit tests (swift test)
 	swift test
 
+test-fast: ## Run T1 pre-commit tests with quiet output
+	./scripts/test-quiet.sh --tier t1
+
+test-changed: ## Run T0 tests scoped to changed git files
+	./scripts/test-quiet.sh --changed
+
+test-quiet: ## Run T2 full test suite with quiet output
+	./scripts/test-quiet.sh --tier t2
+
 e2e: ## Run all E2E test scripts
 	./scripts/run-e2e-tests.sh
+
+e2e-fast: ## Run E2E scripts in quiet mode without hdiutil disk-image tests
+	./scripts/run-e2e-tests.sh --quiet --skip-disk-images
 
 check: test e2e ## Run unit tests and E2E tests
 

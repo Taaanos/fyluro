@@ -32,10 +32,10 @@ Invariant changes require user approval and a spec update in the same commit.
 3. Settle open questions before you write code.
 4. Update the spec in the same commit with user approval if behavior changes.
 5. Build the smallest safe change. Prefer `IngestSimulationTests` and e2e tests (`LauncherAppE2E*`, `scripts/*e2e*-test.sh`).
-6. Run `swift test` (includes `IngestSimulationTests`) and `scripts/check-architecture.sh` before each commit. Run targeted e2e tests before commit when needed.
+6. Use `scripts/test-quiet.sh --filter <Suite>` or `--changed` during edit cycles (T0). Run `scripts/test-quiet.sh --tier t1` and `scripts/check-architecture.sh` before each commit (T1). Add `--with-hig` when `Sources/fyluroLauncher/` changes.
 7. Run `scripts/release-app-smoke-test.sh --version <v> --with-launcher-check` if you change launcher startup, source detection, or scan-on-launch (`LauncherViewModelActions.swift`, `LauncherVolumeDefaults.swift`, `LauncherContentView.swift`).
 8. Include a "Spec check" note in your chat reply with the spec sections used.
-9. Run `scripts/run-e2e-tests.sh` once before you push to `origin/main` if `Sources/` or `Package.swift` changed.
+9. Run T2 checks once before you push to `origin/main` if `Sources/` or `Package.swift` changed. Run `scripts/test-quiet.sh --tier t2`. Also run `scripts/run-e2e-tests.sh --quiet` if `Sources/FyluroEngine/`, `Sources/fyluro/`, or `Package.swift` changed. Run `scripts/app-e2e-launcher-test.sh` if only `Sources/fyluroLauncher/` changed. Release tags (T3) run full `swift test`, full `scripts/run-e2e-tests.sh`, and `scripts/release-app-smoke-test.sh`.
 
 ### Other tasks
 - **Tooling, test script, or build:** Settle open questions and build the smallest safe change. Run `swift test` or changed scripts. Skip "Spec check" if no spec section applies.
@@ -89,6 +89,16 @@ To change a contract, update the spec or ADR first. Get user approval. Then writ
 - Shell: write black-box tests through `IngestSimulationTests` and e2e scripts.
 - Make every test prove a behavior. Do not add tests that mirror code or check trivial defaults.
 - Keep existing example tests. Delete one only when a property test covers the same behavior.
+
+## Test Economics and Kill Criteria
+
+- Use `scripts/test-quiet.sh` instead of raw `swift test` to protect the token budget.
+- Allow at most 1 full T1 or T2 run per commit. Use `--filter` between edits.
+- Do not read `Tests/e2e-ingest-matrix.md` in full unless you change matrix rows.
+- Do not add a CLI or App E2E scenario when `IngestSimulationTests` proves the same invariant without an OS boundary.
+- Gate benchmarks over 1 second behind environment flags.
+- Do not add unconditional `print()` calls in tests. Gate diagnostic output behind `FYLURO_VERBOSE_TESTS=1`.
+- Stop after 2 consecutive failures of the same test. Do not rerun without a new hypothesis. Read the failing code path and report the root cause.
 
 ## Plan Handshake
 

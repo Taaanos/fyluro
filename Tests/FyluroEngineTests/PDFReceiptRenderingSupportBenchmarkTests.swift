@@ -25,6 +25,14 @@ final class PDFReceiptRenderingSupportBenchmarkTests: XCTestCase {
         weight: .regular
     )
 
+    private var isVerbose: Bool {
+        ProcessInfo.processInfo.environment["FYLURO_VERBOSE_TESTS"] == "1"
+    }
+
+    private var isFastProfile: Bool {
+        ProcessInfo.processInfo.environment["FYLURO_SIM_PROFILE"]?.lowercased() == "fast"
+    }
+
     private static func measure<T>(_ body: () throws -> T) rethrows -> (TimeInterval, T) {
         let start = Date()
         let value = try body()
@@ -41,7 +49,7 @@ final class PDFReceiptRenderingSupportBenchmarkTests: XCTestCase {
     /// to also exercise sizes up to the real ~1.9MB worst case.
     func testWrappedLinesScalingOnUnbrokenHostileString() throws {
         let renderer = PDFReceiptTextRenderer()
-        var sizes = [1_000, 10_000, 100_000]
+        var sizes = isFastProfile ? [1_000, 10_000] : [1_000, 10_000, 100_000]
         if ProcessInfo.processInfo.environment["FYLURO_REPRODUCE_METADATA_LENGTH_BOMB"] != nil {
             sizes += [500_000, 1_000_000, 1_900_000]
         }
@@ -51,7 +59,9 @@ final class PDFReceiptRenderingSupportBenchmarkTests: XCTestCase {
             let (time, lines) = Self.measure {
                 renderer.wrappedLines(for: hostileLabel, width: 500, style: style)
             }
-            print("wrappedLines(unbroken hostile string, \(size) chars): \(time)s")
+            if isVerbose {
+                print("wrappedLines(unbroken hostile string, \(size) chars): \(time)s")
+            }
             XCTAssertGreaterThan(lines.count, 1, "hostile \(size)-char string should wrap across multiple lines")
             XCTAssertEqual(lines.joined(), hostileLabel, "wrapped lines should preserve all characters")
             let longestLine = try XCTUnwrap(lines.max(by: { $0.count < $1.count }))
@@ -86,7 +96,7 @@ final class PDFReceiptRenderingSupportBenchmarkTests: XCTestCase {
         )
 
         let reproduceFullSize = ProcessInfo.processInfo.environment["FYLURO_REPRODUCE_METADATA_LENGTH_BOMB"] != nil
-        let hostileLabel = String(repeating: "a", count: reproduceFullSize ? 1_900_000 : 50_000)
+        let hostileLabel = String(repeating: "a", count: reproduceFullSize ? 1_900_000 : (isFastProfile ? 10_000 : 50_000))
         let summaryData: [String: Any] = [
             "totals_by_outcome": ["copied": 0, "verified": 0, "committed": 0, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
             "totals_by_media_type": ["photos": 0, "videos": 1],
@@ -115,11 +125,15 @@ final class PDFReceiptRenderingSupportBenchmarkTests: XCTestCase {
             )
         }
 
-        print("Full PDF export with a \(hostileLabel.count) chars unbroken Camera Distribution label: \(time)s")
+        if isVerbose {
+            print("Full PDF export with a \(hostileLabel.count) chars unbroken Camera Distribution label: \(time)s")
+        }
         XCTAssertTrue(FileManager.default.fileExists(atPath: producedURL.path))
         let attributes = try FileManager.default.attributesOfItem(atPath: producedURL.path)
         let sizeBytes = (attributes[.size] as? NSNumber)?.intValue ?? 0
-        print("Produced PDF size: \(sizeBytes) bytes")
+        if isVerbose {
+            print("Produced PDF size: \(sizeBytes) bytes")
+        }
         XCTAssertGreaterThan(sizeBytes, 0)
         XCTAssertLessThan(sizeBytes, 5_000_000)
         let document = try XCTUnwrap(PDFDocument(url: producedURL))

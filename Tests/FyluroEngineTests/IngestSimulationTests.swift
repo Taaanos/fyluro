@@ -165,10 +165,14 @@ final class IngestSimulationTests: XCTestCase {
 
     // MARK: - Simulation Entry Points
 
+    private var isFastProfile: Bool {
+        ProcessInfo.processInfo.environment["FYLURO_SIM_PROFILE"]?.lowercased() == "fast"
+    }
+
     /// Runs a suite of seeded end-to-end simulations covering random cards, configs,
     /// faults, cancels, concurrent collisions, and multi-run recovery sequences.
     /// Set `FYLURO_SIM_SEED=<uint64>` to replay a single seed, or `FYLURO_SIM_SEEDS=<count>`
-    /// to scale the suite size.
+    /// to scale the suite size. Set `FYLURO_SIM_PROFILE=fast` for a compact tier-1 slice.
     func testSeededSimulationSuiteHoldsAllInvariants() throws {
         let env = ProcessInfo.processInfo.environment
         if let singleSeedStr = env["FYLURO_SIM_SEED"], let singleSeed = UInt64(singleSeedStr) {
@@ -176,38 +180,49 @@ final class IngestSimulationTests: XCTestCase {
             return
         }
 
-        let count = Int(env["FYLURO_SIM_SEEDS"] ?? "") ?? 40
+        let fast = isFastProfile
+        let count = Int(env["FYLURO_SIM_SEEDS"] ?? "") ?? (fast ? 6 : 40)
         for offset in 0..<count {
             let seed = UInt64(0xF110_0000) &+ UInt64(offset)
-            try runSeededScenario(seed: seed, mode: .mixed)
+            try runSeededScenario(seed: seed, mode: .mixed, allowHardwareVerification: !fast || offset == 0)
         }
     }
 
     /// Runs a faulted session (copy/verify/commit failure or cancel), then recovers with
     /// a clean run on the same destination, then verifies a third run is an idempotent rerun.
     func testSeededMultiRunCrashRecoveryAndIdempotency() throws {
-        for offset in 0..<20 {
+        let fast = isFastProfile
+        let count = fast ? 3 : 20
+        for offset in 0..<count {
             let seed = UInt64(0xF220_0000) &+ UInt64(offset)
-            try runSeededScenario(seed: seed, mode: .faultRecoverRerun)
+            try runSeededScenario(seed: seed, mode: .faultRecoverRerun, allowHardwareVerification: !fast || offset == 0)
         }
     }
 
     /// Injects external library files between `plan` and `commit` (both duplicates and
     /// different-byte conflicts) and verifies I-2 (no overwrite) and all other invariants.
     func testSeededConcurrentDestinationCollisionsNeverOverwrite() throws {
-        for offset in 0..<20 {
+        let fast = isFastProfile
+        let count = fast ? 3 : 20
+        for offset in 0..<count {
             let seed = UInt64(0xF330_0000) &+ UInt64(offset)
-            try runSeededScenario(seed: seed, mode: .concurrentCollision)
+            try runSeededScenario(seed: seed, mode: .concurrentCollision, allowHardwareVerification: !fast || offset == 0)
         }
     }
 
     /// Combines destination receipt append failure (triggering local fallback failover)
     /// with copy/verify/commit failures and cancels.
     func testSeededCombinedFaultsWithReceiptFailover() throws {
+        let fast = isFastProfile
+        let count = fast ? 3 : 15
         var failoverCount = 0
-        for offset in 0..<15 {
+        for offset in 0..<count {
             let seed = UInt64(0xF440_0000) &+ UInt64(offset)
-            failoverCount += try runSeededScenario(seed: seed, mode: .combinedReceiptFailover)
+            failoverCount += try runSeededScenario(
+                seed: seed,
+                mode: .combinedReceiptFailover,
+                allowHardwareVerification: !fast || offset == 0
+            )
         }
         XCTAssertGreaterThan(failoverCount, 0, "Expected at least one seed to trigger receipt failover")
     }
@@ -304,7 +319,11 @@ final class IngestSimulationTests: XCTestCase {
     }
 
     @discardableResult
-    private func runSeededScenario(seed: UInt64, mode: ScenarioMode) throws -> Int {
+    private func runSeededScenario(
+        seed: UInt64,
+        mode: ScenarioMode,
+        allowHardwareVerification: Bool = true
+    ) throws -> Int {
         var rng = SeededRNG(seed: seed)
         let card = try generateCardAndDestination(seed: seed, rng: &rng)
         let baseScheme = randomPathScheme(rng: &rng)
@@ -324,6 +343,9 @@ final class IngestSimulationTests: XCTestCase {
                 let fault = dryRun ? IngestFaultInjection.none : randomFaultInjection(rng: &rng, maxFiles: max(1, card.readableFileCount))
                 let cancelTrigger: CancelTrigger = dryRun ? .none : randomCancelTrigger(rng: &rng, maxFiles: max(1, card.readableFileCount))
                 let raceMode: ConcurrentRaceMode = dryRun ? .none : randomRaceMode(rng: &rng)
+                let writePDF = rng.nextBool(probabilityPercent: 35)
+                let maxParallelCopies = rng.pick([1, 2])
+                let wantsHardwareVerification = rng.nextBool(probabilityPercent: 80)
 
                 let outcome = try executeAndVerifyRun(
                     seed: seed,
@@ -332,9 +354,9 @@ final class IngestSimulationTests: XCTestCase {
                     scheme: scheme,
                     medium: medium,
                     dryRun: dryRun,
-                    writePDF: rng.nextBool(probabilityPercent: 35),
-                    maxParallelCopies: rng.pick([1, 2]),
-                    hardwareVerification: rng.nextBool(probabilityPercent: 80),
+                    writePDF: writePDF,
+                    maxParallelCopies: maxParallelCopies,
+                    hardwareVerification: allowHardwareVerification && wantsHardwareVerification,
                     filmModeOverride: filmMode,
                     faultInjection: fault,
                     cancelTrigger: cancelTrigger,
@@ -377,7 +399,7 @@ final class IngestSimulationTests: XCTestCase {
                 dryRun: false,
                 writePDF: rng.nextBool(probabilityPercent: 50),
                 maxParallelCopies: rng.pick([1, 2]),
-                hardwareVerification: true,
+                hardwareVerification: allowHardwareVerification,
                 filmModeOverride: nil,
                 faultInjection: fault,
                 cancelTrigger: cancelTrigger,
@@ -398,7 +420,7 @@ final class IngestSimulationTests: XCTestCase {
                 dryRun: false,
                 writePDF: true,
                 maxParallelCopies: rng.pick([1, 2]),
-                hardwareVerification: true,
+                hardwareVerification: allowHardwareVerification,
                 filmModeOverride: nil,
                 faultInjection: .none,
                 cancelTrigger: .none,
@@ -417,7 +439,7 @@ final class IngestSimulationTests: XCTestCase {
                 dryRun: false,
                 writePDF: true,
                 maxParallelCopies: 1,
-                hardwareVerification: true,
+                hardwareVerification: allowHardwareVerification,
                 filmModeOverride: nil,
                 faultInjection: .none,
                 cancelTrigger: .none,
@@ -445,7 +467,7 @@ final class IngestSimulationTests: XCTestCase {
                 dryRun: false,
                 writePDF: true,
                 maxParallelCopies: rng.pick([1, 2]),
-                hardwareVerification: true,
+                hardwareVerification: allowHardwareVerification,
                 filmModeOverride: nil,
                 faultInjection: .none,
                 cancelTrigger: .none,
@@ -484,7 +506,7 @@ final class IngestSimulationTests: XCTestCase {
                 dryRun: false,
                 writePDF: true,
                 maxParallelCopies: 1,
-                hardwareVerification: true,
+                hardwareVerification: allowHardwareVerification,
                 filmModeOverride: nil,
                 faultInjection: .none,
                 cancelTrigger: .none,
@@ -525,7 +547,7 @@ final class IngestSimulationTests: XCTestCase {
                 dryRun: false,
                 writePDF: true,
                 maxParallelCopies: rng.pick([1, 2]),
-                hardwareVerification: true,
+                hardwareVerification: allowHardwareVerification,
                 filmModeOverride: nil,
                 faultInjection: fault,
                 cancelTrigger: cancelTrigger,
