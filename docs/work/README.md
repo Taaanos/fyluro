@@ -30,6 +30,7 @@ See [bugs.md](bugs.md) for full details, deferred gaps, and fixed bugs.
 | KI-5 | Stop Import is slow during the scan | `open` | Yes (approve Option A in [INV-1](../investigations/INV-1-stop-import-latency.md)) |
 | KI-6 | One inventory row can cover files with different camera model codes | `open` | Yes (fix vs remove feature) |
 | KI-15 | Film Mode temp name exceeds 255 bytes on long filenames | `open` | No |
+| KI-16 | Commit aborts when destination path uses `/private/var` or `/private/tmp` | `open` | No ([INV-2](../investigations/INV-2-ui-flow-checks-and-commit-path-mismatch.md)) |
 
 ## Active and blocked stories (quick view)
 
