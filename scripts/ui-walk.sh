@@ -1,6 +1,7 @@
 #!/bin/zsh
 
 set -euo pipefail
+zmodload zsh/datetime
 
 source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
 
@@ -9,7 +10,7 @@ function usage() {
 Walk Fyluro-dev.app through core UI flows using System Events and verify on-disk outputs.
 
 Usage:
-  scripts/ui-walk.sh [--skip-build] [--card <SD_CARD1|SD_CARD2>] [--timeout <seconds>] [--keep-temp]
+  scripts/ui-walk.sh [--skip-build] [--card <SD_CARD1|SD_CARD2>] [--timeout <seconds>] [--keep-temp] [--quiet]
   scripts/ui-walk.sh -h
 
 Options:
@@ -18,6 +19,7 @@ Options:
                         Valid values: SD_CARD1, SD_CARD2.
   --timeout <seconds>   Positive integer timeout per wait/poll step (default: 30).
   --keep-temp           Keep the temp workspace after exit for inspection.
+  --quiet               Suppress progress output. Print a compact PASS/FAIL summary and save logs to .tmp/ui-walk.log.
   -h, --help            Show this help.
 
 Flow:
@@ -35,6 +37,9 @@ Prerequisites:
   - Enable the calling terminal or host app in:
     System Settings -> Privacy & Security -> System & App Protection Override
     (macOS 27+) or Accessibility (macOS 26 and earlier)
+  - On macOS 27+, add dist/Fyluro-dev.app (com.thanosam.fyluro.dev) separately
+    from Fyluro.app under System Settings -> Privacy & Security -> System & App
+    Protection Override and set it to Always.
   - Allow controlling System Events in:
     System Settings -> Privacy & Security -> Automation
 EOF
@@ -44,6 +49,7 @@ skip_build=0
 card="SD_CARD1"
 timeout_seconds=30
 keep_temp=0
+quiet=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -62,6 +68,9 @@ while [[ $# -gt 0 ]]; do
             ;;
         --keep-temp)
             keep_temp=1
+            ;;
+        --quiet)
+            quiet=1
             ;;
         -h|--help)
             usage
@@ -91,23 +100,113 @@ if (( ! skip_build )); then
     release_require_command swift
 fi
 
+walk_start="$EPOCHREALTIME"
+walk_log="$RELEASE_REPO_ROOT/.tmp/ui-walk.log"
+mkdir -p "$(dirname "$walk_log")"
+: > "$walk_log"
+
+function permission_help_text() {
+    cat <<'EOF'
+Grant all required permissions and retry:
+  1. Terminal/host app: System Settings -> Privacy & Security -> System & App Protection Override (macOS 27+) or Accessibility (macOS 26 and earlier)
+  2. Fyluro-dev.app (macOS 27+): Add dist/Fyluro-dev.app (com.thanosam.fyluro.dev) separately from Fyluro.app under System & App Protection Override and set it to Always
+  3. Automation: System Settings -> Privacy & Security -> Automation (allow System Events)
+EOF
+}
+
+function log_note() {
+    print -r -- "$*" >> "$walk_log"
+    if (( ! quiet )); then
+        release_note "$*"
+    fi
+}
+
+function run_quietable() {
+    local label="$1"
+    shift
+    print -r -- ">>> $label" >> "$walk_log"
+    if (( ! quiet )); then
+        "$@"
+        return $?
+    fi
+    local step_output=""
+    local step_rc=0
+    step_output="$("$@" 2>&1)" || step_rc=$?
+    if [[ -n "$step_output" ]]; then
+        print -r -- "$step_output" >> "$walk_log"
+    fi
+    if (( step_rc != 0 )); then
+        typeset -F 2 elapsed
+        elapsed=$(( EPOCHREALTIME - walk_start ))
+        print -r -- "FAIL [ui-walk:$card] $label (exit=$step_rc) in ${elapsed}s | log: .tmp/ui-walk.log" >&2
+        if [[ -n "$step_output" ]]; then
+            print -r -- "$step_output" | tail -n 60 >&2
+        fi
+        exit "$step_rc"
+    fi
+}
+
+function run_ui_step() {
+    local step_label="$1"
+    local step_cmd="$2"
+    local step_err="$temp_root/osascript-${step_cmd}.stderr"
+    local step_rc=0
+
+    log_note "$step_label"
+    osascript "$ui_driver" "$step_cmd" "$timeout_seconds" >/dev/null 2>"$step_err" || step_rc=$?
+    if [[ -s "$step_err" ]]; then
+        cat "$step_err" >> "$walk_log"
+    fi
+    if (( step_rc != 0 )); then
+        print -r -- "error: UI step '$step_cmd' failed (exit $step_rc):" >&2
+        if [[ -s "$step_err" ]]; then
+            cat "$step_err" >&2
+        fi
+        if grep -Eqi '(-25211|-1743|assistive access|not authorized)' "$step_err"; then
+            permission_help_text >&2
+        fi
+        exit "$step_rc"
+    fi
+}
+
 # Preflight System Events access before building or launching the app.
+# UI elements enabled can report true even when assistive access is denied (-25211),
+# so probe window count on a foreground process to fail immediately.
 preflight_output=""
 preflight_status=0
-preflight_output="$(osascript -e 'tell application "System Events" to get UI elements enabled' 2>&1)" || preflight_status=$?
+preflight_output="$(osascript 2>&1 <<'APPLESCRIPT'
+tell application "System Events"
+    if not (UI elements enabled) then
+        return "UI_ELEMENTS_DISABLED"
+    end if
+    set targetProcs to (every application process whose frontmost is true)
+    if (count of targetProcs) is 0 then
+        set targetProcs to (every application process whose background only is false)
+    end if
+    if (count of targetProcs) is 0 then
+        error "No foreground application process found for System Events window-count probe"
+    end if
+    set winCount to count of windows of (item 1 of targetProcs)
+    return "OK:" & (winCount as text)
+end tell
+APPLESCRIPT
+)" || preflight_status=$?
+print -r -- "Preflight (exit=$preflight_status): $preflight_output" >> "$walk_log"
 if (( preflight_status != 0 )); then
     release_die "System Events preflight failed (exit $preflight_status): $preflight_output
-Run in a logged-in macOS desktop session and grant both permissions to your terminal/host app:
-  1. System Settings -> Privacy & Security -> System & App Protection Override (macOS 27+) or Accessibility (earlier macOS)
-  2. System Settings -> Privacy & Security -> Automation (allow System Events)"
+Run in a logged-in macOS desktop session.
+$(permission_help_text)"
 fi
-if [[ "$preflight_output" != "true" ]]; then
-    release_die "UI scripting is disabled (UI elements enabled returned '$preflight_output').
-Enable access for your terminal/host app in:
-  System Settings -> Privacy & Security -> System & App Protection Override (macOS 27+) or Accessibility (earlier macOS)"
+if [[ "$preflight_output" == "UI_ELEMENTS_DISABLED" ]]; then
+    release_die "UI scripting is disabled (UI elements enabled returned false).
+$(permission_help_text)"
+fi
+if [[ "$preflight_output" != OK:* ]]; then
+    release_die "System Events preflight returned unexpected output: '$preflight_output'.
+$(permission_help_text)"
 fi
 
-release_ensure_source_card_fixtures
+run_quietable "Checking source-card fixtures" release_ensure_source_card_fixtures
 
 app_bundle="$RELEASE_REPO_ROOT/dist/Fyluro-dev.app"
 launcher_executable="fyluro-launcher"
@@ -115,8 +214,8 @@ bundle_identifier="com.thanosam.fyluro.dev"
 launcher_binary_in_bundle="$app_bundle/Contents/MacOS/$launcher_executable"
 
 if (( ! skip_build )); then
-    release_note "Building Fyluro-dev.app with --dev-hooks..."
-    "$RELEASE_REPO_ROOT/scripts/run-dev-app.sh" --dev-hooks --build-only
+    log_note "Building Fyluro-dev.app with --dev-hooks..."
+    run_quietable "Building Fyluro-dev.app" "$RELEASE_REPO_ROOT/scripts/run-dev-app.sh" --dev-hooks --build-only
 fi
 
 if [[ ! -x "$launcher_binary_in_bundle" ]]; then
@@ -158,9 +257,19 @@ function cleanup() {
     fi
     defaults delete "$defaults_suite" >/dev/null 2>&1 || true
     if (( exit_status != 0 )) && [[ -f "$state_log" ]]; then
+        {
+            echo "--- dev state log ($state_log) ---"
+            cat "$state_log" || true
+            echo "--- end dev state log ---"
+        } >> "$walk_log"
         echo "--- dev state log ($state_log) ---" >&2
         cat "$state_log" >&2 || true
         echo "--- end dev state log ---" >&2
+    fi
+    if (( exit_status != 0 && quiet )); then
+        typeset -F 2 elapsed
+        elapsed=$(( EPOCHREALTIME - walk_start ))
+        print -r -- "FAIL [ui-walk:$card] exit=$exit_status in ${elapsed}s | log: .tmp/ui-walk.log" >&2
     fi
     if (( keep_temp )); then
         echo "Kept temp workspace: $temp_root" >&2
@@ -174,7 +283,7 @@ trap cleanup EXIT
 mkdir -p "$temp_root/source" "$dest_dir"
 /usr/bin/ditto "$RELEASE_REPO_ROOT/Tests/TestingDirs/$card" "$source_dir"
 
-release_note "Capturing pre-launch source snapshot for $card..."
+log_note "Capturing pre-launch source snapshot for $card..."
 python3 - "$source_dir" "$source_snapshot" <<'PY'
 import hashlib
 import json
@@ -236,7 +345,16 @@ on run argv
     else
         error "unknown ui_driver command: " & cmd
     end if
+    return
 end run
+
+on rethrowIfPermissionError(errMsg, errNum)
+    -- Only propagate assistive-access (-25211) and automation (-1743) errors;
+    -- transient lookup errors like -1719 can happen while polling windows/sheets.
+    if errNum is -25211 or errNum is -1743 then
+        error errMsg number errNum
+    end if
+end rethrowIfPermissionError
 
 on appProcess(timeoutSec)
     set deadline to (current date) + timeoutSec
@@ -269,7 +387,8 @@ on getAXIdentifier(el)
                 return ""
             end if
             return val as text
-        on error
+        on error errMsg number errNum
+            my rethrowIfPermissionError(errMsg, errNum)
             return ""
         end try
     end tell
@@ -289,6 +408,8 @@ on findMainWindow(proc, timeoutSec)
                     end repeat
                     return item 1 of wins
                 end if
+            on error errMsg number errNum
+                my rethrowIfPermissionError(errMsg, errNum)
             end try
         end tell
         if (current date) > deadline then
@@ -309,6 +430,8 @@ on findSettingsWindow(proc, timeoutSec)
                         return w
                     end if
                 end repeat
+            on error errMsg number errNum
+                my rethrowIfPermissionError(errMsg, errNum)
             end try
         end tell
         if (current date) > deadline then
@@ -322,7 +445,8 @@ on findElementByID(containerEl, targetID)
     tell application "System Events"
         try
             set allEls to entire contents of containerEl
-        on error
+        on error errMsg number errNum
+            my rethrowIfPermissionError(errMsg, errNum)
             return missing value
         end try
         repeat with el in allEls
@@ -361,6 +485,8 @@ on waitForElementInWindow(proc, winKind, targetID, timeoutSec)
                     if (count of sheets of mainWin) > 0 then
                         set targetWin to sheet 1 of mainWin
                     end if
+                on error errMsg number errNum
+                    my rethrowIfPermissionError(errMsg, errNum)
                 end try
             end tell
         else if winKind is "settings" then
@@ -387,6 +513,8 @@ on waitForSheet(mainWin, timeoutSec)
                 if (count of sheets of mainWin) > 0 then
                     return sheet 1 of mainWin
                 end if
+            on error errMsg number errNum
+                my rethrowIfPermissionError(errMsg, errNum)
             end try
         end tell
         if (current date) > deadline then
@@ -404,7 +532,8 @@ on waitForSheetClosed(mainWin, timeoutSec)
                 if (count of sheets of mainWin) is 0 then
                     return true
                 end if
-            on error
+            on error errMsg number errNum
+                my rethrowIfPermissionError(errMsg, errNum)
                 return true
             end try
         end tell
@@ -647,7 +776,8 @@ on findCameraLabelsTab(settingsWin)
     tell application "System Events"
         try
             set allEls to entire contents of settingsWin
-        on error
+        on error errMsg number errNum
+            my rethrowIfPermissionError(errMsg, errNum)
             return missing value
         end try
         repeat with el in allEls
@@ -727,7 +857,7 @@ APPLESCRIPT
 quit_dev_app
 defaults delete "$defaults_suite" >/dev/null 2>&1 || true
 
-release_note "Launching Fyluro-dev.app with isolated fixture paths..."
+log_note "Launching Fyluro-dev.app with isolated fixture paths..."
 app_started=1
 open \
     --env "FYLURO_DEV_SOURCE=$source_dir" \
@@ -737,7 +867,7 @@ open \
     --env "FYLURO_CAMERA_CATALOG_PATH=$camera_catalog" \
     "$app_bundle"
 
-release_note "Waiting for launch_prepared and source_scan ready events..."
+log_note "Waiting for launch_prepared and source_scan ready events..."
 python3 - "$state_log" "$timeout_seconds" "$skip_build" <<'PY'
 import json
 import sys
@@ -783,16 +913,13 @@ else:
 sys.exit(1)
 PY
 
-release_note "Step 1/5: Verifying setup screen..."
-osascript "$ui_driver" verify_setup "$timeout_seconds"
+run_ui_step "Step 1/5: Verifying setup screen..." verify_setup
 
-release_note "Step 2/5: Walking Film Mode sheet (cancel, apply, turn off)..."
-osascript "$ui_driver" walk_film_mode "$timeout_seconds"
+run_ui_step "Step 2/5: Walking Film Mode sheet (cancel, apply, turn off)..." walk_film_mode
 
-release_note "Step 3/5: Starting import..."
-osascript "$ui_driver" start_import "$timeout_seconds"
+run_ui_step "Step 3/5: Starting import..." start_import
 
-release_note "Waiting for import completion..."
+log_note "Waiting for import completion..."
 python3 - "$state_log" "$timeout_seconds" <<'PY'
 import json
 import sys
@@ -826,18 +953,16 @@ print(f"error: timed out waiting for run_state=succeeded in {log_path}", file=sy
 sys.exit(1)
 PY
 
-release_note "Step 4/5: Verifying Complete screen..."
-osascript "$ui_driver" verify_complete "$timeout_seconds"
+run_ui_step "Step 4/5: Verifying Complete screen..." verify_complete
 
-release_note "Step 5/5: Walking Settings (Library and Camera Labels)..."
-osascript "$ui_driver" walk_settings "$timeout_seconds"
+run_ui_step "Step 5/5: Walking Settings (Library and Camera Labels)..." walk_settings
 
-release_note "Quitting Fyluro-dev.app before on-disk verification..."
+log_note "Quitting Fyluro-dev.app before on-disk verification..."
 quit_dev_app
 app_started=0
 
-release_note "Verifying source card (I-1), dev state log, NDJSON receipt, PDF, and library files..."
-python3 - "$source_dir" "$dest_dir" "$source_snapshot" "$state_log" <<'PY'
+log_note "Verifying source card (I-1), dev state log, NDJSON receipt, PDF, and library files..."
+verify_output="$(python3 - "$source_dir" "$dest_dir" "$source_snapshot" "$state_log" <<'PY'
 import hashlib
 import json
 import os
@@ -1046,5 +1171,14 @@ if staging_root.exists():
 
 print(f"UI walk verification passed: {expected_count} files verified and committed, source untouched, receipt and PDF present.")
 PY
+)"
+print -r -- "$verify_output" >> "$walk_log"
 
-release_note "PASS: scripts/ui-walk.sh completed successfully."
+typeset -F 2 elapsed
+elapsed=$(( EPOCHREALTIME - walk_start ))
+if (( quiet )); then
+    print -r -- "PASS [ui-walk:$card] ${verify_output#UI walk verification passed: } (${elapsed}s, log: .tmp/ui-walk.log)"
+else
+    print -r -- "$verify_output"
+    release_note "PASS: scripts/ui-walk.sh completed successfully (${elapsed}s)."
+fi
