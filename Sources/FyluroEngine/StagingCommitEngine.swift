@@ -595,20 +595,32 @@ struct StagingCommitEngine {
         return hasher.finalizeHex()
     }
 
+    // macOS Foundation's `standardizedFileURL` strips `/private` on existing paths
+    // but keeps it on non-existent target paths, causing false outside-root errors
+    // during commit (KI-16). Compare purely lexical components first, then fall back
+    // to resolving only prefixes up to `destinationRoot` so symlinks inside the
+    // library stay unresolved for `O_NOFOLLOW` checks (I-9).
     private func relativePathComponents(for targetPath: String) throws -> (directoryComponents: [String], filename: String) {
-        let rootURL = destinationRoot.standardizedFileURL
-        let targetURL = URL(fileURLWithPath: targetPath, isDirectory: false).standardizedFileURL
-        let rootComponents = rootURL.pathComponents
-        let targetComponents = targetURL.pathComponents
+        let lexicalRootURL = destinationRoot.standardized
+        let lexicalTargetURL = URL(fileURLWithPath: targetPath, isDirectory: false).standardized
+        let rootComponents = lexicalRootURL.pathComponents
+        let targetComponents = lexicalTargetURL.pathComponents
 
-        guard targetComponents.count > rootComponents.count,
-              Array(targetComponents.prefix(rootComponents.count)) == rootComponents else {
+        let relative: [String]
+        if targetComponents.count > rootComponents.count,
+           Array(targetComponents.prefix(rootComponents.count)) == rootComponents {
+            relative = Array(targetComponents.dropFirst(rootComponents.count))
+        } else if let canonicalRelative = canonicalRelativeComponents(
+            targetComponents: targetComponents,
+            canonicalRootComponents: canonicalPathComponents(for: lexicalRootURL)
+        ) {
+            relative = canonicalRelative
+        } else {
             throw CommitEngineError.outsideDestinationRoot(
-                "Destination path \(targetPath) is outside library root \(rootURL.path)"
+                "Destination path \(targetPath) is outside library root \(lexicalRootURL.path)"
             )
         }
 
-        let relative = Array(targetComponents.dropFirst(rootComponents.count))
         guard let filename = relative.last,
               !filename.isEmpty,
               filename != ".",
@@ -626,6 +638,64 @@ struct StagingCommitEngine {
         }
 
         return (directoryComponents, filename)
+    }
+
+    private func canonicalRelativeComponents(
+        targetComponents: [String],
+        canonicalRootComponents: [String]
+    ) -> [String]? {
+        if targetComponents.count > canonicalRootComponents.count,
+           Array(targetComponents.prefix(canonicalRootComponents.count)) == canonicalRootComponents {
+            return Array(targetComponents.dropFirst(canonicalRootComponents.count))
+        }
+
+        // Match shortest prefix first so we stop at `destinationRoot` and never
+        // resolve symlinks inside the library root (I-9).
+        guard targetComponents.count > 2 else {
+            return nil
+        }
+        for prefixCount in 1..<targetComponents.count {
+            var prefixURL = URL(fileURLWithPath: "/", isDirectory: true)
+            for index in 1..<prefixCount {
+                prefixURL.appendPathComponent(targetComponents[index], isDirectory: true)
+            }
+            if canonicalPathComponents(for: prefixURL) == canonicalRootComponents {
+                return Array(targetComponents.dropFirst(prefixCount))
+            }
+        }
+
+        return nil
+    }
+
+    private func canonicalPathComponents(for url: URL) -> [String] {
+        var pendingComponents: [String] = []
+        var probeURL = url.standardized
+
+        while probeURL.path != "/" {
+            if let resolvedPointer = realpath(probeURL.path, nil) {
+                free(resolvedPointer)
+                break
+            }
+            let component = probeURL.lastPathComponent
+            if !component.isEmpty, component != "/" {
+                pendingComponents.append(component)
+            }
+            probeURL = probeURL.deletingLastPathComponent()
+        }
+
+        let baseURL: URL
+        if let resolvedPointer = realpath(probeURL.path, nil) {
+            defer { free(resolvedPointer) }
+            baseURL = URL(fileURLWithPath: String(cString: resolvedPointer), isDirectory: true).standardized
+        } else {
+            baseURL = probeURL
+        }
+
+        var combinedURL = baseURL
+        for component in pendingComponents.reversed() {
+            combinedURL.appendPathComponent(component, isDirectory: true)
+        }
+        return combinedURL.standardized.pathComponents
     }
 
     private func openDestinationRootDirectory(createIfMissing: Bool) throws -> Int32? {

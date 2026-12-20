@@ -350,6 +350,196 @@ final class StagingCommitEngineTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: stagingPath))
     }
 
+    func testCommitSucceedsWhenDestinationRootUsesPrivateTmpPrefix() throws {
+        let unique = "fyluro-private-root-\(UUID().uuidString.lowercased())"
+        let baseRoot = URL(fileURLWithPath: "/private/tmp/\(unique)", isDirectory: true)
+        let libraryRoot = baseRoot.appendingPathComponent("library", isDirectory: true)
+        let stagingFile = libraryRoot
+            .appendingPathComponent("_ingest_staging/session-private/IMG_1765.JPG", isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: stagingFile.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: baseRoot) }
+
+        let bytes = Data((0..<512).map { UInt8($0 % 223) })
+        try bytes.write(to: stagingFile)
+        let plannedFinalPath = libraryRoot
+            .appendingPathComponent("2026/202606/cam/Photos/IMG_1765.JPG", isDirectory: false)
+            .path
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_1765.JPG",
+            sourcePath: "/source/DCIM/100/IMG_1765.JPG",
+            stagingPath: stagingFile.path,
+            plannedFinalPath: plannedFinalPath,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        let results = try StagingCommitEngine(destinationRoot: libraryRoot).commit(files: [job])
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].disposition, .committed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: plannedFinalPath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingFile.path))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: plannedFinalPath)), bytes)
+    }
+
+    func testCommitHandlesMixedTmpAndPrivateTmpRootAndTargetPaths() throws {
+        let unique = "fyluro-mixed-root-\(UUID().uuidString.lowercased())"
+        let privateBaseRoot = URL(fileURLWithPath: "/private/tmp/\(unique)", isDirectory: true)
+        let privateLibraryRoot = privateBaseRoot.appendingPathComponent("library", isDirectory: true)
+        let tmpLibraryRoot = URL(fileURLWithPath: "/tmp/\(unique)/library", isDirectory: true)
+        let stagingDir = privateLibraryRoot.appendingPathComponent("_ingest_staging/session-mixed", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: privateBaseRoot) }
+
+        let commitBytes = Data("mixed-commit-new".utf8)
+        let stagingNew = stagingDir.appendingPathComponent("IMG_1766.JPG", isDirectory: false)
+        try commitBytes.write(to: stagingNew)
+        let tmpTargetNew = tmpLibraryRoot
+            .appendingPathComponent("2026/202606/cam/Photos/IMG_1766.JPG", isDirectory: false)
+            .path
+
+        let newJob = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_1766.JPG",
+            sourcePath: "/source/DCIM/100/IMG_1766.JPG",
+            stagingPath: stagingNew.path,
+            plannedFinalPath: tmpTargetNew,
+            bytesCopied: Int64(commitBytes.count),
+            sourceHashSHA256: sha256Hex(commitBytes)
+        )
+
+        let newResults = try StagingCommitEngine(destinationRoot: privateLibraryRoot).commit(files: [newJob])
+        XCTAssertEqual(newResults.count, 1)
+        XCTAssertEqual(newResults[0].disposition, .committed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmpTargetNew))
+
+        let stagingDup = stagingDir.appendingPathComponent("IMG_1766_DUP.JPG", isDirectory: false)
+        try commitBytes.write(to: stagingDup)
+        let dupJob = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_1766.JPG",
+            sourcePath: "/source/DCIM/100/IMG_1766.JPG",
+            stagingPath: stagingDup.path,
+            plannedFinalPath: tmpTargetNew,
+            bytesCopied: Int64(commitBytes.count),
+            sourceHashSHA256: sha256Hex(commitBytes)
+        )
+
+        let dupResults = try StagingCommitEngine(destinationRoot: privateLibraryRoot).commit(files: [dupJob])
+        XCTAssertEqual(dupResults.count, 1)
+        XCTAssertEqual(dupResults[0].disposition, .duplicateNotCopied)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stagingDup.path))
+
+        let reverseBytes = Data("mixed-commit-reverse".utf8)
+        let stagingReverse = stagingDir.appendingPathComponent("IMG_1767.JPG", isDirectory: false)
+        try reverseBytes.write(to: stagingReverse)
+        let privateTargetReverse = privateLibraryRoot
+            .appendingPathComponent("2026/202606/cam/Photos/IMG_1767.JPG", isDirectory: false)
+            .path
+
+        let reverseJob = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_1767.JPG",
+            sourcePath: "/source/DCIM/100/IMG_1767.JPG",
+            stagingPath: stagingReverse.path,
+            plannedFinalPath: privateTargetReverse,
+            bytesCopied: Int64(reverseBytes.count),
+            sourceHashSHA256: sha256Hex(reverseBytes)
+        )
+
+        let reverseResults = try StagingCommitEngine(destinationRoot: tmpLibraryRoot).commit(files: [reverseJob])
+        XCTAssertEqual(reverseResults.count, 1)
+        XCTAssertEqual(reverseResults[0].disposition, .committed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: privateTargetReverse))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingReverse.path))
+    }
+
+    func testCommitStillRejectsSymlinkAndOutsidePathUnderPrivateTmpRoot() throws {
+        let unique = "fyluro-private-guard-\(UUID().uuidString.lowercased())"
+        let baseRoot = URL(fileURLWithPath: "/private/tmp/\(unique)", isDirectory: true)
+        let libraryRoot = baseRoot.appendingPathComponent("library", isDirectory: true)
+        let externalRoot = baseRoot.appendingPathComponent("outside", isDirectory: true)
+        let photosDir = libraryRoot.appendingPathComponent("Photos", isDirectory: true)
+        let stagingDir = libraryRoot.appendingPathComponent("_ingest_staging/session-guard", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: photosDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: baseRoot) }
+
+        let symlinkYearPath = photosDir.appendingPathComponent("2026", isDirectory: true).path
+        try FileManager.default.createSymbolicLink(atPath: symlinkYearPath, withDestinationPath: externalRoot.path)
+
+        let bytes = Data((0..<256).map { UInt8($0 % 197) })
+        let stagingFile = stagingDir.appendingPathComponent("IMG_1768.JPG", isDirectory: false)
+        try bytes.write(to: stagingFile)
+
+        let symlinkJob = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_1768.JPG",
+            sourcePath: "/source/DCIM/100/IMG_1768.JPG",
+            stagingPath: stagingFile.path,
+            plannedFinalPath: libraryRoot
+                .appendingPathComponent("Photos/2026/202606/cam/IMG_1768.JPG", isDirectory: false)
+                .path,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        do {
+            _ = try StagingCommitEngine(destinationRoot: libraryRoot).commit(files: [symlinkJob])
+            XCTFail("Expected commit to reject intermediate symlink under /private/tmp root")
+        } catch let error as StagingCommitEngine.EngineError {
+            guard case .runFailed(_, _, let failure) = error else {
+                return XCTFail("Unexpected engine error: \(error)")
+            }
+            XCTAssertTrue(failure.message.contains("symbolic link"), "Got: \(failure.message)")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: stagingFile.path))
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: externalRoot.path).isEmpty)
+        }
+
+        let traversalTarget = "/private/tmp/\(unique)/library/2026/../../outside/IMG_1769.JPG"
+        let traversalJob = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_1769.JPG",
+            sourcePath: "/source/DCIM/100/IMG_1769.JPG",
+            stagingPath: stagingFile.path,
+            plannedFinalPath: traversalTarget,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        do {
+            _ = try StagingCommitEngine(destinationRoot: libraryRoot).commit(files: [traversalJob])
+            XCTFail("Expected commit to reject traversal path under /private/tmp root")
+        } catch let error as StagingCommitEngine.EngineError {
+            guard case .runFailed(_, _, let failure) = error else {
+                return XCTFail("Unexpected engine error: \(error)")
+            }
+            XCTAssertTrue(failure.message.contains("outside library root"), "Got: \(failure.message)")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: stagingFile.path))
+        }
+
+        let siblingTarget = externalRoot.appendingPathComponent("IMG_1770.JPG", isDirectory: false).path
+        let siblingJob = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_1770.JPG",
+            sourcePath: "/source/DCIM/100/IMG_1770.JPG",
+            stagingPath: stagingFile.path,
+            plannedFinalPath: siblingTarget,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        do {
+            _ = try StagingCommitEngine(destinationRoot: libraryRoot).commit(files: [siblingJob])
+            XCTFail("Expected commit to reject sibling path outside /private/tmp root")
+        } catch let error as StagingCommitEngine.EngineError {
+            guard case .runFailed(_, _, let failure) = error else {
+                return XCTFail("Unexpected engine error: \(error)")
+            }
+            XCTAssertTrue(failure.message.contains("outside library root"), "Got: \(failure.message)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: siblingTarget))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: stagingFile.path))
+        }
+    }
+
     @discardableResult
     private func writeFile(path: String, bytes: Data) throws -> String {
         let fileURL = tempRoot.appendingPathComponent(path, isDirectory: false)
