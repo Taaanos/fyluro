@@ -31,6 +31,7 @@ struct LauncherCameraLabelsSettingsView: View {
         Form {
             Section {
                 Toggle("Use camera labels (experimental)", isOn: enabledBinding)
+                    .accessibilityIdentifier(LauncherAccessibilityID.settingsCameraLabelsEnabled)
             } footer: {
                 SettingsFootnote(store.isEnabled
                      ? "Imports name library folders with your labels. A label you change later puts new files in a new folder. Old folders stay as they are."
@@ -325,12 +326,14 @@ private struct LauncherNewCameraLabelRow: View {
                 .frame(width: LauncherCameraLabelsMetrics.codeColumnWidth)
                 .focused($focusedField, equals: .code)
                 .onSubmit { focusedField = .name }
+                .accessibilityIdentifier(LauncherAccessibilityID.settingsCameraLabelsNewCode)
             VStack(alignment: .leading, spacing: 3) {
                 TextField("Name", text: $name, prompt: Text("Name"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .focused($focusedField, equals: .name)
                     .onSubmit(add)
+                    .accessibilityIdentifier(LauncherAccessibilityID.settingsCameraLabelsNewName)
                 LauncherCameraNameNotes(store: store, code: code, name: name)
                 if let existingName = store.name(forCode: code) {
                     Text("Already labeled “\(existingName)”. Adding replaces it.")
@@ -342,6 +345,7 @@ private struct LauncherNewCameraLabelRow: View {
             LauncherCameraFolderText(store: store, name: name)
             Button("Add", action: add)
                 .disabled(validationMessage != nil)
+                .accessibilityIdentifier(LauncherAccessibilityID.settingsCameraLabelsAdd)
         }
     }
 

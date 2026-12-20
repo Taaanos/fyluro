@@ -71,7 +71,8 @@ struct LauncherImportRoutePanel: View {
                 name: sourceName,
                 path: sourcePath,
                 onOpen: onOpenSource,
-                openHelpText: "Show source in Finder"
+                openHelpText: "Show source in Finder",
+                openButtonAccessibilityIdentifier: LauncherAccessibilityID.routeOpenSource
             )
 
             routeArrow(symbolName: "arrow.right", axis: .horizontal)
@@ -195,6 +196,7 @@ struct LauncherImportRouteEndpoint: View {
     let path: String
     var onOpen: (() -> Void)? = nil
     var openHelpText: String = "Show in Finder"
+    var openButtonAccessibilityIdentifier: String? = nil
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
@@ -219,6 +221,7 @@ struct LauncherImportRouteEndpoint: View {
                         .buttonStyle(.borderless)
                         .help(openHelpText)
                         .accessibilityLabel(openHelpText)
+                        .optionalAccessibilityIdentifier(openButtonAccessibilityIdentifier)
                     }
                 }
                 Text(pathText)

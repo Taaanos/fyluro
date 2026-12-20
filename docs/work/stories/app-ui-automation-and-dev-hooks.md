@@ -1,6 +1,6 @@
 # ST-23: Interactive App UI Automation and Gated Dev Hooks
 
-**Status:** `in-progress` (Q1 to Q4 confirmed 2026-12-20; Slice 1 done)
+**Status:** `in-progress` (Q1 to Q4 confirmed 2026-12-20; Slices 1 and 2 done)
 **Raised:** 2026-12-20 · **Type:** Tooling, launcher testability, and UI automation
 **Spec / Invariants:** I-1, I-2, I-5, I-6, I-9 (no product behavior change; hooks must never bypass invariants)
 **Related:** [run-dev-app.sh](../../../scripts/run-dev-app.sh), [app-e2e-launcher-test.sh](../../../scripts/app-e2e-launcher-test.sh), [release-app-smoke-test.sh](../../../scripts/release-app-smoke-test.sh), [build-e2e-fixtures.py](../../../scripts/build-e2e-fixtures.py), [FyluroLauncherApp.swift](../../../Sources/fyluroLauncher/FyluroLauncherApp.swift), [LauncherContentView.swift](../../../Sources/fyluroLauncher/LauncherContentView.swift), [LauncherViewModelActions.swift](../../../Sources/fyluroLauncher/LauncherViewModelActions.swift), [UI-S6](../../ui-overhaul/story-6-accessibility-finish.md), [UI-S3](../../ui-overhaul/story-3-import-states.md).
@@ -42,9 +42,9 @@ Today, four gaps block repeatable window-server UI walks in Fyluro:
 - [x] Route `LauncherViewModel.showThroughputGraph` through the injected `UserDefaults` instead of `UserDefaults.standard`.
 - [x] Update [run-dev-app.sh](../../../scripts/run-dev-app.sh) with `--dev-hooks` (passes `-Xswiftc -DFYLURO_DEV_HOOKS` and forwards `FYLURO_DEV_*`) and `--build-only`.
 
-### Slice 2 — Stable accessibility identifiers
-- Add `.accessibilityIdentifier(...)` to primary controls across `LauncherContentView`, `LauncherSetupViews`, `LauncherFilmModeSheet`, and `LauncherSettingsViews` (source/destination actions, Import, Stop, Film Mode toggle/sheet, Settings tabs, Open Receipt).
-- Keep identifiers internal and stable; coordinate VoiceOver labels with [UI-S6](../../ui-overhaul/story-6-accessibility-finish.md).
+### Slice 2 — Stable accessibility identifiers (`done`)
+- [x] Add `.accessibilityIdentifier(...)` to primary controls across `LauncherContentView`, `LauncherSetupViews`, `LauncherFilmModeSheet`, and `LauncherSettingsViews` (source/destination actions, Import, Stop, Film Mode toggle/sheet, Settings tabs, Open Receipt).
+- [x] Keep identifiers internal and stable; coordinate VoiceOver labels with [UI-S6](../../ui-overhaul/story-6-accessibility-finish.md).
 
 ### Slice 3 — `scripts/ui-walk.sh`
 - Build `Fyluro-dev.app` with `--dev-hooks` and generate synthetic fixtures if absent.

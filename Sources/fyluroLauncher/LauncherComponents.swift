@@ -104,6 +104,7 @@ extension NoticeBanner where Content == EmptyView {
 struct ResultAction: Identifiable {
     let title: String
     var isEnabled = true
+    var accessibilityIdentifier: String? = nil
     let action: () -> Void
 
     var id: String { title }
@@ -144,6 +145,7 @@ struct ResultActionBar: View {
                 .controlSize(.regular)
                 .disabled(!action.isEnabled)
                 .fixedSize()
+                .optionalAccessibilityIdentifier(action.accessibilityIdentifier)
         }
     }
 
@@ -154,6 +156,7 @@ struct ResultActionBar: View {
             .keyboardShortcut(.defaultAction)
             .disabled(!primaryAction.isEnabled)
             .fixedSize()
+            .optionalAccessibilityIdentifier(primaryAction.accessibilityIdentifier)
     }
 }
 
@@ -232,6 +235,15 @@ private struct FolderDropTarget: ViewModifier {
 }
 
 extension View {
+    @ViewBuilder
+    func optionalAccessibilityIdentifier(_ identifier: String?) -> some View {
+        if let identifier {
+            accessibilityIdentifier(identifier)
+        } else {
+            self
+        }
+    }
+
     func folderDropTarget(
         isEnabled: Bool = true,
         cornerRadius: CGFloat = LauncherRadius.control,

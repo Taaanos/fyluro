@@ -8,10 +8,18 @@ struct LauncherSettingsRootView: View {
     var body: some View {
         TabView {
             LauncherSettingsView(pathSchemeSettingsStore: pathSchemeSettingsStore)
-                .tabItem { Label("Library", systemImage: "folder") }
+                .accessibilityIdentifier(LauncherAccessibilityID.settingsLibraryPane)
+                .tabItem {
+                    Label("Library", systemImage: "folder")
+                        .accessibilityIdentifier(LauncherAccessibilityID.settingsTabLibrary)
+                }
 
             LauncherCameraLabelsSettingsView(store: cameraCatalogStore)
-                .tabItem { Label("Camera Labels", systemImage: "camera") }
+                .accessibilityIdentifier(LauncherAccessibilityID.settingsCameraLabelsPane)
+                .tabItem {
+                    Label("Camera Labels", systemImage: "camera")
+                        .accessibilityIdentifier(LauncherAccessibilityID.settingsTabCameraLabels)
+                }
         }
     }
 }
@@ -32,9 +40,12 @@ struct LauncherSettingsView: View {
                         .tag(PathChronologicalLayout.yearOnly)
                 }
                 .pickerStyle(.menu)
+                .accessibilityIdentifier(LauncherAccessibilityID.settingsLibraryDateFolders)
 
                 Toggle("Group by camera", isOn: draftIncludeCameraBinding)
+                    .accessibilityIdentifier(LauncherAccessibilityID.settingsLibraryGroupByCamera)
                 Toggle("Split photos into RAW and Non-RAW", isOn: draftSplitPhotoCompressionBinding)
+                    .accessibilityIdentifier(LauncherAccessibilityID.settingsLibrarySplitPhotoCompression)
             }
 
             Section {
@@ -76,11 +87,13 @@ struct LauncherSettingsView: View {
             Divider()
             HStack {
                 Button("Reset to Default", action: pathSchemeSettingsStore.resetDraftToDefault)
+                    .accessibilityIdentifier(LauncherAccessibilityID.settingsLibraryReset)
                 Spacer()
                 Button("Apply", action: pathSchemeSettingsStore.applyDraft)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!pathSchemeSettingsStore.hasPendingChanges)
+                    .accessibilityIdentifier(LauncherAccessibilityID.settingsLibraryApply)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)

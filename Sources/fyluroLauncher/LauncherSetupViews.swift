@@ -24,6 +24,7 @@ struct LauncherSetupRoutePanel: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                                 .padding(.top, 2)
+                                .accessibilityIdentifier(LauncherAccessibilityID.setupImportAnyway)
                         }
                     }
                 }
@@ -56,6 +57,7 @@ struct LauncherSetupRoutePanel: View {
             name: viewModel.sourcePath.isEmpty ? "Choose source" : viewModel.importSourceDisplayName,
             path: viewModel.sourcePath.isEmpty ? "No folder selected" : viewModel.importSourceDisplayPath,
             buttonTitle: sourceButtonTitle,
+            buttonAccessibilityIdentifier: LauncherAccessibilityID.setupChooseSource,
             isEnabled: !viewModel.isRunning,
             action: viewModel.pickSourcePath
         )
@@ -69,6 +71,7 @@ struct LauncherSetupRoutePanel: View {
             path: viewModel.destinationPath.isEmpty ? "No folder selected" : viewModel.importDestinationDisplayPath,
             detail: viewModel.destinationFreeSpaceRowText,
             buttonTitle: destinationButtonTitle,
+            buttonAccessibilityIdentifier: LauncherAccessibilityID.setupChooseDestination,
             isEnabled: !viewModel.isRunning,
             action: viewModel.pickDestinationPath
         )
@@ -90,6 +93,7 @@ struct LauncherSetupEndpoint: View {
     let path: String
     var detail: String? = nil
     let buttonTitle: String
+    var buttonAccessibilityIdentifier: String? = nil
     let isEnabled: Bool
     let action: () -> Void
 
@@ -108,6 +112,7 @@ struct LauncherSetupEndpoint: View {
                     .controlSize(.small)
                     .fixedSize()
                     .disabled(!isEnabled)
+                    .optionalAccessibilityIdentifier(buttonAccessibilityIdentifier)
 
                 if let detail {
                     Text(detail)

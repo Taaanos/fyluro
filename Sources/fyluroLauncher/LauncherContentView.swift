@@ -149,6 +149,7 @@ struct LauncherContentView: View {
             .keyboardShortcut(.defaultAction)
             .disabled(!viewModel.isImportReady)
             .fixedSize()
+            .accessibilityIdentifier(LauncherAccessibilityID.setupImport)
     }
 
     private var importingSection: some View {
@@ -168,6 +169,7 @@ struct LauncherContentView: View {
 
                     ProgressView(value: viewModel.importingProgressFraction)
                         .controlSize(.large)
+                        .accessibilityIdentifier(LauncherAccessibilityID.importingProgress)
 
                     if viewModel.isImportScanPhase {
                         Text(viewModel.importingScanProgressText)
@@ -220,6 +222,7 @@ struct LauncherContentView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.regular)
                         .disabled(!viewModel.isRunning)
+                        .accessibilityIdentifier(LauncherAccessibilityID.importingStop)
                 }
             }
         }
@@ -334,6 +337,7 @@ struct LauncherContentView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(viewModel.showThroughputGraph ? "Hide import activity graph" : "Show import activity graph")
+        .accessibilityIdentifier(LauncherAccessibilityID.activityToggle)
     }
 
     var completionPrimaryAction: ResultAction {
@@ -347,22 +351,41 @@ struct LauncherContentView: View {
     @MainActor
     static func completionPrimaryAction(for viewModel: LauncherViewModel) -> ResultAction {
         if viewModel.canOpenNewFinalMediaDirectories {
-            return ResultAction(title: "Show in Finder", action: viewModel.openNewFinalMediaDirectories)
+            return ResultAction(
+                title: "Show in Finder",
+                accessibilityIdentifier: LauncherAccessibilityID.completeShowInFinder,
+                action: viewModel.openNewFinalMediaDirectories
+            )
         }
-        return importAnotherCardAction(for: viewModel)
+        return importAnotherCardAction(
+            for: viewModel,
+            accessibilityIdentifier: LauncherAccessibilityID.completeImportAnotherCard
+        )
     }
 
     @MainActor
     static func completionSecondaryActions(for viewModel: LauncherViewModel) -> [ResultAction] {
         if viewModel.canOpenNewFinalMediaDirectories {
-            return [importAnotherCardAction(for: viewModel)]
+            return [
+                importAnotherCardAction(
+                    for: viewModel,
+                    accessibilityIdentifier: LauncherAccessibilityID.completeImportAnotherCard
+                )
+            ]
         }
         return []
     }
 
     @MainActor
-    private static func importAnotherCardAction(for viewModel: LauncherViewModel) -> ResultAction {
-        ResultAction(title: "Import Another Card", action: viewModel.importAnotherCard)
+    private static func importAnotherCardAction(
+        for viewModel: LauncherViewModel,
+        accessibilityIdentifier: String
+    ) -> ResultAction {
+        ResultAction(
+            title: "Import Another Card",
+            accessibilityIdentifier: accessibilityIdentifier,
+            action: viewModel.importAnotherCard
+        )
     }
 
     private var completionSummary: some View {
@@ -414,6 +437,7 @@ struct LauncherContentView: View {
                         .controlSize(.small)
                         .disabled(!viewModel.canOpenReceipt)
                         .fixedSize()
+                        .accessibilityIdentifier(LauncherAccessibilityID.completeShowReceipt)
                 }
             }
             .padding(6)
@@ -481,6 +505,7 @@ struct LauncherContentView: View {
                                         .buttonStyle(.bordered)
                                         .controlSize(.small)
                                         .fixedSize()
+                                        .optionalAccessibilityIdentifier(item.accessibilityIdentifier)
                                 }
                             }
                         }
@@ -520,26 +545,53 @@ struct LauncherContentView: View {
     static func failureEvidenceActions(for viewModel: LauncherViewModel) -> [ResultAction] {
         var actions: [ResultAction] = []
         if viewModel.canOpenStagingFolder {
-            actions.append(ResultAction(title: "Show Staging", action: viewModel.openStagingFolder))
+            actions.append(
+                ResultAction(
+                    title: "Show Staging",
+                    accessibilityIdentifier: LauncherAccessibilityID.failureShowStaging,
+                    action: viewModel.openStagingFolder
+                )
+            )
         }
         if viewModel.canOpenReceipt {
-            actions.append(ResultAction(title: "Show Receipt", action: viewModel.openReceipt))
+            actions.append(
+                ResultAction(
+                    title: "Show Receipt",
+                    accessibilityIdentifier: LauncherAccessibilityID.failureShowReceipt,
+                    action: viewModel.openReceipt
+                )
+            )
         }
         return actions
     }
 
     @MainActor
     static func failurePrimaryAction(for viewModel: LauncherViewModel) -> ResultAction {
-        ResultAction(title: "Back to Setup", action: viewModel.returnToSetup)
+        ResultAction(
+            title: "Back to Setup",
+            accessibilityIdentifier: LauncherAccessibilityID.failureBackToSetup,
+            action: viewModel.returnToSetup
+        )
     }
 
     @MainActor
     static func failureSecondaryActions(for viewModel: LauncherViewModel) -> [ResultAction] {
         var actions: [ResultAction] = []
         if viewModel.canOpenDestination {
-            actions.append(ResultAction(title: "Show Destination", action: viewModel.openDestination))
+            actions.append(
+                ResultAction(
+                    title: "Show Destination",
+                    accessibilityIdentifier: LauncherAccessibilityID.failureShowDestination,
+                    action: viewModel.openDestination
+                )
+            )
         }
-        actions.append(importAnotherCardAction(for: viewModel))
+        actions.append(
+            importAnotherCardAction(
+                for: viewModel,
+                accessibilityIdentifier: LauncherAccessibilityID.failureImportAnotherCard
+            )
+        )
         return actions
     }
 }
