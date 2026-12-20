@@ -11,7 +11,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 
 | ID | Story | Status | Needs decision | Where |
 | --- | --- | --- | --- | --- |
-| UI-S6 | UI Overhaul: Accessibility and finish | `open` | Yes (3 decisions in file) | [story-6-accessibility-finish.md](../ui-overhaul/story-6-accessibility-finish.md) |
+| UI-S6 | UI Overhaul: Accessibility and finish | `in-progress` | No | [story-6-accessibility-finish.md](../ui-overhaul/story-6-accessibility-finish.md) |
 | UI-S3 | UI Overhaul: 2 deferred visual checks | `deferred` | No | [story-3-import-states.md](../ui-overhaul/story-3-import-states.md#result-and-open-checks-2026-10-05) |
 | ST-1 | Film Mode metadata strategy (RAW and XMP/EXIF options) | `blocked` | Yes (Q1 to Q8 in file) | [film-mode-metadata-strategy.md](stories/film-mode-metadata-strategy.md) |
 | ST-8 | Hardware-verified storage writes (fsync and cache bypass) | `done` | No | [hardware-verification-cache-bypass.md](stories/hardware-verification-cache-bypass.md) |
@@ -44,8 +44,8 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 
 ### UI-S6. UI Overhaul: Accessibility and finish
 
-- **Status:** `open` (not started)
-- **Depends on:** UI-S0 through UI-S5 merged
+- **Status:** `in-progress` (Finding 4 complete; remaining visual, keyboard, and VoiceOver checks open)
+- **Depends on:** S0–S5 merged
 - **Spec / Invariants:** ROL-6 Sections 2 and 10 (presentation only)
 - **Detail file:** [story-6-accessibility-finish.md](../ui-overhaul/story-6-accessibility-finish.md)
 
@@ -53,7 +53,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 Add VoiceOver labels, Full Keyboard Access checks, contrast checks, and Reduce Motion / Increase Contrast verification across the app.
 
 **Next step:**
-Confirm the three questions in "Decisions to confirm before you write code" inside [story-6-accessibility-finish.md](../ui-overhaul/story-6-accessibility-finish.md).
+Run the live System Events check from a permitted terminal and finish the remaining `UI-S6` checks when scheduled.
 
 ---
 

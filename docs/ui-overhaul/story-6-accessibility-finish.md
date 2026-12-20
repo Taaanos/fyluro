@@ -1,6 +1,13 @@
 # UI-S6: Accessibility and finish
 
-**Status:** Not started · **Depends on:** S0–S5 merged (this story checks the finished UI) · **Branch:** `ui/s6-accessibility-finish` · **Size:** small to medium
+**Status:** In progress (Finding 4 complete; remaining UI-S6 checks open) · **Depends on:** S0–S5 merged (this story checks the finished UI) · **Branch:** `ui/s6-accessibility-finish` · **Size:** small to medium
+
+## Confirmed decisions (owner, 2026-12-20)
+
+1. **Target level:** Finding 4 only for this slice. Fix empty `AXTitle` and `AXDescription` on interactive controls and add an automated AX audit test. Defer remaining `UI-S6` items.
+2. **Announcements (`UI-6.4`):** Skip VoiceOver announcements.
+3. **Final record scope:** Commit story and work docs only. Keep screenshots untracked.
+4. **Branch:** Work on `ui/s6-accessibility-finish` branched from `main`.
 
 ## Goal
 
@@ -64,4 +71,33 @@ Presentation only: ROL-6 §2 (VERIFIED and failure information must stay availab
 
 ## Findings (fill in during the story)
 
-_empty_
+### Finding 4 — Empty `AXTitle` and `AXDescription` labels (2026-12-20)
+
+**Automated in-process audit (`Tests/fyluroLauncherTests/LauncherAccessibilityAuditTests.swift`):**
+Audited roles: `AXButton`, `AXCheckBox`, `AXPopUpButton`, `AXTextField`, `AXRadioButton`, and `AXMenuButton`.
+Excluded system scrollbar chrome sub-buttons (`AXIncrementArrow`, `AXDecrementArrow`, `AXIncrementPage`, `AXDecrementPage`).
+
+| Screen | Before (missing app-owned) | Before (system scroll chrome) | After (missing app-owned) | Audited controls |
+| --- | ---: | ---: | ---: | ---: |
+| Setup (empty source) | 0 | 0 | 0 | 4 |
+| Setup (ready, Film Mode off) | 0 | 0 | 0 | 5 |
+| Setup (ready, Film Mode on) | 0 | 0 | 0 | 6 |
+| Film Mode sheet | 7 | 4 | 0 | 14 |
+| Importing | 0 | 0 | 0 | 2 |
+| Complete | 0 | 0 | 0 | 5 |
+| Failure | 0 | 0 | 0 | 7 |
+| Settings — Library | 3 | 4 | 0 | 5 |
+| Settings — Camera Labels | 1 | 4 | 0 | 7 |
+
+**Changes made:**
+- `LauncherFilmModeSheet.swift`: Added `.accessibilityLabel` to Month picker and seven `Form` text fields (Camera, Lens, Film stock, Development notes, Scanner or camera, Creator, Copyright).
+- `LauncherSetupViews.swift`: Added distinct `.accessibilityLabel` values for source and destination buttons ("Choose/Change source folder", "Choose/Change destination folder").
+- `LauncherFilmModeToggleRow.swift`: Added `.accessibilityLabel` to Film Mode, Edit…, and Turn Off buttons.
+- `LauncherSettingsViews.swift`: Added `.accessibilityLabel` to Date folders picker and both toggles.
+- `LauncherCameraLabelsSettingsView.swift`: Added `.accessibilityLabel` to camera labels toggle, new camera code field, and new camera name field.
+
+**Live System Events check:**
+- `dist/Fyluro-dev.app` built cleanly with `--dev-hooks`.
+- `scripts/ui-walk.sh --skip-build --card SD_CARD1 --quiet` stopped at preflight with `-25211` (`osascript is not allowed assistive access`).
+- Run the live System Events audit from a terminal with Accessibility permission to compare against the `INV-2` baseline (Setup `7`, Film Mode `13`).
+- Standard AppKit window chrome buttons (`AXCloseButton`, `AXMinimizeButton`, `AXFullScreenButton`) and scrollbar chrome buttons belong to macOS, not app views.

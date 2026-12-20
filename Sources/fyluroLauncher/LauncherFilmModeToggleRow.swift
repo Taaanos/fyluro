@@ -16,6 +16,7 @@ struct LauncherFilmModeButtonRow: View {
         .disabled(isDisabled)
         .help(explanation)
         .fixedSize()
+        .accessibilityLabel("Film Mode")
         .accessibilityIdentifier(LauncherAccessibilityID.setupFilmModeOpen)
     }
 }
@@ -43,12 +44,14 @@ struct LauncherFilmModeSummaryRow: View {
                 .controlSize(.small)
                 .disabled(isDisabled)
                 .fixedSize()
+                .accessibilityLabel("Edit Film Mode")
                 .accessibilityIdentifier(LauncherAccessibilityID.setupFilmModeEdit)
 
             Button("Turn Off", action: onTurnOff)
                 .controlSize(.small)
                 .disabled(isDisabled)
                 .fixedSize()
+                .accessibilityLabel("Turn off Film Mode")
                 .accessibilityIdentifier(LauncherAccessibilityID.setupFilmModeTurnOff)
         }
         .padding(.horizontal, 10)

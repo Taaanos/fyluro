@@ -91,7 +91,12 @@ A quick System Events audit checked interactive controls (`AXButton`, `AXCheckBo
 - **Setup screen:** `7` controls had empty `AXTitle` and `AXDescription`.
 - **Film Mode sheet:** `13` controls had empty `AXTitle` and `AXDescription`.
 
-Use these counts as a starting baseline when working on [UI-S6](../ui-overhaul/story-6-accessibility-finish.md).
+**Status (2026-12-20, branch `ui/s6-accessibility-finish`):**
+- Added `Tests/fyluroLauncherTests/LauncherAccessibilityAuditTests.swift` to audit app-owned interactive controls across all launcher screens.
+- Fixed every app-owned gap found in-process: Film Mode sheet `7 -> 0`, Settings Library `3 -> 0`, Settings Camera Labels `1 -> 0`.
+- Added explicit labels for Setup source/destination and Film Mode row buttons.
+- Live System Events re-check blocked in this terminal by `-25211` (`osascript is not allowed assistive access`).
+- See [story-6-accessibility-finish.md](../ui-overhaul/story-6-accessibility-finish.md) for full details.
 
 ## Verified healthy flows
 
@@ -113,4 +118,4 @@ Use these counts as a starting baseline when working on [UI-S6](../ui-overhaul/s
    - Scenario C3 (completion warning banner vs `VERIFIED` wording for `KI-2`)
    - Scenario E (Settings Library layout apply, Camera Labels save, and `KI-6`)
 5. Fix `sourceScanState` progress updates in `Sources/fyluroLauncher/LauncherViewModelReceiptPipeline.swift`.
-6. Use the Setup (`7`) and Film Mode (`13`) AX gap counts during [UI-S6](../ui-overhaul/story-6-accessibility-finish.md).
+6. Finding 4 in-process fixes and audit test complete on `ui/s6-accessibility-finish`. Re-run live System Events check from a permitted terminal during [UI-S6](../ui-overhaul/story-6-accessibility-finish.md).

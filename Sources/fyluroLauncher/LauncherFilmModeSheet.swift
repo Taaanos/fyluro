@@ -135,6 +135,7 @@ struct LauncherFilmModeSheet: View {
                     }
                     .labelsHidden()
                     .fixedSize()
+                    .accessibilityLabel("Month")
                     .accessibilityIdentifier(LauncherAccessibilityID.filmModeMonth)
 
                     TextField("Year", text: $draft.yearText, prompt: Text("1998"))
@@ -162,6 +163,7 @@ struct LauncherFilmModeSheet: View {
         Section {
             TextField("Camera", text: $draft.camera, prompt: Text("Pentax K1000"))
                 .focused($focusedField, equals: .camera)
+                .accessibilityLabel("Camera")
                 .accessibilityIdentifier(LauncherAccessibilityID.filmModeCamera)
 
             if !cameraSuggestions.isEmpty {
@@ -178,8 +180,10 @@ struct LauncherFilmModeSheet: View {
             FilmModeFootnote(text: "Enter the camera that exposed the film. Do not enter the scanner or the camera that digitized the film.")
 
             TextField("Lens", text: $draft.lens, prompt: Text("50mm f/1.8"))
+                .accessibilityLabel("Lens")
                 .accessibilityIdentifier(LauncherAccessibilityID.filmModeLens)
             TextField("Film stock", text: $draft.filmStock, prompt: Text("Kodak Gold 200"))
+                .accessibilityLabel("Film stock")
                 .accessibilityIdentifier(LauncherAccessibilityID.filmModeFilmStock)
 
             LabeledContent("ISO") {
@@ -206,6 +210,7 @@ struct LauncherFilmModeSheet: View {
             }
 
             TextField("Development notes", text: $draft.developmentNotes, prompt: Text("HC-110 dilution B, 9 min, pulled 1 stop"))
+                .accessibilityLabel("Development notes")
                 .accessibilityIdentifier(LauncherAccessibilityID.filmModeDevelopmentNotes)
         } header: {
             Text("Shot On")
@@ -217,6 +222,7 @@ struct LauncherFilmModeSheet: View {
     private var digitizedWithSection: some View {
         Section {
             TextField("Scanner or camera", text: $draft.scannerSetup, prompt: Text("Epson V600 + VueScan"))
+                .accessibilityLabel("Scanner or camera")
                 .accessibilityIdentifier(LauncherAccessibilityID.filmModeScannerSetup)
         } header: {
             Text("Digitized With")
@@ -228,8 +234,10 @@ struct LauncherFilmModeSheet: View {
     private var creditSection: some View {
         Section {
             TextField("Creator", text: $draft.creator, prompt: Text("Jane Doe"))
+                .accessibilityLabel("Creator")
                 .accessibilityIdentifier(LauncherAccessibilityID.filmModeCreator)
             TextField("Copyright", text: $draft.copyright, prompt: Text("© 1998 Jane Doe"))
+                .accessibilityLabel("Copyright")
                 .accessibilityIdentifier(LauncherAccessibilityID.filmModeCopyright)
         } header: {
             Text("Credit")

@@ -31,6 +31,7 @@ struct LauncherCameraLabelsSettingsView: View {
         Form {
             Section {
                 Toggle("Use camera labels (experimental)", isOn: enabledBinding)
+                    .accessibilityLabel("Use camera labels (experimental)")
                     .accessibilityIdentifier(LauncherAccessibilityID.settingsCameraLabelsEnabled)
             } footer: {
                 SettingsFootnote(store.isEnabled
@@ -326,6 +327,7 @@ private struct LauncherNewCameraLabelRow: View {
                 .frame(width: LauncherCameraLabelsMetrics.codeColumnWidth)
                 .focused($focusedField, equals: .code)
                 .onSubmit { focusedField = .name }
+                .accessibilityLabel("New camera code")
                 .accessibilityIdentifier(LauncherAccessibilityID.settingsCameraLabelsNewCode)
             VStack(alignment: .leading, spacing: 3) {
                 TextField("Name", text: $name, prompt: Text("Name"))
@@ -333,6 +335,7 @@ private struct LauncherNewCameraLabelRow: View {
                     .textFieldStyle(.roundedBorder)
                     .focused($focusedField, equals: .name)
                     .onSubmit(add)
+                    .accessibilityLabel("New camera name")
                     .accessibilityIdentifier(LauncherAccessibilityID.settingsCameraLabelsNewName)
                 LauncherCameraNameNotes(store: store, code: code, name: name)
                 if let existingName = store.name(forCode: code) {

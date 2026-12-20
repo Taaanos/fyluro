@@ -40,11 +40,14 @@ struct LauncherSettingsView: View {
                         .tag(PathChronologicalLayout.yearOnly)
                 }
                 .pickerStyle(.menu)
+                .accessibilityLabel("Date folders")
                 .accessibilityIdentifier(LauncherAccessibilityID.settingsLibraryDateFolders)
 
                 Toggle("Group by camera", isOn: draftIncludeCameraBinding)
+                    .accessibilityLabel("Group by camera")
                     .accessibilityIdentifier(LauncherAccessibilityID.settingsLibraryGroupByCamera)
                 Toggle("Split photos into RAW and Non-RAW", isOn: draftSplitPhotoCompressionBinding)
+                    .accessibilityLabel("Split photos into RAW and Non-RAW")
                     .accessibilityIdentifier(LauncherAccessibilityID.settingsLibrarySplitPhotoCompression)
             }
 
