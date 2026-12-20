@@ -7,7 +7,19 @@ function usage() {
 Build a debug Fyluro.app bundle and launch it for manual testing.
 
 Usage:
-  scripts/run-dev-app.sh
+  scripts/run-dev-app.sh [--dev-hooks] [--build-only]
+
+Options:
+  --dev-hooks   Compile with -DFYLURO_DEV_HOOKS and forward FYLURO_DEV_*
+                environment variables to the launched app.
+  --build-only  Build and assemble dist/Fyluro-dev.app without launching it.
+  -h, --help    Show this help.
+
+Forwarded environment variables (with --dev-hooks):
+  FYLURO_DEV_SOURCE
+  FYLURO_DEV_DESTINATION
+  FYLURO_DEV_DEFAULTS_SUITE
+  FYLURO_DEV_STATE_LOG
 
 Builds the fyluro-launcher debug binary and wraps it in a minimal
 Fyluro-dev.app bundle under dist/, then opens it. This is dev-only
@@ -22,10 +34,29 @@ it in a proper .app bundle (with an Info.plist) and opening it via
 EOF
 }
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-    usage
-    exit 0
-fi
+dev_hooks=0
+build_only=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dev-hooks)
+            dev_hooks=1
+            ;;
+        --build-only)
+            build_only=1
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "error: unknown argument: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+    shift
+done
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
@@ -48,10 +79,18 @@ if pgrep -f "$launcher_binary_in_bundle" >/dev/null 2>&1; then
     sleep 0.5
 fi
 
-echo "Building debug launcher..." >&2
-swift build --product "$launcher_executable" >/dev/null
+typeset -a swift_build_flags
+swift_build_flags=()
+if (( dev_hooks )); then
+    swift_build_flags=(-Xswiftc -DFYLURO_DEV_HOOKS)
+    echo "Building debug launcher with FYLURO_DEV_HOOKS..." >&2
+else
+    echo "Building debug launcher..." >&2
+fi
 
-bin_dir="$(swift build --show-bin-path)"
+swift build "${swift_build_flags[@]}" --product "$launcher_executable" >/dev/null
+
+bin_dir="$(swift build "${swift_build_flags[@]}" --show-bin-path)"
 launcher_binary="$bin_dir/$launcher_executable"
 if [[ ! -x "$launcher_binary" ]]; then
     echo "error: launcher binary not found at $launcher_binary" >&2
@@ -106,5 +145,21 @@ cat > "$plist_path" <<EOF
 </plist>
 EOF
 
+if (( build_only )); then
+    echo "Built $app_bundle (not launched)." >&2
+    exit 0
+fi
+
+typeset -a open_args
+open_args=()
+if (( dev_hooks )); then
+    for var_name in FYLURO_DEV_SOURCE FYLURO_DEV_DESTINATION FYLURO_DEV_DEFAULTS_SUITE FYLURO_DEV_STATE_LOG; do
+        var_value="${(P)var_name:-}"
+        if [[ -n "$var_value" ]]; then
+            open_args+=(--env "${var_name}=${var_value}")
+        fi
+    done
+fi
+
 echo "Launching $app_bundle ..." >&2
-open "$app_bundle"
+open "${open_args[@]}" "$app_bundle"

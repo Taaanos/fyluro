@@ -10,8 +10,29 @@ extension LauncherViewModel {
         }
 
         hasPreparedLaunchDefaults = true
+        applyDevHookPathsIfNeeded()
         applySuggestedDestinationIfNeeded()
         applySuggestedSourceIfNeeded()
+        logDevState(
+            event: "launch_prepared",
+            fields: [
+                "ui_state": Self.devLogLabel(for: uiState),
+                "source_path": sourcePath,
+                "destination_path": destinationPath,
+            ]
+        )
+    }
+
+    private func applyDevHookPathsIfNeeded() {
+        guard case let .enabled(configuration) = devHooksState else {
+            return
+        }
+        if let hookDestination = configuration.destinationPath, !hookDestination.isEmpty {
+            destinationPath = hookDestination
+        }
+        if let hookSource = configuration.sourcePath, !hookSource.isEmpty {
+            sourcePath = hookSource
+        }
     }
 
     func pickSourcePath() {

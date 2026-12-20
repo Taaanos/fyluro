@@ -3,10 +3,29 @@ import SwiftUI
 @main
 struct FyluroLauncherApp: App {
     @NSApplicationDelegateAdaptor(FyluroAppDelegate.self) private var appDelegate
-    @StateObject private var pathSchemeSettingsStore = LauncherPathSchemeSettingsStore()
-    @StateObject private var cameraCatalogStore = LauncherCameraCatalogStore()
+    private let devHooksState: LauncherDevHooks.State
+    private let userDefaults: UserDefaults
+    @StateObject private var pathSchemeSettingsStore: LauncherPathSchemeSettingsStore
+    @StateObject private var cameraCatalogStore: LauncherCameraCatalogStore
     @StateObject private var windowCoordinator = LauncherMainWindowCoordinator()
     @Environment(\.openWindow) private var openWindow
+
+    init() {
+        let resolvedHooks = LauncherDevHooks.current()
+        let resolvedDefaults = LauncherDevHooks.resolveUserDefaults(for: resolvedHooks)
+        devHooksState = resolvedHooks
+        userDefaults = resolvedDefaults
+        _pathSchemeSettingsStore = StateObject(
+            wrappedValue: LauncherPathSchemeSettingsStore(
+                pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: resolvedDefaults)
+            )
+        )
+        _cameraCatalogStore = StateObject(
+            wrappedValue: LauncherCameraCatalogStore(
+                preference: LauncherCameraLabelsPreference(userDefaults: resolvedDefaults)
+            )
+        )
+    }
 
     var body: some Scene {
         let _ = configureWindowHandling()
@@ -15,7 +34,9 @@ struct FyluroLauncherApp: App {
             LauncherContentView(
                 pathSchemeSettingsStore: pathSchemeSettingsStore,
                 cameraCatalogStore: cameraCatalogStore,
-                windowCoordinator: windowCoordinator
+                windowCoordinator: windowCoordinator,
+                userDefaults: userDefaults,
+                devHooksState: devHooksState
             )
         }
         .windowResizability(.contentSize)

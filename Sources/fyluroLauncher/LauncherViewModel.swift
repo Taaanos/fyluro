@@ -22,7 +22,20 @@ final class LauncherViewModel: ObservableObject {
     @Published var outputText = ""
     @Published var receiptPreviewText = ""
     @Published var currentPhase: LauncherPhase = .idle
-    @Published var runState: LauncherRunState = .idle
+    @Published var runState: LauncherRunState = .idle {
+        didSet {
+            guard oldValue != runState else { return }
+            logDevState(
+                event: "run_state",
+                fields: [
+                    "run_state": Self.devLogLabel(for: runState),
+                    "ui_state": Self.devLogLabel(for: uiState),
+                    "phase": currentPhase.rawValue,
+                    "receipt_path": receiptPath,
+                ]
+            )
+        }
+    }
     @Published var statusMessage = "Choose source and destination to begin."
     @Published var dropRejectedMessage: String?
     @Published var receiptPath = ""
@@ -53,13 +66,49 @@ final class LauncherViewModel: ObservableObject {
     @Published var receiptErrors: [ReceiptErrorItem] = []
     @Published var touchedPaths: [String] = []
     @Published var createdDirectories: [String] = []
-    @Published var sourceScanState: LauncherSourceScanState = .idle
-    @Published var destinationSpaceState: LauncherDestinationSpaceState = .unchecked
-    @Published var filmModeState: LauncherFilmModeState = .disabled
-    @Published var throughputTracker = LauncherThroughputTracker()
-    @Published var showThroughputGraph: Bool = UserDefaults.standard.bool(forKey: LauncherViewModel.showThroughputGraphDefaultsKey) {
+    @Published var sourceScanState: LauncherSourceScanState = .idle {
         didSet {
-            UserDefaults.standard.set(showThroughputGraph, forKey: Self.showThroughputGraphDefaultsKey)
+            guard oldValue != sourceScanState else { return }
+            switch sourceScanState {
+            case .idle, .scanning:
+                break
+            case .ready(let summary):
+                logDevState(
+                    event: "source_scan",
+                    fields: [
+                        "state": "ready",
+                        "photo_count": String(summary.photoCount),
+                        "video_count": String(summary.videoCount),
+                        "audio_count": String(summary.audioCount),
+                    ]
+                )
+            case .failed(let reason):
+                logDevState(
+                    event: "source_scan",
+                    fields: [
+                        "state": "failed",
+                        "reason": reason,
+                    ]
+                )
+            }
+        }
+    }
+    @Published var destinationSpaceState: LauncherDestinationSpaceState = .unchecked
+    @Published var filmModeState: LauncherFilmModeState = .disabled {
+        didSet {
+            guard oldValue != filmModeState else { return }
+            logDevState(
+                event: "film_mode",
+                fields: [
+                    "state": Self.devLogLabel(for: filmModeState),
+                ]
+            )
+        }
+    }
+    @Published var throughputTracker = LauncherThroughputTracker()
+    @Published var showThroughputGraph: Bool = false {
+        didSet {
+            userDefaults.set(showThroughputGraph, forKey: Self.showThroughputGraphDefaultsKey)
         }
     }
 
@@ -147,6 +196,8 @@ final class LauncherViewModel: ObservableObject {
     let sourceScanner: any LauncherSourceScanning
     let finderOpening: any LauncherFinderOpening
     let bookmarkStore: any LauncherSecurityScopedBookmarking
+    let userDefaults: UserDefaults
+    let devHooksState: LauncherDevHooks.State
     private let workspaceNotificationCenter: NotificationCenter
     private var workspaceObservers: [NSObjectProtocol] = []
     let ingestRunnerFactory: (IngestRequest, (any SourceScanMetadataCaching)?) -> IngestRunHandle
@@ -177,31 +228,93 @@ final class LauncherViewModel: ObservableObject {
 
     init(
         sourceDefaulting: LauncherSourceDefaulting = LauncherSourceAutoPicker(),
-        destinationRemembering: LauncherDestinationRemembering = LauncherDestinationMemory(),
+        destinationRemembering: LauncherDestinationRemembering? = nil,
         destinationDefaulting: LauncherDestinationDefaulting? = nil,
         pathSchemeSettingsStore: LauncherPathSchemeSettingsStore? = nil,
-        filmModeRemembering: LauncherFilmModeRemembering = LauncherFilmModeMemory(),
+        filmModeRemembering: LauncherFilmModeRemembering? = nil,
         sourceScanner: any LauncherSourceScanning = LauncherSharedSourceScanner(),
-        cameraLabelsPreference: any LauncherCameraLabelsPreferring = LauncherCameraLabelsPreference(),
+        cameraLabelsPreference: (any LauncherCameraLabelsPreferring)? = nil,
         finderOpening: any LauncherFinderOpening = LauncherFinderWorkspace(),
-        bookmarkStore: any LauncherSecurityScopedBookmarking = LauncherSecurityScopedBookmarkStore(),
+        bookmarkStore: (any LauncherSecurityScopedBookmarking)? = nil,
+        userDefaults: UserDefaults = .standard,
+        devHooksState: LauncherDevHooks.State = LauncherDevHooks.current(),
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
         ingestRunnerFactory: @escaping (IngestRequest, (any SourceScanMetadataCaching)?) -> IngestRunHandle = { request, metadataCache in
             IngestSession.begin(request: request, previewMetadataCache: metadataCache)
         }
     ) {
+        let resolvedDestinationRemembering = destinationRemembering ?? LauncherDestinationMemory(userDefaults: userDefaults)
+        let resolvedPathSchemeStore = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore(
+            pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: userDefaults)
+        )
+        let resolvedFilmModeRemembering = filmModeRemembering ?? LauncherFilmModeMemory(userDefaults: userDefaults)
+        let resolvedCameraLabelsPreference = cameraLabelsPreference ?? LauncherCameraLabelsPreference(userDefaults: userDefaults)
+        let resolvedBookmarkStore = bookmarkStore ?? LauncherSecurityScopedBookmarkStore(userDefaults: userDefaults)
+
+        self.userDefaults = userDefaults
+        self.devHooksState = devHooksState
         self.sourceDefaulting = sourceDefaulting
-        self.destinationRemembering = destinationRemembering
-        self.destinationDefaulting = destinationDefaulting ?? LauncherDestinationAutoPicker(memory: destinationRemembering)
-        self.pathSchemeSettingsStore = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore()
-        self.filmModeRemembering = filmModeRemembering
+        self.destinationRemembering = resolvedDestinationRemembering
+        self.destinationDefaulting = destinationDefaulting ?? LauncherDestinationAutoPicker(memory: resolvedDestinationRemembering)
+        self.pathSchemeSettingsStore = resolvedPathSchemeStore
+        self.filmModeRemembering = resolvedFilmModeRemembering
         self.sourceScanner = sourceScanner
-        self.cameraLabelsPreference = cameraLabelsPreference
+        self.cameraLabelsPreference = resolvedCameraLabelsPreference
         self.finderOpening = finderOpening
-        self.bookmarkStore = bookmarkStore
+        self.bookmarkStore = resolvedBookmarkStore
         self.workspaceNotificationCenter = workspaceNotificationCenter
         self.ingestRunnerFactory = ingestRunnerFactory
+        self.showThroughputGraph = userDefaults.bool(forKey: Self.showThroughputGraphDefaultsKey)
         startObservingWorkspaceMountNotifications()
+    }
+
+    func logDevState(event: String, fields: [String: String] = [:]) {
+        LauncherDevHooks.appendStateLog(event: event, fields: fields, state: devHooksState)
+    }
+
+    static func devLogLabel(for state: LauncherRunState) -> String {
+        switch state {
+        case .idle:
+            return "idle"
+        case .ready:
+            return "ready"
+        case .running(stopRequested: false):
+            return "running"
+        case .running(stopRequested: true):
+            return "stopping"
+        case .succeeded(idempotentRerun: false):
+            return "succeeded"
+        case .succeeded(idempotentRerun: true):
+            return "succeeded_idempotent"
+        case .failed(stoppedByUser: false):
+            return "failed"
+        case .failed(stoppedByUser: true):
+            return "stopped_by_user"
+        }
+    }
+
+    static func devLogLabel(for state: LauncherUIState) -> String {
+        switch state {
+        case .idle:
+            return "idle"
+        case .ready:
+            return "ready"
+        case .running:
+            return "running"
+        case .success:
+            return "success"
+        case .failure:
+            return "failure"
+        }
+    }
+
+    static func devLogLabel(for state: LauncherFilmModeState) -> String {
+        switch state {
+        case .disabled:
+            return "disabled"
+        case .enabled:
+            return "enabled"
+        }
     }
 
     func applyFilmMode(_ override: FilmModeOverride) {

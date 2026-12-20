@@ -10,15 +10,25 @@ struct LauncherContentView: View {
     init(
         pathSchemeSettingsStore: LauncherPathSchemeSettingsStore? = nil,
         cameraCatalogStore: LauncherCameraCatalogStore? = nil,
-        windowCoordinator: LauncherMainWindowCoordinator? = nil
+        windowCoordinator: LauncherMainWindowCoordinator? = nil,
+        userDefaults: UserDefaults = .standard,
+        devHooksState: LauncherDevHooks.State = LauncherDevHooks.current()
     ) {
-        let store = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore()
+        let store = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore(
+            pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: userDefaults)
+        )
         _viewModel = StateObject(
             wrappedValue: LauncherViewModel(
-                pathSchemeSettingsStore: store
+                pathSchemeSettingsStore: store,
+                userDefaults: userDefaults,
+                devHooksState: devHooksState
             )
         )
-        _cameraCatalogStore = ObservedObject(wrappedValue: cameraCatalogStore ?? LauncherCameraCatalogStore())
+        _cameraCatalogStore = ObservedObject(
+            wrappedValue: cameraCatalogStore ?? LauncherCameraCatalogStore(
+                preference: LauncherCameraLabelsPreference(userDefaults: userDefaults)
+            )
+        )
         self.windowCoordinator = windowCoordinator
     }
 
