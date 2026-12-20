@@ -1,5 +1,6 @@
 import Foundation
 import FyluroCore
+import FyluroEngine
 import XCTest
 @testable import fyluroLauncher
 
@@ -59,6 +60,66 @@ final class LauncherDevHooksTests: XCTestCase {
 
         XCTAssertEqual(LauncherDestinationMemory(userDefaults: suiteA).loadLastDestinationPath(), "/tmp/fyluro-dest-a")
         XCTAssertNil(LauncherDestinationMemory(userDefaults: suiteB).loadLastDestinationPath())
+    }
+
+    func testScanProgressKeepsSourceScanStateScanningUntilScanCompleted() {
+        let (suiteName, suiteDefaults) = makeIsolatedDefaults()
+        defer { suiteDefaults.removePersistentDomain(forName: suiteName) }
+
+        let viewModel = LauncherViewModel(
+            sourceDefaulting: StubLauncherSourceDefaulting(path: nil),
+            destinationDefaulting: StubLauncherDestinationDefaulting(path: nil),
+            userDefaults: suiteDefaults,
+            devHooksState: .disabled
+        )
+
+        let steps: [(filesChecked: Int, bytesChecked: Int64, photos: Int, photoBytes: Int64, videos: Int, videoBytes: Int64)] = [
+            (1, 100, 1, 100, 0, 0),
+            (10, 3_700, 7, 700, 3, 3_000),
+            (29, 11_900, 19, 1_900, 10, 10_000),
+        ]
+
+        for step in steps {
+            let candidates = step.photos + step.videos
+            viewModel.apply(.scanProgress(
+                filesChecked: step.filesChecked,
+                bytesChecked: step.bytesChecked,
+                candidates: candidates,
+                photos: step.photos,
+                photoBytes: step.photoBytes,
+                videos: step.videos,
+                videoBytes: step.videoBytes,
+                audios: 0,
+                audioBytes: 0,
+                currentPath: "DCIM/100TEST/FILE.JPG"
+            ))
+            let expectedSummary = LauncherSourceScopeSummary(
+                itemCount: candidates,
+                photoCount: step.photos,
+                videoCount: step.videos,
+                audioCount: 0,
+                totalBytes: step.photoBytes + step.videoBytes
+            )
+            XCTAssertEqual(viewModel.sourceScanState, .scanning(expectedSummary))
+        }
+
+        viewModel.apply(.scanCompleted(
+            candidates: 29,
+            photos: 19,
+            photoBytes: 1_900,
+            videos: 10,
+            videoBytes: 10_000,
+            audios: 0,
+            audioBytes: 0
+        ))
+        let expectedFinalSummary = LauncherSourceScopeSummary(
+            itemCount: 29,
+            photoCount: 19,
+            videoCount: 10,
+            audioCount: 0,
+            totalBytes: 11_900
+        )
+        XCTAssertEqual(viewModel.sourceScanState, .ready(expectedFinalSummary))
     }
 
     #if FYLURO_DEV_HOOKS
@@ -185,6 +246,79 @@ final class LauncherDevHooksTests: XCTestCase {
         XCTAssertEqual(events[1]["event"] as? String, "film_mode")
         XCTAssertEqual(events[1]["state"] as? String, "enabled")
         XCTAssertNotNil(events[1]["timestamp"] as? String)
+    }
+
+    func testStateLogEmitsSingleSourceScanReadyEventAfterScanProgressUpdates() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fyluro-dev-scan-log-\(UUID().uuidString)", isDirectory: true)
+        let logURL = tempRoot.appendingPathComponent("logs/state.ndjson")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let (suiteName, suiteDefaults) = makeIsolatedDefaults()
+        defer { suiteDefaults.removePersistentDomain(forName: suiteName) }
+
+        let viewModel = LauncherViewModel(
+            sourceDefaulting: StubLauncherSourceDefaulting(path: nil),
+            destinationDefaulting: StubLauncherDestinationDefaulting(path: nil),
+            userDefaults: suiteDefaults,
+            devHooksState: .enabled(
+                LauncherDevHooks.Configuration(
+                    sourcePath: nil,
+                    destinationPath: nil,
+                    defaultsSuiteName: suiteName,
+                    stateLogPath: logURL.path
+                )
+            )
+        )
+
+        let steps: [(photos: Int, videos: Int)] = [
+            (1, 0),
+            (7, 3),
+            (15, 5),
+            (19, 10),
+        ]
+
+        for step in steps {
+            let candidates = step.photos + step.videos
+            let photoBytes = Int64(step.photos * 100)
+            let videoBytes = Int64(step.videos * 1_000)
+            viewModel.apply(.scanProgress(
+                filesChecked: candidates,
+                bytesChecked: photoBytes + videoBytes,
+                candidates: candidates,
+                photos: step.photos,
+                photoBytes: photoBytes,
+                videos: step.videos,
+                videoBytes: videoBytes,
+                audios: 0,
+                audioBytes: 0,
+                currentPath: "DCIM/100TEST/FILE.JPG"
+            ))
+        }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: logURL.path))
+
+        viewModel.apply(.scanCompleted(
+            candidates: 29,
+            photos: 19,
+            photoBytes: 1_900,
+            videos: 10,
+            videoBytes: 10_000,
+            audios: 0,
+            audioBytes: 0
+        ))
+
+        let contents = try String(contentsOf: logURL, encoding: .utf8)
+        let lines = contents.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.count, 1)
+
+        let data = Data(lines[0].utf8)
+        let event = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(event["event"] as? String, "source_scan")
+        XCTAssertEqual(event["state"] as? String, "ready")
+        XCTAssertEqual(event["photo_count"] as? String, "19")
+        XCTAssertEqual(event["video_count"] as? String, "10")
+        XCTAssertEqual(event["audio_count"] as? String, "0")
     }
     #else
     func testDevHooksRemainDisabledWithoutCompileFlag() {

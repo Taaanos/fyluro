@@ -82,7 +82,13 @@ struct ParsedReceiptUpdate: Equatable {
         let milliseconds: Int
     }
 
+    enum ScanUpdateState: Equatable {
+        case inProgress
+        case completed
+    }
+
     var phase: LauncherPhase?
+    var scanState: ScanUpdateState? = nil
     var scannedCandidateCount: Int?
     var scannedFilesCheckedCount: Int?
     var scannedCheckedBytes: Int64?

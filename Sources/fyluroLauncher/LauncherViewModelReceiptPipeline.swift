@@ -53,7 +53,8 @@ extension LauncherViewModel {
             scannedTotalBytes = max(scannedTotalBytes, combinedBytes)
         }
 
-        if let scanned = update.scannedCandidateCount,
+        if let scanState = update.scanState,
+           let scanned = update.scannedCandidateCount,
            update.scanPhotoCount != nil || update.scanVideoCount != nil || update.scanAudioCount != nil {
             let summary = LauncherSourceScopeSummary(
                 itemCount: scanned,
@@ -62,7 +63,12 @@ extension LauncherViewModel {
                 audioCount: update.scanAudioCount ?? scannedAudioCount,
                 totalBytes: (update.scanPhotoBytes ?? 0) + (update.scanVideoBytes ?? 0) + (update.scanAudioBytes ?? 0)
             )
-            sourceScanState = .ready(summary)
+            switch scanState {
+            case .inProgress:
+                sourceScanState = .scanning(summary)
+            case .completed:
+                sourceScanState = .ready(summary)
+            }
         }
 
         let progressChanged = progressCounters.apply(update)

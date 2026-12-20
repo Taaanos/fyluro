@@ -86,6 +86,7 @@ extension LauncherViewModel {
         case let .scanProgress(filesChecked, bytesChecked, candidates, photos, photoBytes, videos, videoBytes, audios, audioBytes, currentPath):
             applyReceiptUpdate(ParsedReceiptUpdate(
                 phase: .scan,
+                scanState: .inProgress,
                 scannedCandidateCount: candidates,
                 scannedFilesCheckedCount: filesChecked,
                 scannedCheckedBytes: bytesChecked,
@@ -100,6 +101,7 @@ extension LauncherViewModel {
 
         case let .scanCompleted(candidates, photos, photoBytes, videos, videoBytes, audios, audioBytes):
             applyReceiptUpdate(ParsedReceiptUpdate(
+                scanState: .completed,
                 scannedCandidateCount: candidates,
                 scanPhotoCount: photos,
                 scanVideoCount: videos,
