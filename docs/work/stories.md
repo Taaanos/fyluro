@@ -22,6 +22,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-22 | Preserve and handle Finder tags, labels, and extended attributes | `parked` | Yes (allowlist, exFAT, and duplicate rules) | [Below](#st-22-preserve-and-handle-finder-tags-labels-and-extended-attributes) |
 | ST-13 | Single copy stream for rotational HDD destinations | `done` | No | [Below](#completed-stories) |
 | ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after `ADR-003`) | [Below](#st-14-receipt-write-batching-for-post-phase-bursts) |
+| ST-23 | Interactive app UI automation and gated dev hooks | `open` | Yes (Q1 to Q4 in file) | [app-ui-automation-and-dev-hooks.md](stories/app-ui-automation-and-dev-hooks.md) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No | [Below](#completed-stories) |
 | ST-17 | GitHub Actions CI and E2E test pipeline | `parked` | No (solo dev; revisit for PRs) | [Below](#st-17-github-actions-ci-and-e2e-test-pipeline) |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No | [Below](#completed-stories) |
@@ -104,6 +105,21 @@ Evaluate the remaining cost of the post-phase loops (`FILE_COPIED`, `FILE_VERIFY
 
 **Next step:**
 Benchmark a 5,000-file ingest after `ADR-003` and decide whether burst `write()` batching is needed.
+
+---
+
+### ST-23. Interactive app UI automation and gated dev hooks
+
+- **Status:** `open` (added 2026-12-20; needs owner decisions Q1 to Q4)
+- **Type:** Tooling, launcher testability, and UI automation (no product behavior change)
+- **Spec / Invariants:** I-1, I-2, I-5, I-6, I-9 (hooks must never bypass invariants)
+- **Detail file:** [app-ui-automation-and-dev-hooks.md](stories/app-ui-automation-and-dev-hooks.md)
+
+**Goal:**
+Let developers and agents launch `Fyluro-dev.app` against synthetic fixtures, navigate the real UI, and verify end-to-end launcher flows without affecting Release builds.
+
+**Next step:**
+Confirm decisions Q1 to Q4 in [app-ui-automation-and-dev-hooks.md](stories/app-ui-automation-and-dev-hooks.md) before writing code.
 
 ---
 
