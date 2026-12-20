@@ -42,7 +42,7 @@ See [stories.md](stories.md) for parked ideas, backlog links, and closed stories
 | ST-1 | Film Mode metadata strategy | `blocked` | Yes (Q1 to Q8 in [film-mode-metadata-strategy.md](stories/film-mode-metadata-strategy.md)) |
 | ST-8 | Hardware-verified storage writes (fsync and cache bypass) | `done` | No |
 | ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after `ADR-003` in [stories.md](stories.md#st-14-receipt-write-batching-for-post-phase-bursts)) |
-| ST-23 | Interactive app UI automation and gated dev hooks | `in-progress` | No (Q1 to Q4 confirmed; Slices 1 and 2 done) |
+| ST-23 | Interactive app UI automation and gated dev hooks | `done` | No |
 | ST-15 | GitHub Actions public release pipeline | `done` | No |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No |
 

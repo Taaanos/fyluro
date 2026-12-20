@@ -1,6 +1,6 @@
 # ST-23: Interactive App UI Automation and Gated Dev Hooks
 
-**Status:** `in-progress` (Q1 to Q4 confirmed 2026-12-20; Slices 1 and 2 done)
+**Status:** `done` (2026-12-20; Slices 1 to 3 complete and verified on macOS 27.3)
 **Raised:** 2026-12-20 · **Type:** Tooling, launcher testability, and UI automation
 **Spec / Invariants:** I-1, I-2, I-5, I-6, I-9 (no product behavior change; hooks must never bypass invariants)
 **Related:** [run-dev-app.sh](../../../scripts/run-dev-app.sh), [app-e2e-launcher-test.sh](../../../scripts/app-e2e-launcher-test.sh), [release-app-smoke-test.sh](../../../scripts/release-app-smoke-test.sh), [build-e2e-fixtures.py](../../../scripts/build-e2e-fixtures.py), [FyluroLauncherApp.swift](../../../Sources/fyluroLauncher/FyluroLauncherApp.swift), [LauncherContentView.swift](../../../Sources/fyluroLauncher/LauncherContentView.swift), [LauncherViewModelActions.swift](../../../Sources/fyluroLauncher/LauncherViewModelActions.swift), [UI-S6](../../ui-overhaul/story-6-accessibility-finish.md), [UI-S3](../../ui-overhaul/story-3-import-states.md).
@@ -46,12 +46,13 @@ Today, four gaps block repeatable window-server UI walks in Fyluro:
 - [x] Add `.accessibilityIdentifier(...)` to primary controls across `LauncherContentView`, `LauncherSetupViews`, `LauncherFilmModeSheet`, and `LauncherSettingsViews` (source/destination actions, Import, Stop, Film Mode toggle/sheet, Settings tabs, Open Receipt).
 - [x] Keep identifiers internal and stable; coordinate VoiceOver labels with [UI-S6](../../ui-overhaul/story-6-accessibility-finish.md).
 
-### Slice 3 — `scripts/ui-walk.sh`
-- Build `Fyluro-dev.app` with `--dev-hooks` and generate synthetic fixtures if absent.
-- Launch `Fyluro-dev.app` with temp source, destination, and isolated defaults suite.
-- Drive core flows (setup -> Film Mode sheet -> Import -> Complete -> Settings) via System Events.
-- Verify on-disk outputs (verified library files, NDJSON receipt, untouched source card for `I-1`).
-- Document the Accessibility permission requirement and keep the script out of default T1/T2 headless gates.
+### Slice 3 — `scripts/ui-walk.sh` (`done`)
+- [x] Build `Fyluro-dev.app` with `--dev-hooks` and generate synthetic fixtures if absent.
+- [x] Launch `Fyluro-dev.app` with temp source, destination, and isolated defaults suite.
+- [x] Drive core flows (setup -> Film Mode sheet -> Import -> Complete -> Settings) via System Events.
+- [x] Verify on-disk outputs (verified library files, NDJSON receipt, untouched source card for `I-1`).
+- [x] Document the Accessibility / System & App Protection Override and Automation permission requirements and keep the script out of default T1/T2 headless gates.
+- [x] Run `scripts/ui-walk.sh` in a desktop session with System & App Protection Override and Automation permissions enabled.
 
 ## Verification
 

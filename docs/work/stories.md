@@ -22,7 +22,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-22 | Preserve and handle Finder tags, labels, and extended attributes | `parked` | Yes (allowlist, exFAT, and duplicate rules) | [Below](#st-22-preserve-and-handle-finder-tags-labels-and-extended-attributes) |
 | ST-13 | Single copy stream for rotational HDD destinations | `done` | No | [Below](#completed-stories) |
 | ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after `ADR-003`) | [Below](#st-14-receipt-write-batching-for-post-phase-bursts) |
-| ST-23 | Interactive app UI automation and gated dev hooks | `in-progress` | No (Q1 to Q4 confirmed; Slices 1 and 2 done) | [app-ui-automation-and-dev-hooks.md](stories/app-ui-automation-and-dev-hooks.md) |
+| ST-23 | Interactive app UI automation and gated dev hooks | `done` | No | [Below](#completed-stories) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No | [Below](#completed-stories) |
 | ST-17 | GitHub Actions CI and E2E test pipeline | `parked` | No (solo dev; revisit for PRs) | [Below](#st-17-github-actions-ci-and-e2e-test-pipeline) |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No | [Below](#completed-stories) |
@@ -105,21 +105,6 @@ Evaluate the remaining cost of the post-phase loops (`FILE_COPIED`, `FILE_VERIFY
 
 **Next step:**
 Benchmark a 5,000-file ingest after `ADR-003` and decide whether burst `write()` batching is needed.
-
----
-
-### ST-23. Interactive app UI automation and gated dev hooks
-
-- **Status:** `in-progress` (Q1 to Q4 confirmed 2026-12-20; Slices 1 and 2 done)
-- **Type:** Tooling, launcher testability, and UI automation (no product behavior change)
-- **Spec / Invariants:** I-1, I-2, I-5, I-6, I-9 (hooks must never bypass invariants)
-- **Detail file:** [app-ui-automation-and-dev-hooks.md](stories/app-ui-automation-and-dev-hooks.md)
-
-**Goal:**
-Let developers and agents launch `Fyluro-dev.app` against synthetic fixtures, navigate the real UI, and verify end-to-end launcher flows without affecting Release builds.
-
-**Next step:**
-Implement Slice 3 (`scripts/ui-walk.sh`).
 
 ---
 
@@ -331,3 +316,4 @@ Confirm the attribute allowlist, exFAT behavior, and duplicate-tag rule when loc
 - **ST-16 (2026-11-16):** Clean-clone synthetic E2E fixtures. Added deterministic pure-Python builders in `scripts/build-e2e-fixtures.py` (`--synthetic`, default) for `SD_CARD1` and `SD_CARD2` (43 files, ~14 KB), updated `Tests/TestingDirs/fixture-manifest.json`, and updated E2E and smoke test scripts to generate synthetic fixtures automatically when absent. See [synthetic-e2e-fixtures.md](stories/synthetic-e2e-fixtures.md).
 - **ST-15 (2026-11-20):** GitHub Actions public release pipeline. Added `.github/workflows/release.yml` on `macos-26` (Xcode 26) to run `swift test`, `scripts/run-e2e-tests.sh`, `scripts/package-macos-app.sh`, `scripts/release-app-smoke-test.sh`, `actions/attest-build-provenance`, and GitHub Release creation on `v*.*.*` tags or `workflow_dispatch`. Updated `README.md` with `.sha256`, `gh attestation verify`, and Gatekeeper instructions. Verified on `macos-26` via `workflow_dispatch` (run `44694313657`). See [github-actions-ci.md](stories/github-actions-ci.md).
 - **ST-8 (2026-11-20):** Hardware-verified storage writes (Option C: two-pass batch copy and unbuffered verify). `StagingCopyEngine` now runs Pass 1 (copy all files to staging via POSIX file descriptors with `F_NOCACHE` on staging writes, storing `sourceHash` in memory), issues one `fcntl(fd, F_FULLFSYNC)` barrier on the destination volume (with `fsync` fallback) after Pass 1 finishes, and runs Pass 2 (verify all staged files with `F_NOCACHE`, per-chunk cancellation checks, and live `.phaseChanged(.verify)` / `.fileVerifyProgress` / `.fileVerified` events). Launcher UI now splits Copy (`18% -> 52%`) and Verify (`52% -> 86%`) progress bands with live verified-item text. Gated behind `hardwareVerification: Bool = true` on `IngestRequest` and `StagingCopyEngine.Configuration`, and recorded as `hardware_verification` in `SESSION_STARTED` and `command_started`. Future UI toggle parked as `ST-18`. See [hardware-verification-cache-bypass.md](stories/hardware-verification-cache-bypass.md) and [005-hardware-verification-cache-bypass.md](../decisions/005-hardware-verification-cache-bypass.md).
+- **ST-23 (2026-12-20):** Interactive app UI automation and gated dev hooks. Added `#if FYLURO_DEV_HOOKS` `LauncherDevHooks` with isolated `UserDefaults` and `--dev-hooks` / `--build-only` flags on `scripts/run-dev-app.sh` (Slice 1), stable `LauncherAccessibilityID` identifiers with headless AX tests (Slice 2), and `scripts/ui-walk.sh` driving setup, Film Mode sheet, Import, Complete, and Settings with on-disk `I-1`/`I-4`/`I-5`/`I-6`/`I-9` checks (Slice 3). Verified on macOS 27.3 from Terminal. See [app-ui-automation-and-dev-hooks.md](stories/app-ui-automation-and-dev-hooks.md).
