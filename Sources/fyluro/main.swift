@@ -44,21 +44,27 @@ struct FyluroCLI: ParsableCommand {
 
     @Option(
         name: .long,
-        help: ArgumentHelp("Internal app bridge: override path chronology mode.", visibility: .hidden)
+        help: "Chronological folder layout: YYYY/YYYYMM (default), YYYY/MM, or YYYY."
     )
     var pathChronological: String?
 
     @Flag(
         name: .long,
-        help: ArgumentHelp("Internal app bridge: disable camera folder grouping.", visibility: .hidden)
+        help: "Disable per-camera folder grouping."
     )
     var pathNoCamera = false
 
     @Flag(
         name: .long,
-        help: ArgumentHelp("Internal app bridge: split photos into RAW/Non-RAW folders.", visibility: .hidden)
+        help: "Split photos into RAW and Non-RAW folders."
     )
     var pathSplitRaw = false
+
+    @Flag(
+        name: .long,
+        help: "Allow this run to use a different path scheme than the archive's latest qualifying receipt."
+    )
+    var allowPathSchemeChange = false
 
     mutating func validate() throws {
         if maxParallelCopies < 1 {

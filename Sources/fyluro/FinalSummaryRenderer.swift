@@ -45,6 +45,18 @@ struct FinalSummaryRenderer {
         lines.append("Session: \(TerminalTextSanitizer.sanitize(result.sessionID))")
         lines.append("Status: \(statusLabel(for: result))")
         lines.append("Idempotency: \(idempotencyLabel(for: result))")
+        switch result.pathSchemePreflightNotice {
+        case .none:
+            break
+        case .overridden(let archiveScheme, _):
+            lines.append("Path scheme override: allowed change from \(TerminalTextSanitizer.sanitize(archiveScheme))")
+        case .overriddenUnreadableReceipts(let files):
+            lines.append("Path scheme override: continued with \(files.count) unreadable receipt file(s)")
+        case .dryRunMismatch(let archiveScheme, _, _, _):
+            lines.append("Path scheme warning: mismatch with archive scheme \(TerminalTextSanitizer.sanitize(archiveScheme))")
+        case .dryRunUnreadableReceipts(let files):
+            lines.append("Path scheme warning: \(files.count) unreadable receipt file(s) in _ingest_receipts/")
+        }
         lines.append("Exit code: \(exitCode)")
         lines.append("Receipt: \(TerminalTextSanitizer.sanitize(result.receiptPath)) [\(TerminalTextSanitizer.sanitize(result.receiptSink))]")
         if let pdfSummaryPath = result.pdfSummaryPath {
@@ -90,7 +102,7 @@ struct FinalSummaryRenderer {
 
     func renderJSON(_ result: IngestSessionResult, exitCode: Int32) -> String {
         let idempotency = result.idempotency
-        let output: [String: Any] = [
+        var output: [String: Any] = [
             "session_id": result.sessionID,
             "status": result.finalStatus,
             "status_label": statusLabel(for: result),
@@ -131,6 +143,9 @@ struct FinalSummaryRenderer {
                 "errors": result.counts.errors,
             ],
         ]
+        for (key, value) in result.pathSchemePreflightNotice.receiptPayload {
+            output[key] = value
+        }
 
         guard JSONSerialization.isValidJSONObject(output),
               let data = try? JSONSerialization.data(withJSONObject: output, options: [.sortedKeys, .prettyPrinted]),

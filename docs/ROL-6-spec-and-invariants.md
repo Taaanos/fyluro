@@ -472,7 +472,7 @@ This spec explicitly covers:
 | Crash and restart | 11 | `scripts/e2e-crash-restart-recovery-test.sh` |
 | Dry run | 11 | `scripts/e2e-dry-run-truthfulness-test.sh` |
 | Overlap preflight | 11 | `scripts/e2e-overlap-preflight-test.sh` |
-| Path-scheme preflight | 9, 10, 11 | `Tests/FyluroEngineTests/IngestSimulationTests.swift` |
+| Path-scheme preflight | 9, 10, 11 | `Tests/FyluroEngineTests/IngestSimulationTests.swift`, `scripts/e2e-path-scheme-preflight-test.sh` |
 | Symbolic links | 5 | `scripts/e2e-symlink-skip-test.sh` |
 | Unreadable source file | 5 | `scripts/e2e-unreadable-source-test.sh` |
 | Unicode normalization | 7 | `scripts/e2e-unicode-normalization-test.sh` |

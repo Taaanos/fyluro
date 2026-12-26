@@ -35,7 +35,8 @@ extension FyluroCLI {
             jsonSummaryRequested: json,
             detectTimeoutSeconds: detectTimeoutSeconds,
             pickSource: pickSource,
-            pickDestination: pickDest
+            pickDestination: pickDest,
+            allowPathSchemeChange: allowPathSchemeChange
         )
 
         let session = IngestSession(request: request, logger: logger)
@@ -61,7 +62,19 @@ extension FyluroCLI {
             signalMonitor.stop()
         }
 
-        let result = try session.run()
+        let result: IngestSessionResult
+        do {
+            result = try session.run()
+        } catch let preflightError as IngestPreflightError {
+            let sanitized = preflightError.localizedDescription
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map { TerminalTextSanitizer.sanitize(String($0)) }
+                .joined(separator: "\n")
+            FileHandle.standardError.write(Data("Error: \(sanitized)\n".utf8))
+            throw ExitCode(FyluroExitCode.failure.rawValue)
+        }
+
+        warnIfPathSchemePreflightNoticed(result.pathSchemePreflightNotice)
 
         let exitCode = FyluroExitCode.resolve(
             finalStatus: result.finalStatus,
@@ -77,6 +90,44 @@ extension FyluroCLI {
 
         if exitCode != .success {
             throw ExitCode(exitCode.rawValue)
+        }
+    }
+
+    private func warnIfPathSchemePreflightNoticed(_ notice: PathSchemePreflightNotice) {
+        switch notice {
+        case .none, .overridden, .overriddenUnreadableReceipts:
+            return
+        case .dryRunMismatch(
+            let archiveScheme,
+            let parsedArchiveScheme,
+            let chosenScheme,
+            let historyContainsMultipleSchemes
+        ):
+            let archiveLabel = parsedArchiveScheme?.displayLabel ?? archiveScheme
+            let chosenLabel = ImportPathScheme.parseReceiptPathSchemeString(chosenScheme)?.displayLabel ?? chosenScheme
+            var lines: [String] = [
+                "warning: destination path scheme mismatch (dry run continued).",
+                "  archive scheme: \(TerminalTextSanitizer.sanitize(archiveLabel))",
+                "  chosen scheme: \(TerminalTextSanitizer.sanitize(chosenLabel))",
+            ]
+            if historyContainsMultipleSchemes {
+                lines.append("  note: earlier archive receipts also contain another scheme.")
+            }
+            if let parsedArchiveScheme {
+                let matchingFlags = parsedArchiveScheme.cliMatchingArguments
+                if matchingFlags.isEmpty {
+                    lines.append("  to match the archive, use the default path scheme flags.")
+                } else {
+                    lines.append("  to match the archive, pass: \(matchingFlags.joined(separator: " "))")
+                }
+            }
+            lines.append("  for a real run, match the archive scheme or pass --allow-path-scheme-change.")
+            FileHandle.standardError.write(Data((lines.joined(separator: "\n") + "\n").utf8))
+        case .dryRunUnreadableReceipts(let unreadableFiles):
+            let preview = unreadableFiles.prefix(5).map(TerminalTextSanitizer.sanitize).joined(separator: ", ")
+            let suffix = unreadableFiles.count > 5 ? " (and \(unreadableFiles.count - 5) more)" : ""
+            let message = "warning: cannot verify archive path scheme because _ingest_receipts/ contains unreadable receipt files: \(preview)\(suffix) (dry run continued; a real run requires --allow-path-scheme-change).\n"
+            FileHandle.standardError.write(Data(message.utf8))
         }
     }
 
