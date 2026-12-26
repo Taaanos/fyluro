@@ -119,6 +119,26 @@ final class LauncherHIGSecondaryWindowsTests: XCTestCase {
         XCTAssertEqual(host.measuredFittingSize.height, cleanHeight, accuracy: 1.0)
     }
 
+    func testSettingsPathsTokenBarWrapsWithoutHorizontalOverflow() throws {
+        let longTemplate = try FolderTemplate(canonicalString: "{YYYY}/{YYYYMM}/{camera_model}/{media_type}-{YYYYMM}")
+        let store = LauncherPathSchemeSettingsStore(
+            pathSchemeRemembering: StubLauncherPathSchemeRemembering(
+                initialConfiguration: LauncherPathSchemeConfiguration(template: longTemplate)
+            )
+        )
+        let templatesStore = LauncherPathTemplatesStore(
+            remembering: StubLauncherPathTemplatesRemembering()
+        )
+        let hosted = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Paths") {
+            LauncherPathsSettingsView(
+                pathSchemeSettingsStore: store,
+                pathTemplatesStore: templatesStore
+            )
+        }
+
+        XCTAssertLessThanOrEqual(hosted.measuredFittingSize.width, LauncherSettingsWindowMetrics.width + 1.0)
+    }
+
     func testSettingsCameraLabelsPaneResizesAcrossStatesAndCapsAtMaxPaneHeight() throws {
         let disabledStore = makeDisabledCameraCatalogStore()
         let disabledHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Camera Labels") {

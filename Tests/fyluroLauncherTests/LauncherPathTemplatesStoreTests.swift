@@ -118,6 +118,10 @@ final class LauncherPathTemplatesStoreTests: XCTestCase {
         XCTAssertEqual(Set(BuiltInPathPreset.standardV1Presets.map(\.template)), Set(FolderTemplate.allV1Templates))
         XCTAssertGreaterThanOrEqual(BuiltInPathPreset.dayAndFlatPresets.count, 3)
 
+        for preset in BuiltInPathPreset.standardV1Presets {
+            XCTAssertEqual(preset.name, preset.template.displayLabel)
+        }
+
         for preset in BuiltInPathPreset.all {
             XCTAssertEqual(try? FolderTemplate(canonicalString: preset.template.canonicalString), preset.template)
         }
@@ -218,6 +222,11 @@ final class LauncherPathTemplatesStoreTests: XCTestCase {
 
         store.renameTemplate(id: first.id, name: "My Day Layout")
         XCTAssertEqual(store.customTemplates.first?.name, "My Day Layout")
+
+        let updatedTemplate = try FolderTemplate(canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}/{raw_split}")
+        XCTAssertTrue(store.updateTemplate(id: first.id, template: updatedTemplate))
+        XCTAssertEqual(store.customTemplates.first?.template, updatedTemplate.canonicalString)
+        XCTAssertFalse(store.updateTemplate(id: UUID(), template: updatedTemplate))
 
         store.deleteTemplate(id: first.id)
         XCTAssertTrue(store.customTemplates.isEmpty)

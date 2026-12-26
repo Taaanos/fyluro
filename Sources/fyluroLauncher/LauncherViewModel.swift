@@ -201,7 +201,6 @@ final class LauncherViewModel: ObservableObject {
     let destinationDefaulting: LauncherDestinationDefaulting
     let destinationRemembering: LauncherDestinationRemembering
     let pathSchemeSettingsStore: LauncherPathSchemeSettingsStore
-    let pathTemplatesStore: LauncherPathTemplatesStore
     let pathSchemeInspector: any ArchivePathSchemeInspecting
     let destinationPathSchemeCache: any LauncherDestinationPathSchemeCaching
     let cameraLabelsPreference: any LauncherCameraLabelsPreferring
@@ -249,7 +248,6 @@ final class LauncherViewModel: ObservableObject {
         destinationRemembering: LauncherDestinationRemembering? = nil,
         destinationDefaulting: LauncherDestinationDefaulting? = nil,
         pathSchemeSettingsStore: LauncherPathSchemeSettingsStore? = nil,
-        pathTemplatesStore: LauncherPathTemplatesStore? = nil,
         pathSchemeInspector: any ArchivePathSchemeInspecting = ArchivePathSchemeInspector(),
         destinationPathSchemeCache: (any LauncherDestinationPathSchemeCaching)? = nil,
         filmModeRemembering: LauncherFilmModeRemembering? = nil,
@@ -268,11 +266,6 @@ final class LauncherViewModel: ObservableObject {
         let resolvedPathSchemeStore = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: userDefaults)
         )
-        let resolvedPathTemplatesStore = pathTemplatesStore ?? LauncherPathTemplatesStore(
-            remembering: LauncherPathTemplatesFileStore(
-                fileURL: LauncherPathTemplatesFileLocation.fileURL(devHooksState: devHooksState)
-            )
-        )
         let resolvedFilmModeRemembering = filmModeRemembering ?? LauncherFilmModeMemory(userDefaults: userDefaults)
         let resolvedCameraLabelsPreference = cameraLabelsPreference ?? LauncherCameraLabelsPreference(userDefaults: userDefaults)
         let resolvedBookmarkStore = bookmarkStore ?? LauncherSecurityScopedBookmarkStore(userDefaults: userDefaults)
@@ -283,7 +276,6 @@ final class LauncherViewModel: ObservableObject {
         self.destinationRemembering = resolvedDestinationRemembering
         self.destinationDefaulting = destinationDefaulting ?? LauncherDestinationAutoPicker(memory: resolvedDestinationRemembering)
         self.pathSchemeSettingsStore = resolvedPathSchemeStore
-        self.pathTemplatesStore = resolvedPathTemplatesStore
         self.pathSchemeInspector = pathSchemeInspector
         self.destinationPathSchemeCache = destinationPathSchemeCache ?? LauncherDestinationPathSchemePlistCache(
             fileURL: LauncherDestinationPathSchemeCacheLocation.fileURL(devHooksState: devHooksState)

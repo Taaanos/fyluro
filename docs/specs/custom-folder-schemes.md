@@ -202,7 +202,7 @@ On first launch after upgrade, convert stored v1 preferences (`chronologicalLayo
 - **`Settings > Paths`:** Use a structured token bar, not a free-form text box. Provide segment dividers (`/`), an 8-token palette, quick-insert chips (`YYYY-MM`, `YYYY-MM-DD`), a separator picker (`-`/`_`), and pin/rename/duplicate/delete/import/export actions.
 - **Validation feedback:** Show inline messages for rule violations (for example, a missing date token).
 - **Live sample tree:** Render previews through `DestinationPathPlanner`, never hardcoded strings. Use 5 fixed sample items: 1 RAW photo, 1 JPEG photo, 1 video with sidecar, 1 standalone audio file, and 1 undated photo.
-- **Main window Setup view:** Add a template picker (Pinned, Built-in, Custom). Show the Film Mode `{DD}` notice when active. Show a collapsible planned folder tree after Scan with file counts, byte totals, `-1` renames, and skipped duplicates.
+- **Main window Setup view:** Keep folder template selection in `Settings > Paths`. Show the `ADR-010` mismatch banner when the archive uses another scheme. Show the Film Mode `{DD}` notice when active. Show a collapsible planned folder tree after Scan with file counts, byte totals, `-1` renames, and skipped duplicates.
 
 ## 11) Architecture Boundaries (`ADR-009`) and Verification Plan
 
@@ -210,7 +210,7 @@ On first launch after upgrade, convert stored v1 preferences (`chronologicalLayo
 - **`FyluroCore` (pure, no I/O):** `FolderTemplate` value types, throwing validation, parser/serializer, legacy v1 mapping, `DestinationPathPlanner` rendering, and `ADR-010` structural comparison.
 - **`FyluroEngine` (imperative shell):** Snapshot chosen `FolderTemplate` at run start (`I-10`), log `path_scheme` in receipts (`I-6`), and run `ADR-010` preflight checks before creating receipts or staging (`I-9`).
 - **`fyluro` CLI:** Keep v1 flags. Format mismatch errors clearly when an archive uses an app-only custom scheme.
-- **`fyluroLauncher` (`Fyluro.app`):** `PathTemplates.json` store, migration, `Settings > Paths` editor, Setup picker, Film Mode `{DD}` notice, and planned folder tree.
+- **`fyluroLauncher` (`Fyluro.app`):** `PathTemplates.json` store, migration, `Settings > Paths` editor, Film Mode `{DD}` notice, and planned folder tree.
 
 ### Required tests
 - **`FyluroCore` property tests (fixed seed):**
@@ -224,7 +224,7 @@ On first launch after upgrade, convert stored v1 preferences (`chronologicalLayo
   - Film Mode rendering `DD` and `YYYYMMDD` with day `01`.
   - `ADR-010` cross-Mac recovery from a custom-template receipt and CLI rejection of a custom-template archive (`I-9`).
 - **`LauncherAppE2E*` and HIG tests (`--with-hig`):**
-  - `PathTemplates.json` migration, corrupt-file backup, `Settings > Paths` editing, Setup picker, Film Mode `{DD}` notice, and planned folder tree.
+  - `PathTemplates.json` migration, corrupt-file backup, `Settings > Paths` editing, Film Mode `{DD}` notice, and planned folder tree.
 
 ## 12) Verbatim `ROL-6` Amendments (Apply in `ST-20` Slice 1)
 

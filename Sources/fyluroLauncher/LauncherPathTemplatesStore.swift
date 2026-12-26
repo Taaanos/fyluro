@@ -139,18 +139,7 @@ struct BuiltInPathPreset: Equatable, Identifiable, Sendable {
     }
 
     private static func v1PresetName(for template: FolderTemplate) -> String {
-        guard let v1 = template.v1Components else {
-            return template.displayLabel
-        }
-        var parts: [String] = [v1.chronologicalLayout.rawValue]
-        if v1.includeCameraFolder {
-            parts.append("Camera")
-        }
-        parts.append("Media")
-        if v1.splitPhotoCompression {
-            parts.append("RAW Split")
-        }
-        return parts.joined(separator: " / ")
+        template.displayLabel
     }
 }
 
@@ -386,13 +375,14 @@ final class LauncherPathTemplatesStore: ObservableObject {
         _ = persist(updated)
     }
 
-    func updateTemplate(id: UUID, template: FolderTemplate) {
+    @discardableResult
+    func updateTemplate(id: UUID, template: FolderTemplate) -> Bool {
         guard let index = customTemplates.firstIndex(where: { $0.id == id }) else {
-            return
+            return false
         }
         var updated = customTemplates
         updated[index].template = template.canonicalString
-        _ = persist(updated)
+        return persist(updated)
     }
 
     func togglePinned(id: UUID) {

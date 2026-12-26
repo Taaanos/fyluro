@@ -154,7 +154,7 @@ final class LauncherAppE2ECustomTemplateTests: XCTestCase {
         }
 
         // Cross-Mac recovery: switch Settings to default v1 scheme, return to setup -> mismatch detected.
-        viewModel.selectSetupTemplate(ImportPathScheme.default.template)
+        viewModel.pathSchemeSettingsStore.applyTemplate(ImportPathScheme.default.template)
         viewModel.returnToSetup()
         try await waitUntilMain {
             if case .mismatch = viewModel.destinationPathSchemeState {

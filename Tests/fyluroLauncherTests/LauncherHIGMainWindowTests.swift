@@ -735,14 +735,14 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         let filmMonthHeight = hosted.measuredFittingSize.height
         XCTAssertNil(viewModel.filmModeDayTokenNoticeText)
 
-        viewModel.selectSetupTemplate(dayTemplate)
+        viewModel.pathSchemeSettingsStore.applyTemplate(dayTemplate)
         hosted.relayout()
         XCTAssertNotNil(viewModel.filmModeDayTokenNoticeText)
         XCTAssertTrue(viewModel.isImportReady)
         XCTAssertLessThanOrEqual(hosted.measuredFittingSize.width, LauncherWindowMetrics.idealWidth + 1.0)
         XCTAssertGreaterThan(hosted.measuredFittingSize.height, filmMonthHeight + 20.0)
 
-        viewModel.selectSetupTemplate(monthTemplate)
+        viewModel.pathSchemeSettingsStore.applyTemplate(monthTemplate)
         viewModel.disableFilmMode()
         hosted.relayout()
         XCTAssertNil(viewModel.filmModeDayTokenNoticeText)

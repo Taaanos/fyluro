@@ -7,6 +7,17 @@ struct LauncherPlannedFolderTreeRow: Equatable, Identifiable, Sendable {
         case new
         case renamed(suffix: Int)
         case duplicate
+
+        var badgeText: String? {
+            switch self {
+            case .new:
+                return nil
+            case .renamed(let suffix):
+                return "-\(suffix) rename"
+            case .duplicate:
+                return "Duplicate"
+            }
+        }
     }
 
     enum Kind: Equatable, Sendable {

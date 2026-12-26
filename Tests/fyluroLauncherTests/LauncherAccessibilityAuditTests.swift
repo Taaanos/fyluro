@@ -349,15 +349,18 @@ final class LauncherAccessibilityAuditTests: XCTestCase {
     }
 
     func testSettingsInteractiveControlsHaveLabels() {
+        let customTemplate = try! FolderTemplate(canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}")
         let pathSchemeStore = LauncherPathSchemeSettingsStore(
-            pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
+            pathSchemeRemembering: StubLauncherPathSchemeRemembering(
+                initialConfiguration: LauncherPathSchemeConfiguration(template: customTemplate)
+            )
         )
         let pathTemplatesStore = LauncherPathTemplatesStore(
             remembering: StubLauncherPathTemplatesRemembering(
                 initialResult: .loaded([
                     SavedPathTemplate(
                         name: "Day + Camera",
-                        template: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}",
+                        template: customTemplate.canonicalString,
                         pinned: true
                     ),
                 ])
@@ -369,6 +372,8 @@ final class LauncherAccessibilityAuditTests: XCTestCase {
                 pathTemplatesStore: pathTemplatesStore
             )
         }
+        pathSchemeStore.appendToken(.rawSplit)
+        pathsHost.relayout()
         auditInteractiveControls(in: pathsHost.hostingView, context: "Settings Paths")
 
         let cameraCatalogStore = LauncherCameraCatalogStore(

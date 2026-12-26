@@ -587,13 +587,6 @@ extension LauncherViewModel {
         )
     }
 
-    func selectSetupTemplate(_ template: FolderTemplate) {
-        guard !isRunning else {
-            return
-        }
-        pathSchemeSettingsStore.applyTemplate(template)
-    }
-
     func togglePlannedFolderTree() {
         plannedFolderTreeDisclosure.toggle()
         if plannedFolderTreeDisclosure == .expanded {

@@ -3,27 +3,11 @@ import SwiftUI
 
 struct LauncherSetupRoutePanel: View {
     @ObservedObject var viewModel: LauncherViewModel
-    @ObservedObject var pathSchemeSettingsStore: LauncherPathSchemeSettingsStore
-    @ObservedObject var pathTemplatesStore: LauncherPathTemplatesStore
-
-    @MainActor
-    init(
-        viewModel: LauncherViewModel,
-        pathTemplatesStore: LauncherPathTemplatesStore? = nil
-    ) {
-        self.viewModel = viewModel
-        self.pathSchemeSettingsStore = viewModel.pathSchemeSettingsStore
-        self.pathTemplatesStore = pathTemplatesStore ?? viewModel.pathTemplatesStore
-    }
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
                 horizontalRoute
-
-                Divider()
-
-                folderLayoutRow
 
                 if let routeError = viewModel.setupRouteErrorText {
                     NoticeBanner(tone: .error, text: routeError)
@@ -65,102 +49,6 @@ struct LauncherSetupRoutePanel: View {
             sourceEndpoint
             routeArrow(symbolName: "arrow.right")
             destinationEndpoint
-        }
-    }
-
-    private enum SetupTemplateSelection: Hashable {
-        case archiveOverride
-        case builtIn(String)
-        case custom(UUID)
-        case unsavedCustom
-    }
-
-    private var currentTemplateSelection: SetupTemplateSelection {
-        if viewModel.destinationPathSchemeState.effectiveRunPathSchemeOverride != nil {
-            return .archiveOverride
-        }
-        let appliedTemplate = pathSchemeSettingsStore.appliedConfiguration.template
-        if let customMatch = pathTemplatesStore.customTemplates.first(where: { $0.parsedTemplate == appliedTemplate }) {
-            return .custom(customMatch.id)
-        }
-        if let builtInMatch = BuiltInPathPreset.matching(template: appliedTemplate) {
-            return .builtIn(builtInMatch.id)
-        }
-        return .unsavedCustom
-    }
-
-    private var templateSelectionBinding: Binding<SetupTemplateSelection> {
-        Binding(
-            get: { currentTemplateSelection },
-            set: { selection in
-                switch selection {
-                case .builtIn(let id):
-                    if let preset = BuiltInPathPreset.all.first(where: { $0.id == id }) {
-                        viewModel.selectSetupTemplate(preset.template)
-                    }
-                case .custom(let id):
-                    if let custom = pathTemplatesStore.customTemplates.first(where: { $0.id == id }),
-                       let parsed = custom.parsedTemplate {
-                        viewModel.selectSetupTemplate(parsed)
-                    }
-                case .archiveOverride, .unsavedCustom:
-                    break
-                }
-            }
-        )
-    }
-
-    private var folderLayoutRow: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text("Folder Layout")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            Spacer(minLength: 8)
-
-            Picker("Folder Layout", selection: templateSelectionBinding) {
-                if let archiveOverride = viewModel.destinationPathSchemeState.effectiveRunPathSchemeOverride {
-                    Text("Archive's Scheme (\(archiveOverride.displayLabel))")
-                        .tag(SetupTemplateSelection.archiveOverride)
-                }
-
-                if !pathTemplatesStore.pinnedCustomTemplates.isEmpty {
-                    Section("Pinned") {
-                        ForEach(pathTemplatesStore.pinnedCustomTemplates) { entry in
-                            Text(entry.name)
-                                .tag(SetupTemplateSelection.custom(entry.id))
-                        }
-                    }
-                }
-
-                Section("Built-in") {
-                    ForEach(BuiltInPathPreset.all) { preset in
-                        Text(preset.name)
-                            .tag(SetupTemplateSelection.builtIn(preset.id))
-                    }
-                }
-
-                if !pathTemplatesStore.unpinnedCustomTemplates.isEmpty {
-                    Section("Custom") {
-                        ForEach(pathTemplatesStore.unpinnedCustomTemplates) { entry in
-                            Text(entry.name)
-                                .tag(SetupTemplateSelection.custom(entry.id))
-                        }
-                    }
-                }
-
-                if currentTemplateSelection == .unsavedCustom {
-                    Text(pathSchemeSettingsStore.appliedConfiguration.template.displayLabel)
-                        .tag(SetupTemplateSelection.unsavedCustom)
-                }
-            }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(maxWidth: 320, alignment: .trailing)
-            .disabled(viewModel.isRunning)
-            .accessibilityLabel("Folder layout template")
-            .accessibilityIdentifier(LauncherAccessibilityID.setupTemplatePicker)
         }
     }
 
@@ -553,7 +441,7 @@ struct LauncherSourceInventoryPanel: View {
                 .foregroundStyle(.secondary)
 
             if tree.renamedCount > 0 {
-                Text("\(tree.renamedCount) renamed (-1)")
+                Text("\(tree.renamedCount) renamed")
                     .font(.caption)
                     .foregroundStyle(LauncherTone.attention.color)
             }
@@ -631,7 +519,7 @@ struct LauncherSourceInventoryPanel: View {
     ) -> some View {
         var parts = ["\(fileCount) • \(viewModel.formattedBytes(totalBytes))"]
         if renamedCount > 0 {
-            parts.append("\(renamedCount) -1")
+            parts.append("\(renamedCount) renamed")
         }
         if duplicateCount > 0 {
             parts.append("\(duplicateCount) skipped")
@@ -647,13 +535,13 @@ struct LauncherSourceInventoryPanel: View {
         switch outcome {
         case .new:
             EmptyView()
-        case .renamed:
-            Text("-1 rename")
+        case .renamed(let suffix):
+            Text(outcome.badgeText ?? "-\(suffix) rename")
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(LauncherTone.attention.color)
                 .fixedSize()
         case .duplicate:
-            Text("Duplicate")
+            Text(outcome.badgeText ?? "Duplicate")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize()

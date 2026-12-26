@@ -235,6 +235,7 @@ final class LauncherPlannedFolderTreeTests: XCTestCase {
         let leafDir = destRoot.appendingPathComponent("2026/2026-05-28/ilce-7m4/Photos", isDirectory: true)
         try writeFile(at: leafDir.appendingPathComponent("DUP.JPG"), contents: dupData)
         try writeFile(at: leafDir.appendingPathComponent("CONFLICT.JPG"), contents: conflictExistingData)
+        try writeFile(at: leafDir.appendingPathComponent("CONFLICT-1.JPG"), contents: Data("other".utf8))
         try writeFile(at: leafDir.appendingPathComponent("SAMESIZE.JPG"), contents: sameSizeExisting)
 
         let candidates = [
@@ -315,6 +316,20 @@ final class LauncherPlannedFolderTreeTests: XCTestCase {
         XCTAssertEqual(tree.renamedCount, 2)
         XCTAssertEqual(tree.stageAndCommitCount, 2)
 
+        XCTAssertNil(LauncherPlannedFolderTreeRow.FileOutcome.new.badgeText)
+        XCTAssertEqual(LauncherPlannedFolderTreeRow.FileOutcome.renamed(suffix: 1).badgeText, "-1 rename")
+        XCTAssertEqual(LauncherPlannedFolderTreeRow.FileOutcome.renamed(suffix: 2).badgeText, "-2 rename")
+        XCTAssertEqual(LauncherPlannedFolderTreeRow.FileOutcome.duplicate.badgeText, "Duplicate")
+
+        let conflictRow = tree.rows.first(where: { $0.name == "CONFLICT-2.JPG" })
+        XCTAssertNotNil(conflictRow)
+        if case .file(_, _, let outcome)? = conflictRow?.kind {
+            XCTAssertEqual(outcome, .renamed(suffix: 2))
+            XCTAssertEqual(outcome.badgeText, "-2 rename")
+        } else {
+            XCTFail("Expected CONFLICT-2.JPG file row with renamed(suffix: 2) outcome")
+        }
+
         // Confirm preview wrote nothing to destination (I-9) and left no staging/receipts.
         XCTAssertFalse(FileManager.default.fileExists(atPath: destRoot.appendingPathComponent("_ingest_staging").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: destRoot.appendingPathComponent("_ingest_receipts").path))
@@ -388,7 +403,7 @@ final class LauncherPlannedFolderTreeTests: XCTestCase {
         XCTAssertNil(viewModel.filmModeDayTokenNoticeText)
         XCTAssertTrue(viewModel.isImportReady)
 
-        viewModel.selectSetupTemplate(dayTemplate)
+        viewModel.pathSchemeSettingsStore.applyTemplate(dayTemplate)
         XCTAssertEqual(pathSchemeStore.appliedConfiguration.template, dayTemplate)
         XCTAssertNotNil(viewModel.filmModeDayTokenNoticeText)
         XCTAssertTrue(viewModel.isImportReady)

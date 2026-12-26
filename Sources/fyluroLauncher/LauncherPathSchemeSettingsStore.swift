@@ -139,7 +139,7 @@ final class LauncherPathSchemeSettingsStore: ObservableObject {
         }
 
         var messages: [String] = [
-            "Changing the folder layout often can mix older and newer folder structures.",
+            "Changing the folder template often can mix older and newer folder structures.",
         ]
         if appliedConfiguration.template.usesCameraModel && !draftTemplate.usesCameraModel {
             messages.append("Turning off camera grouping may add numbered suffixes (-1, -2, …) when file names match.")

@@ -41,7 +41,6 @@ struct FyluroLauncherApp: App {
         WindowGroup(id: LauncherSceneID.main) {
             LauncherContentView(
                 pathSchemeSettingsStore: pathSchemeSettingsStore,
-                pathTemplatesStore: pathTemplatesStore,
                 cameraCatalogStore: cameraCatalogStore,
                 windowCoordinator: windowCoordinator,
                 userDefaults: userDefaults,

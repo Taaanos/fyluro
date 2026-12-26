@@ -153,7 +153,6 @@ final class LauncherAccessibilityIdentifierTests: XCTestCase {
             [
                 LauncherAccessibilityID.setupChooseSource,
                 LauncherAccessibilityID.setupChooseDestination,
-                LauncherAccessibilityID.setupTemplatePicker,
                 LauncherAccessibilityID.setupPlannedFolderTreeToggle,
                 LauncherAccessibilityID.setupImportAnyway,
                 LauncherAccessibilityID.setupFilmModeOpen,
@@ -330,8 +329,22 @@ final class LauncherAccessibilityIdentifierTests: XCTestCase {
         let pathSchemeStore = LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
         )
+        let customTemplate = try! FolderTemplate(canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}")
+        let editingSchemeStore = LauncherPathSchemeSettingsStore(
+            pathSchemeRemembering: StubLauncherPathSchemeRemembering(
+                initialConfiguration: LauncherPathSchemeConfiguration(template: customTemplate)
+            )
+        )
         let pathTemplatesStore = LauncherPathTemplatesStore(
-            remembering: StubLauncherPathTemplatesRemembering()
+            remembering: StubLauncherPathTemplatesRemembering(
+                initialResult: .loaded([
+                    SavedPathTemplate(
+                        name: "Day + Camera",
+                        template: customTemplate.canonicalString,
+                        pinned: true
+                    ),
+                ])
+            )
         )
         let pathsHost = host(width: LauncherSettingsWindowMetrics.width, title: "Paths") {
             LauncherPathsSettingsView(
@@ -357,6 +370,21 @@ final class LauncherAccessibilityIdentifierTests: XCTestCase {
             ] + FolderTemplateToken.allCases.map(LauncherAccessibilityID.settingsPathsToken),
             in: pathsIDs,
             context: "Settings Paths"
+        )
+
+        let editingPathsHost = host(width: LauncherSettingsWindowMetrics.width, title: "Paths") {
+            LauncherPathsSettingsView(
+                pathSchemeSettingsStore: editingSchemeStore,
+                pathTemplatesStore: pathTemplatesStore
+            )
+        }
+        editingSchemeStore.appendToken(.rawSplit)
+        editingPathsHost.relayout()
+        let editingPathsIDs = collectAccessibilityIdentifiers(in: editingPathsHost.hostingView)
+        assertContains(
+            [LauncherAccessibilityID.settingsPathsUpdateCustom],
+            in: editingPathsIDs,
+            context: "Settings Paths (editing custom template)"
         )
 
         let cameraCatalogStore = LauncherCameraCatalogStore(

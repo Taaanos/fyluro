@@ -8,9 +8,24 @@ struct LauncherPathsSettingsView: View {
     @ObservedObject var pathTemplatesStore: LauncherPathTemplatesStore
 
     @State private var newTemplateName = ""
+    @State private var editingCustomTemplateID: UUID?
     @State private var renamingTemplateID: UUID?
     @State private var renameDraftText = ""
     @State private var transferStatusNotice: String?
+
+    @MainActor
+    init(
+        pathSchemeSettingsStore: LauncherPathSchemeSettingsStore,
+        pathTemplatesStore: LauncherPathTemplatesStore
+    ) {
+        self.pathSchemeSettingsStore = pathSchemeSettingsStore
+        self.pathTemplatesStore = pathTemplatesStore
+        let initialTemplate = pathSchemeSettingsStore.validatedDraftTemplate
+        let matchedID = initialTemplate.flatMap { draft in
+            pathTemplatesStore.customTemplates.first(where: { $0.parsedTemplate == draft })?.id
+        }
+        _editingCustomTemplateID = State(initialValue: matchedID)
+    }
 
     var body: some View {
         Form {
@@ -67,6 +82,9 @@ struct LauncherPathsSettingsView: View {
         }
         if !pathTemplatesStore.customTemplates.isEmpty {
             height += CGFloat(min(pathTemplatesStore.customTemplates.count, 4)) * 30
+        }
+        if canUpdateEditingCustomTemplate {
+            height += 32
         }
         if pathSchemeSettingsStore.draftValidationErrorMessage != nil {
             height += 54
@@ -151,6 +169,24 @@ struct LauncherPathsSettingsView: View {
                 .accessibilityIdentifier(LauncherAccessibilityID.settingsPathsExport)
             }
 
+            if let active = activeEditingCustomTemplate, canUpdateEditingCustomTemplate {
+                HStack(spacing: 8) {
+                    Text("Editing \"\(active.name)\"")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Button("Save Changes") {
+                        updateActiveCustomTemplate(active)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Save changes to \(active.name)")
+                    .accessibilityIdentifier(LauncherAccessibilityID.settingsPathsUpdateCustom)
+                }
+            }
+
             saveCustomTemplateRow
 
             if !pathTemplatesStore.customTemplates.isEmpty {
@@ -215,6 +251,8 @@ struct LauncherPathsSettingsView: View {
                 Button {
                     if let parsed = entry.parsedTemplate {
                         pathSchemeSettingsStore.loadDraft(template: parsed)
+                        editingCustomTemplateID = entry.id
+                        transferStatusNotice = nil
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 1) {
@@ -244,6 +282,9 @@ struct LauncherPathsSettingsView: View {
             }
 
             Button(role: .destructive) {
+                if editingCustomTemplateID == entry.id {
+                    editingCustomTemplateID = nil
+                }
                 pathTemplatesStore.deleteTemplate(id: entry.id)
             } label: {
                 Image(systemName: "trash")
@@ -267,24 +308,34 @@ struct LauncherPathsSettingsView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Picker("Separator", selection: $pathSchemeSettingsStore.defaultSeparator) {
-                        Text("-").tag(FolderTemplateSeparator.hyphen)
-                        Text("_").tag(FolderTemplateSeparator.underscore)
+                    HStack(spacing: 6) {
+                        Text("Separator")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Picker("Separator", selection: $pathSchemeSettingsStore.defaultSeparator) {
+                            Text("-").tag(FolderTemplateSeparator.hyphen)
+                            Text("_").tag(FolderTemplateSeparator.underscore)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 68)
+                        .accessibilityLabel("Default token separator")
+                        .accessibilityIdentifier(LauncherAccessibilityID.settingsPathsSeparatorPicker)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 72)
-                    .accessibilityLabel("Default token separator")
-                    .accessibilityIdentifier(LauncherAccessibilityID.settingsPathsSeparatorPicker)
                 }
 
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 6)], spacing: 6) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
                     ForEach(FolderTemplateToken.allCases, id: \.self) { token in
-                        Button(token.displayName) {
+                        Button {
                             pathSchemeSettingsStore.appendToken(token)
+                        } label: {
+                            Text(token.displayName)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .frame(maxWidth: .infinity)
                         .accessibilityLabel("Insert \(token.displayName) token")
                         .accessibilityIdentifier(LauncherAccessibilityID.settingsPathsToken(token))
                     }
@@ -331,9 +382,9 @@ struct LauncherPathsSettingsView: View {
     }
 
     private var structuredTokenBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(Array(pathSchemeSettingsStore.draftSegments.enumerated()), id: \.element.id) { segmentIndex, segment in
+        TemplateSegmentFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+            ForEach(Array(pathSchemeSettingsStore.draftSegments.enumerated()), id: \.element.id) { segmentIndex, segment in
+                HStack(spacing: 6) {
                     if segmentIndex > 0 {
                         Text("/")
                             .font(.system(.body, design: .monospaced).weight(.semibold))
@@ -343,13 +394,14 @@ struct LauncherPathsSettingsView: View {
                     segmentPill(segment, index: segmentIndex)
                 }
             }
-            .padding(.vertical, 4)
         }
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func segmentPill(_ segment: EditablePathSegment, index: Int) -> some View {
         let selected = pathSchemeSettingsStore.selectedSegmentIndex == index
-        return HStack(spacing: 4) {
+        return TemplateSegmentFlowLayout(horizontalSpacing: 4, verticalSpacing: 4) {
             if segment.tokens.isEmpty {
                 Button("Empty") {
                     pathSchemeSettingsStore.selectedSegmentIndex = index
@@ -399,7 +451,7 @@ struct LauncherPathsSettingsView: View {
                 }
             }
 
-            if pathSchemeSettingsStore.draftSegments.count > 1 {
+            if pathSchemeSettingsStore.draftSegments.count > 1 && segment.tokens.isEmpty {
                 Button {
                     pathSchemeSettingsStore.removeSegment(at: index)
                 } label: {
@@ -421,6 +473,13 @@ struct LauncherPathsSettingsView: View {
         .onTapGesture {
             pathSchemeSettingsStore.selectedSegmentIndex = index
         }
+        .contextMenu {
+            if pathSchemeSettingsStore.draftSegments.count > 1 {
+                Button("Remove Segment", role: .destructive) {
+                    pathSchemeSettingsStore.removeSegment(at: index)
+                }
+            }
+        }
     }
 
     private var previewSection: some View {
@@ -434,7 +493,7 @@ struct LauncherPathsSettingsView: View {
         } header: {
             Text("Preview")
         } footer: {
-            SettingsFootnote("Sample paths rendered by Fyluro's path planner (RAW, JPEG, video with sidecar, audio, and undated photo). Click Apply to use this layout for the next import.")
+            SettingsFootnote("Sample paths rendered by Fyluro's path planner (RAW, JPEG, video with sidecar, audio, and undated photo). Click Apply to use this template for the next import.")
         }
     }
 
@@ -472,7 +531,7 @@ struct LauncherPathsSettingsView: View {
         VStack(spacing: 0) {
             Divider()
             HStack {
-                Button("Reset to Default", action: pathSchemeSettingsStore.resetDraftToDefault)
+                Button("Reset to Default", action: resetDraftToDefault)
                     .accessibilityLabel("Reset folder template to default")
                     .accessibilityIdentifier(LauncherAccessibilityID.settingsPathsReset)
                 Spacer()
@@ -510,6 +569,21 @@ struct LauncherPathsSettingsView: View {
         return .unsavedCustom
     }
 
+    private var activeEditingCustomTemplate: SavedPathTemplate? {
+        guard let editingCustomTemplateID else {
+            return nil
+        }
+        return pathTemplatesStore.customTemplates.first(where: { $0.id == editingCustomTemplateID })
+    }
+
+    private var canUpdateEditingCustomTemplate: Bool {
+        guard let entry = activeEditingCustomTemplate,
+              let draft = pathSchemeSettingsStore.validatedDraftTemplate else {
+            return false
+        }
+        return entry.parsedTemplate != draft
+    }
+
     private var presetSelectionBinding: Binding<PresetSelection> {
         Binding(
             get: { currentPresetSelection },
@@ -518,11 +592,15 @@ struct LauncherPathsSettingsView: View {
                 case .builtIn(let id):
                     if let preset = BuiltInPathPreset.all.first(where: { $0.id == id }) {
                         pathSchemeSettingsStore.loadDraft(template: preset.template)
+                        editingCustomTemplateID = nil
+                        transferStatusNotice = nil
                     }
                 case .custom(let id):
                     if let custom = pathTemplatesStore.customTemplates.first(where: { $0.id == id }),
                        let parsed = custom.parsedTemplate {
                         pathSchemeSettingsStore.loadDraft(template: parsed)
+                        editingCustomTemplateID = id
+                        transferStatusNotice = nil
                     }
                 case .unsavedCustom:
                     break
@@ -531,12 +609,28 @@ struct LauncherPathsSettingsView: View {
         )
     }
 
+    private func resetDraftToDefault() {
+        pathSchemeSettingsStore.resetDraftToDefault()
+        editingCustomTemplateID = nil
+        transferStatusNotice = nil
+    }
+
+    private func updateActiveCustomTemplate(_ entry: SavedPathTemplate) {
+        guard let draft = pathSchemeSettingsStore.validatedDraftTemplate else {
+            return
+        }
+        if pathTemplatesStore.updateTemplate(id: entry.id, template: draft) {
+            transferStatusNotice = "Updated template \"\(entry.name)\"."
+        }
+    }
+
     private func saveCurrentAsCustomTemplate() {
         guard let draft = pathSchemeSettingsStore.validatedDraftTemplate else {
             return
         }
-        if pathTemplatesStore.addCustomTemplate(name: newTemplateName, template: draft) != nil {
+        if let created = pathTemplatesStore.addCustomTemplate(name: newTemplateName, template: draft) {
             newTemplateName = ""
+            editingCustomTemplateID = created.id
             transferStatusNotice = nil
         }
     }
@@ -554,6 +648,7 @@ struct LauncherPathsSettingsView: View {
             sourceName = "Custom Template"
         }
         if let created = pathTemplatesStore.duplicate(name: sourceName, template: draft) {
+            editingCustomTemplateID = created.id
             transferStatusNotice = "Saved duplicate template \"\(created.name)\"."
         }
     }
@@ -600,5 +695,105 @@ struct LauncherPathsSettingsView: View {
         } catch {
             transferStatusNotice = "Could not export templates: \(error.localizedDescription)"
         }
+    }
+}
+
+private struct TemplateSegmentFlowLayout: Layout {
+    let horizontalSpacing: CGFloat
+    let verticalSpacing: CGFloat
+
+    init(horizontalSpacing: CGFloat = 6, verticalSpacing: CGFloat = 6) {
+        self.horizontalSpacing = horizontalSpacing
+        self.verticalSpacing = verticalSpacing
+    }
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let lines = computeLines(maxWidth: maxWidth, subviews: subviews)
+
+        var maxLineWidth: CGFloat = 0
+        var totalHeight: CGFloat = 0
+
+        for (lineIndex, line) in lines.enumerated() {
+            if lineIndex > 0 {
+                totalHeight += verticalSpacing
+            }
+            maxLineWidth = max(maxLineWidth, line.width)
+            totalHeight += line.height
+        }
+
+        let resolvedWidth = maxWidth.isFinite ? min(maxLineWidth, maxWidth) : maxLineWidth
+        return CGSize(width: resolvedWidth, height: totalHeight)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        let lines = computeLines(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+
+        for line in lines {
+            var x = bounds.minX
+            for item in line.items {
+                let itemY = y + (line.height - item.size.height) / 2
+                item.subview.place(
+                    at: CGPoint(x: x, y: itemY),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(item.size)
+                )
+                x += item.size.width + horizontalSpacing
+            }
+            y += line.height + verticalSpacing
+        }
+    }
+
+    private struct LineItem {
+        let subview: LayoutSubview
+        let size: CGSize
+    }
+
+    private struct Line {
+        var items: [LineItem] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func computeLines(maxWidth: CGFloat, subviews: Subviews) -> [Line] {
+        let itemProposal = ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
+        var lines: [Line] = []
+        var currentLine = Line()
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(itemProposal)
+            let candidateWidth = currentLine.items.isEmpty
+                ? size.width
+                : currentLine.width + horizontalSpacing + size.width
+
+            if !currentLine.items.isEmpty && candidateWidth > maxWidth {
+                lines.append(currentLine)
+                currentLine = Line(
+                    items: [LineItem(subview: subview, size: size)],
+                    width: size.width,
+                    height: size.height
+                )
+            } else {
+                currentLine.items.append(LineItem(subview: subview, size: size))
+                currentLine.width = candidateWidth
+                currentLine.height = max(currentLine.height, size.height)
+            }
+        }
+
+        if !currentLine.items.isEmpty {
+            lines.append(currentLine)
+        }
+
+        return lines
     }
 }
