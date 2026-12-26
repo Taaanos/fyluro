@@ -408,6 +408,82 @@ final class LauncherDestinationPathSchemeTests: XCTestCase {
     }
 
     @MainActor
+    func testCustomTemplateReceiptCrossMacRecoveryAndStructuralMatching() async throws {
+        let destURL = tempRoot.appendingPathComponent("dest-custom", isDirectory: true)
+        try FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: true)
+
+        let customTemplate = try FolderTemplate(canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}")
+        let customScheme = ImportPathScheme(template: customTemplate)
+        let customReceiptString = customScheme.receiptPathSchemeString
+        let cacheURL = tempRoot.appendingPathComponent("custom-cache.plist", isDirectory: false)
+        let pathSchemeStore = LauncherPathSchemeSettingsStore(
+            pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
+        )
+        let suiteName = "LauncherCustomPathScheme.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fingerprint = DestinationReceiptsFingerprint(
+            receiptsDirectoryExists: true,
+            directoryModificationTimeInterval: 100,
+            ndjsonFileCount: 1,
+            newestFileName: "session-custom.ndjson"
+        )
+        let inspector = CountingArchivePathSchemeInspector(
+            fingerprint: fingerprint,
+            inspection: ArchivePathSchemeInspection(
+                resolution: .detected(
+                    schemeString: customReceiptString,
+                    parsedScheme: customScheme,
+                    sessionID: "session-custom",
+                    recordedAt: Date(),
+                    historyContainsMultipleSchemes: false
+                ),
+                fingerprint: fingerprint
+            )
+        )
+
+        let viewModel = LauncherViewModel(
+            sourceDefaulting: StubLauncherSourceDefaulting(path: nil),
+            destinationRemembering: StubLauncherDestinationRemembering(initialPath: nil),
+            destinationDefaulting: StubLauncherDestinationDefaulting(path: nil),
+            pathSchemeSettingsStore: pathSchemeStore,
+            pathSchemeInspector: inspector,
+            destinationPathSchemeCache: LauncherDestinationPathSchemePlistCache(fileURL: cacheURL),
+            filmModeRemembering: LauncherFilmModeMemory(userDefaults: defaults),
+            cameraLabelsPreference: StubCameraLabelsPreference(isEnabled: false),
+            bookmarkStore: LauncherSecurityScopedBookmarkStore(userDefaults: defaults),
+            userDefaults: defaults,
+            workspaceNotificationCenter: NotificationCenter()
+        )
+        viewModel.hasPreparedLaunchDefaults = true
+        viewModel.destinationPath = destURL.path
+
+        try await waitUntilMain {
+            if case .mismatch = viewModel.destinationPathSchemeState {
+                return true
+            }
+            return false
+        }
+
+        // Cross-Mac recovery applies the custom archive scheme for this run only; Settings remain default.
+        viewModel.acceptArchivePathSchemeForCurrentRun()
+        XCTAssertEqual(viewModel.destinationPathSchemeState.effectiveRunPathSchemeOverride, customScheme)
+        XCTAssertEqual(pathSchemeStore.appliedConfiguration, .default)
+
+        // When Settings match the custom template structurally, state becomes compatible.
+        pathSchemeStore.loadDraft(template: customTemplate)
+        pathSchemeStore.applyDraft()
+        viewModel.scheduleDestinationPathSchemeCheckIfNeeded()
+        try await waitUntilMain {
+            if case .compatible = viewModel.destinationPathSchemeState {
+                return true
+            }
+            return false
+        }
+    }
+
+    @MainActor
     private func waitUntilMain(timeout: TimeInterval = 5.0, _ predicate: @escaping () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !predicate() && Date() < deadline {

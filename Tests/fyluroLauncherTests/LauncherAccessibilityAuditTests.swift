@@ -333,10 +333,24 @@ final class LauncherAccessibilityAuditTests: XCTestCase {
         let pathSchemeStore = LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
         )
-        let libraryHost = host(width: LauncherSettingsWindowMetrics.width, title: "Library") {
-            LauncherSettingsView(pathSchemeSettingsStore: pathSchemeStore)
+        let pathTemplatesStore = LauncherPathTemplatesStore(
+            remembering: StubLauncherPathTemplatesRemembering(
+                initialResult: .loaded([
+                    SavedPathTemplate(
+                        name: "Day + Camera",
+                        template: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}",
+                        pinned: true
+                    ),
+                ])
+            )
+        )
+        let pathsHost = host(width: LauncherSettingsWindowMetrics.width, title: "Paths") {
+            LauncherPathsSettingsView(
+                pathSchemeSettingsStore: pathSchemeStore,
+                pathTemplatesStore: pathTemplatesStore
+            )
         }
-        auditInteractiveControls(in: libraryHost.hostingView, context: "Settings Library")
+        auditInteractiveControls(in: pathsHost.hostingView, context: "Settings Paths")
 
         let cameraCatalogStore = LauncherCameraCatalogStore(
             remembering: StubCameraCatalogRemembering(.loaded(["ILCE-7M4": "Sony A7 IV"])),

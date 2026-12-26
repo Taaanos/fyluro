@@ -813,22 +813,23 @@ on walkSettings(timeoutSec)
     set proc to my appProcess(timeoutSec)
     set settingsWin to my openSettingsWindow(proc, timeoutSec)
 
-    -- Library tab checks.
-    my waitForElementInContainer(settingsWin, "fyluro.settings.library.dateFolders", timeoutSec)
-    set groupToggle to my waitForElementInContainer(settingsWin, "fyluro.settings.library.groupByCamera", timeoutSec)
-    my waitForElementInContainer(settingsWin, "fyluro.settings.library.splitPhotoCompression", timeoutSec)
-    set resetBtn to my waitForElementInContainer(settingsWin, "fyluro.settings.library.reset", timeoutSec)
-    set applyBtn to my waitForElementInContainer(settingsWin, "fyluro.settings.library.apply", timeoutSec)
+    -- Paths tab checks.
+    my waitForElementInContainer(settingsWin, "fyluro.settings.paths.presetPicker", timeoutSec)
+    set quickDayBtn to my waitForElementInContainer(settingsWin, "fyluro.settings.paths.quickYearMonthDay", timeoutSec)
+    set addSegmentBtn to my waitForElementInContainer(settingsWin, "fyluro.settings.paths.addSegment", timeoutSec)
+    set resetBtn to my waitForElementInContainer(settingsWin, "fyluro.settings.paths.reset", timeoutSec)
+    set applyBtn to my waitForElementInContainer(settingsWin, "fyluro.settings.paths.apply", timeoutSec)
 
     if my isElementEnabled(applyBtn) is true then
-        error "Expected fyluro.settings.library.apply to be disabled before making changes"
+        error "Expected fyluro.settings.paths.apply to be disabled before making changes"
     end if
 
-    my pressElement(groupToggle)
-    my waitForElementEnabled(proc, "settings", "fyluro.settings.library.apply", true, timeoutSec)
+    my pressElement(addSegmentBtn)
+    my pressElement(quickDayBtn)
+    my waitForElementEnabled(proc, "settings", "fyluro.settings.paths.apply", true, timeoutSec)
 
     my pressElement(resetBtn)
-    my waitForElementEnabled(proc, "settings", "fyluro.settings.library.apply", false, timeoutSec)
+    my waitForElementEnabled(proc, "settings", "fyluro.settings.paths.apply", false, timeoutSec)
 
     -- Switch to Camera Labels tab.
     set camTab to my findCameraLabelsTab(settingsWin)
@@ -955,7 +956,7 @@ PY
 
 run_ui_step "Step 4/5: Verifying Complete screen..." verify_complete
 
-run_ui_step "Step 5/5: Walking Settings (Library and Camera Labels)..." walk_settings
+run_ui_step "Step 5/5: Walking Settings (Paths and Camera Labels)..." walk_settings
 
 log_note "Quitting Fyluro-dev.app before on-disk verification..."
 quit_dev_app

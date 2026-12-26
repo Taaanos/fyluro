@@ -514,7 +514,7 @@ extension LauncherViewModel {
             case .noEvidence:
                 self.destinationPathSchemeState = .compatible
             case .detected(let archiveScheme, let parsedArchiveScheme, _, _, let historyContainsMultipleSchemes):
-                if archiveScheme == chosenSchemeString {
+                if ImportPathScheme.schemesMatch(archiveScheme, chosenSchemeString) {
                     self.destinationPathSchemeState = .compatible
                 } else {
                     self.destinationPathSchemeState = .mismatch(

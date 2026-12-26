@@ -324,20 +324,33 @@ final class LauncherAccessibilityIdentifierTests: XCTestCase {
         let pathSchemeStore = LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
         )
-        let libraryHost = host(width: LauncherSettingsWindowMetrics.width, title: "Library") {
-            LauncherSettingsView(pathSchemeSettingsStore: pathSchemeStore)
+        let pathTemplatesStore = LauncherPathTemplatesStore(
+            remembering: StubLauncherPathTemplatesRemembering()
+        )
+        let pathsHost = host(width: LauncherSettingsWindowMetrics.width, title: "Paths") {
+            LauncherPathsSettingsView(
+                pathSchemeSettingsStore: pathSchemeStore,
+                pathTemplatesStore: pathTemplatesStore
+            )
         }
-        let libraryIDs = collectAccessibilityIdentifiers(in: libraryHost.hostingView)
+        let pathsIDs = collectAccessibilityIdentifiers(in: pathsHost.hostingView)
         assertContains(
             [
-                LauncherAccessibilityID.settingsLibraryDateFolders,
-                LauncherAccessibilityID.settingsLibraryGroupByCamera,
-                LauncherAccessibilityID.settingsLibrarySplitPhotoCompression,
-                LauncherAccessibilityID.settingsLibraryReset,
-                LauncherAccessibilityID.settingsLibraryApply,
-            ],
-            in: libraryIDs,
-            context: "Settings Library"
+                LauncherAccessibilityID.settingsPathsPresetPicker,
+                LauncherAccessibilityID.settingsPathsDuplicate,
+                LauncherAccessibilityID.settingsPathsImport,
+                LauncherAccessibilityID.settingsPathsExport,
+                LauncherAccessibilityID.settingsPathsCustomName,
+                LauncherAccessibilityID.settingsPathsSaveCustom,
+                LauncherAccessibilityID.settingsPathsSeparatorPicker,
+                LauncherAccessibilityID.settingsPathsQuickYearMonth,
+                LauncherAccessibilityID.settingsPathsQuickYearMonthDay,
+                LauncherAccessibilityID.settingsPathsAddSegment,
+                LauncherAccessibilityID.settingsPathsReset,
+                LauncherAccessibilityID.settingsPathsApply,
+            ] + FolderTemplateToken.allCases.map(LauncherAccessibilityID.settingsPathsToken),
+            in: pathsIDs,
+            context: "Settings Paths"
         )
 
         let cameraCatalogStore = LauncherCameraCatalogStore(

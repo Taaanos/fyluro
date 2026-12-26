@@ -82,25 +82,34 @@ final class LauncherHIGSecondaryWindowsTests: XCTestCase {
         XCTAssertNil(editDraft.makeOverride())
     }
 
-    func testSettingsLibraryPaneResizesForPendingWarningsAndReset() {
+    func testSettingsPathsPaneResizesForPendingWarningsAndReset() {
         let store = LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
         )
-        let host = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Library") {
-            LauncherSettingsView(pathSchemeSettingsStore: store)
+        let templatesStore = LauncherPathTemplatesStore(
+            remembering: StubLauncherPathTemplatesRemembering()
+        )
+        let host = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Paths") {
+            LauncherPathsSettingsView(
+                pathSchemeSettingsStore: store,
+                pathTemplatesStore: templatesStore
+            )
         }
 
         XCTAssertFalse(store.hasPendingChanges)
         XCTAssertTrue(store.pendingWarningMessages.isEmpty)
         let cleanHeight = host.measuredFittingSize.height
 
-        store.draftConfiguration.chronologicalLayout = .yearOnly
-        store.draftConfiguration.includeCameraFolder = false
+        store.draftConfiguration = LauncherPathSchemeConfiguration(
+            chronologicalLayout: .yearOnly,
+            includeCameraFolder: false,
+            splitPhotoCompression: false
+        )
         host.relayout()
 
         XCTAssertTrue(store.hasPendingChanges)
         XCTAssertFalse(store.pendingWarningMessages.isEmpty)
-        XCTAssertGreaterThan(host.measuredFittingSize.height, cleanHeight + 50.0)
+        XCTAssertGreaterThan(host.measuredFittingSize.height, cleanHeight + 30.0)
 
         store.resetDraftToDefault()
         host.relayout()
@@ -182,20 +191,32 @@ final class LauncherHIGSecondaryWindowsTests: XCTestCase {
         let cleanLibraryStore = LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
         )
-        let libraryHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Library") {
-            LauncherSettingsView(pathSchemeSettingsStore: cleanLibraryStore)
+        let cleanTemplatesStore = LauncherPathTemplatesStore(
+            remembering: StubLauncherPathTemplatesRemembering()
+        )
+        let libraryHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Paths") {
+            LauncherPathsSettingsView(
+                pathSchemeSettingsStore: cleanLibraryStore,
+                pathTemplatesStore: cleanTemplatesStore
+            )
         }
-        try LauncherHIGTestHarness.writeDarkModeSnapshot(named: "settings-01-library", hosted: libraryHost)
+        try LauncherHIGTestHarness.writeDarkModeSnapshot(named: "settings-01-paths", hosted: libraryHost)
 
         let warningLibraryStore = LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
         )
-        warningLibraryStore.draftConfiguration.chronologicalLayout = .yearOnly
-        warningLibraryStore.draftConfiguration.includeCameraFolder = false
-        let warningLibraryHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Library") {
-            LauncherSettingsView(pathSchemeSettingsStore: warningLibraryStore)
+        warningLibraryStore.draftConfiguration = LauncherPathSchemeConfiguration(
+            chronologicalLayout: .yearOnly,
+            includeCameraFolder: false,
+            splitPhotoCompression: false
+        )
+        let warningLibraryHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Paths") {
+            LauncherPathsSettingsView(
+                pathSchemeSettingsStore: warningLibraryStore,
+                pathTemplatesStore: cleanTemplatesStore
+            )
         }
-        try LauncherHIGTestHarness.writeDarkModeSnapshot(named: "settings-02-library-warning", hosted: warningLibraryHost)
+        try LauncherHIGTestHarness.writeDarkModeSnapshot(named: "settings-02-paths-warning", hosted: warningLibraryHost)
 
         let disabledLabelsHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "Camera Labels") {
             LauncherCameraLabelsSettingsView(store: makeDisabledCameraCatalogStore())

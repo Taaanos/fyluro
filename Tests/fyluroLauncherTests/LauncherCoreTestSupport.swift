@@ -52,6 +52,27 @@ final class StubLauncherPathSchemeRemembering: LauncherPathSchemeRemembering {
     }
 }
 
+final class StubLauncherPathTemplatesRemembering: LauncherPathTemplatesRemembering {
+    private let initialResult: LauncherPathTemplatesLoadResult
+    private(set) var savedTemplates: [[SavedPathTemplate]] = []
+
+    init(initialResult: LauncherPathTemplatesLoadResult = .missing) {
+        self.initialResult = initialResult
+    }
+
+    func load() -> LauncherPathTemplatesLoadResult {
+        if let latest = savedTemplates.last {
+            return .loaded(latest)
+        }
+        return initialResult
+    }
+
+    func save(_ templates: [SavedPathTemplate]) throws -> URL? {
+        savedTemplates.append(templates)
+        return nil
+    }
+}
+
 final class StubLauncherFinderOpening: LauncherFinderOpening {
     private(set) var revealedURLs: [[URL]] = []
     private(set) var openedDirectories: [String] = []

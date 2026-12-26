@@ -161,7 +161,7 @@ struct LauncherDestinationPathSchemePlistCache: LauncherDestinationPathSchemeCac
         var entries = loadEntries()
         let previousEntry = entries[key]
         let combinedHistoryFlag = historyContainsMultipleSchemes
-            || (previousEntry != nil && previousEntry?.archiveSchemeString != schemeString)
+            || (previousEntry.map { !ImportPathScheme.schemesMatch($0.archiveSchemeString, schemeString) } ?? false)
 
         entries[key] = LauncherDestinationPathSchemeCacheEntry(
             archiveSchemeString: schemeString,

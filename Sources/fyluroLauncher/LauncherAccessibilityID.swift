@@ -1,4 +1,5 @@
 import Foundation
+import FyluroCore
 
 enum LauncherAccessibilityID {
     // Setup
@@ -49,14 +50,27 @@ enum LauncherAccessibilityID {
     static let failureBackToSetup = "fyluro.failure.backToSetup"
 
     // Settings
-    static let settingsTabLibrary = "fyluro.settings.tab.library"
+    static let settingsTabPaths = "fyluro.settings.tab.paths"
     static let settingsTabCameraLabels = "fyluro.settings.tab.cameraLabels"
-    static let settingsLibraryPane = "fyluro.settings.library.pane"
-    static let settingsLibraryDateFolders = "fyluro.settings.library.dateFolders"
-    static let settingsLibraryGroupByCamera = "fyluro.settings.library.groupByCamera"
-    static let settingsLibrarySplitPhotoCompression = "fyluro.settings.library.splitPhotoCompression"
-    static let settingsLibraryReset = "fyluro.settings.library.reset"
-    static let settingsLibraryApply = "fyluro.settings.library.apply"
+    static let settingsPathsPane = "fyluro.settings.paths.pane"
+    static let settingsPathsPresetPicker = "fyluro.settings.paths.presetPicker"
+    static let settingsPathsAddSegment = "fyluro.settings.paths.addSegment"
+    static let settingsPathsSeparatorPicker = "fyluro.settings.paths.separatorPicker"
+    static let settingsPathsQuickYearMonth = "fyluro.settings.paths.quickYearMonth"
+    static let settingsPathsQuickYearMonthDay = "fyluro.settings.paths.quickYearMonthDay"
+    static let settingsPathsTokenPrefix = "fyluro.settings.paths.token."
+    static let settingsPathsCustomName = "fyluro.settings.paths.customName"
+    static let settingsPathsSaveCustom = "fyluro.settings.paths.saveCustom"
+    static let settingsPathsDuplicate = "fyluro.settings.paths.duplicate"
+    static let settingsPathsImport = "fyluro.settings.paths.import"
+    static let settingsPathsExport = "fyluro.settings.paths.export"
+    static let settingsPathsReset = "fyluro.settings.paths.reset"
+    static let settingsPathsApply = "fyluro.settings.paths.apply"
+
+    static func settingsPathsToken(_ token: FolderTemplateToken) -> String {
+        "\(settingsPathsTokenPrefix)\(token.rawValue)"
+    }
+
     static let settingsCameraLabelsPane = "fyluro.settings.cameraLabels.pane"
     static let settingsCameraLabelsEnabled = "fyluro.settings.cameraLabels.enabled"
     static let settingsCameraLabelsNewCode = "fyluro.settings.cameraLabels.newCode"
