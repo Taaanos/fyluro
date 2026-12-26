@@ -232,6 +232,8 @@ enum LauncherHIGTestHarness {
         viewModel.sourceScanTask = nil
         viewModel.destinationSpaceCheckTask?.cancel()
         viewModel.destinationSpaceCheckTask = nil
+        viewModel.destinationPathSchemeCheckTask?.cancel()
+        viewModel.destinationPathSchemeCheckTask = nil
     }
 
     static func makeSampleSummary(

@@ -24,6 +24,7 @@ extension LauncherViewModel {
         lastProgressEventAt = runStartedAt
 
         let request = ingestRequest()
+        lastRunPathScheme = request.pathScheme
         appendOutput("[system] Starting in-process ingest: \(sourcePath) -> \(destinationPath)")
 
         let handle = ingestRunnerFactory(request, previewMetadataCache)
@@ -32,6 +33,13 @@ extension LauncherViewModel {
         ingestTask = Task { [weak self] in
             for await event in handle.events {
                 self?.apply(event)
+            }
+            do {
+                _ = try await handle.completion.value
+            } catch {
+                if let self, self.failureReason.isEmpty {
+                    self.failureReason = error.localizedDescription
+                }
             }
             await self?.finishRunIfNeeded()
         }
@@ -50,13 +58,14 @@ extension LauncherViewModel {
     }
 
     func ingestRequest() -> IngestRequest {
-        let configuration = pathSchemeSettingsStore.appliedConfiguration
+        let appliedScheme = pathSchemeSettingsStore.appliedConfiguration.corePathScheme
+        let effectiveScheme = destinationPathSchemeState.effectiveRunPathSchemeOverride ?? appliedScheme
         return IngestRequest(
             sourceURL: URL(fileURLWithPath: sourcePath, isDirectory: true),
             destinationURL: URL(fileURLWithPath: destinationPath, isDirectory: true),
             sourceResolution: "explicit",
             destinationResolution: "explicit",
-            pathScheme: configuration.corePathScheme,
+            pathScheme: effectiveScheme,
             dryRun: false,
             writePDF: true,
             maxParallelCopies: 1,
@@ -65,7 +74,8 @@ extension LauncherViewModel {
             pickSource: false,
             pickDestination: false,
             filmModeOverride: filmModeState.configuration,
-            useCameraCatalog: cameraLabelsPreference.isEnabled
+            useCameraCatalog: cameraLabelsPreference.isEnabled,
+            allowPathSchemeChange: destinationPathSchemeState.allowsPathSchemeChange
         )
     }
 
@@ -212,6 +222,34 @@ extension LauncherViewModel {
         parsedResult = result.finalStatus == "aborted"
             ? .failure
             : .success(idempotentRerun: result.idempotency.classification == "idempotent_rerun")
+
+        if !result.dryRun && (result.counts.committed > 0 || result.counts.duplicateNotCopied > 0) {
+            let trimmedDestinationPath = destinationPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedDestinationPath.isEmpty {
+                let destinationURL = URL(fileURLWithPath: trimmedDestinationPath, isDirectory: true)
+                let schemeString = (lastRunPathScheme ?? pathSchemeSettingsStore.appliedConfiguration.corePathScheme).receiptPathSchemeString
+                let sessionID = result.sessionID
+                let cache = destinationPathSchemeCache
+                let inspector = pathSchemeInspector
+                let historyContainsMultipleSchemes: Bool
+                switch result.pathSchemePreflightNotice {
+                case .overridden:
+                    historyContainsMultipleSchemes = true
+                case .none, .overriddenUnreadableReceipts, .dryRunMismatch, .dryRunUnreadableReceipts:
+                    historyContainsMultipleSchemes = false
+                }
+                Task.detached(priority: .utility) {
+                    cache.recordQualifyingRun(
+                        destinationURL: destinationURL,
+                        schemeString: schemeString,
+                        sessionID: sessionID,
+                        recordedAt: Date(),
+                        historyContainsMultipleSchemes: historyContainsMultipleSchemes,
+                        inspector: inspector
+                    )
+                }
+            }
+        }
     }
 
     @MainActor

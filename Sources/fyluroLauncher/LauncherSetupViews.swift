@@ -28,6 +28,16 @@ struct LauncherSetupRoutePanel: View {
                         }
                     }
                 }
+
+                if let schemeBanner = viewModel.destinationPathSchemeBanner {
+                    NoticeBanner(
+                        tone: schemeBanner.tone,
+                        title: schemeBanner.title,
+                        text: schemeBanner.text
+                    ) {
+                        pathSchemeBannerActions(schemeBanner.actions)
+                    }
+                }
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,6 +95,56 @@ struct LauncherSetupRoutePanel: View {
             .foregroundStyle(.secondary)
             .frame(minWidth: 56)
             .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func pathSchemeBannerActions(_ actions: LauncherPathSchemeBannerActions) -> some View {
+        switch actions {
+        case .chooseMismatch(let canUseArchiveScheme):
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    mismatchActionButtons(canUseArchiveScheme: canUseArchiveScheme)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    mismatchActionButtons(canUseArchiveScheme: canUseArchiveScheme)
+                }
+            }
+            .padding(.top, 2)
+        case .changeChoice:
+            Button("Change", action: viewModel.resetPathSchemeResolution)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 2)
+                .accessibilityIdentifier(LauncherAccessibilityID.setupResetPathSchemeChoice)
+        case .continueUnreadable:
+            Button("Continue Anyway", action: viewModel.acceptUnreadableReceiptsOverrideForCurrentRun)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 2)
+                .accessibilityIdentifier(LauncherAccessibilityID.setupContinueUnreadableReceipts)
+        case .cancelUnreadableOverride:
+            Button("Cancel Override", action: viewModel.resetPathSchemeResolution)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 2)
+                .accessibilityIdentifier(LauncherAccessibilityID.setupResetPathSchemeChoice)
+        }
+    }
+
+    @ViewBuilder
+    private func mismatchActionButtons(canUseArchiveScheme: Bool) -> some View {
+        if canUseArchiveScheme {
+            Button("Use Archive's Scheme", action: viewModel.acceptArchivePathSchemeForCurrentRun)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityLabel("Use archive's scheme for this import")
+                .accessibilityIdentifier(LauncherAccessibilityID.setupUseArchivePathScheme)
+        }
+        Button("Keep My Scheme", action: viewModel.acceptSettingsPathSchemeOverrideForCurrentRun)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityLabel("Keep my scheme for this import")
+            .accessibilityIdentifier(LauncherAccessibilityID.setupKeepSettingsPathScheme)
     }
 }
 

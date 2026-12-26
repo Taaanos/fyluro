@@ -694,4 +694,28 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         viewModel.showThroughputGraph = showActivityGraph
         return viewModel
     }
+
+    func testSetupPathSchemeMismatchBannerFitsIdealWidthWithSingleProminentButton() {
+        let cleanVM = configureSetupReadyViewModel(cameraCount: 2, sidecarCount: 0)
+        let cleanHost = hostMainWindow(cleanVM)
+
+        let viewModel = configureSetupReadyViewModel(cameraCount: 2, sidecarCount: 0)
+        viewModel.destinationPathSchemeState = .mismatch(
+            archiveScheme: ImportPathScheme.default.receiptPathSchemeString,
+            parsedArchiveScheme: .default,
+            chosenScheme: ImportPathScheme(
+                chronologicalLayout: .yearMonthNested,
+                includeCameraFolder: false,
+                splitPhotoCompression: true
+            ).receiptPathSchemeString,
+            historyContainsMultipleSchemes: true,
+            resolution: .pending
+        )
+
+        let hosted = hostMainWindow(viewModel)
+        XCTAssertLessThanOrEqual(hosted.measuredFittingSize.width, LauncherWindowMetrics.idealWidth + 1.0)
+        XCTAssertGreaterThan(hosted.measuredFittingSize.height, cleanHost.measuredFittingSize.height + 20.0)
+        XCTAssertFalse(viewModel.isImportReady)
+        XCTAssertNotNil(viewModel.destinationPathSchemeBanner)
+    }
 }

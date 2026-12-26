@@ -189,6 +189,7 @@ extension LauncherViewModel {
         }
 
         scheduleDestinationSpaceCheckIfNeeded()
+        scheduleDestinationPathSchemeCheckIfNeeded()
 
         if sourcePathValid && destinationPathValid {
             if let invalidPairMessage = LauncherPathValidation.invalidPathPairMessage(
@@ -472,6 +473,121 @@ extension LauncherViewModel {
     func acceptDestinationSpaceOverride() {
         if case let .insufficient(details, overrideAccepted: false) = destinationSpaceState {
             destinationSpaceState = .insufficient(details, overrideAccepted: true)
+        }
+    }
+
+    func scheduleDestinationPathSchemeCheckIfNeeded() {
+        destinationPathSchemeCheckTask?.cancel()
+
+        guard !isRunning else {
+            return
+        }
+
+        let trimmedDestinationPath = destinationPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard LauncherPathValidation.isValidDestinationPath(trimmedDestinationPath) else {
+            destinationPathSchemeState = .unchecked
+            return
+        }
+
+        let chosenScheme = pathSchemeSettingsStore.appliedConfiguration.corePathScheme
+        let chosenSchemeString = chosenScheme.receiptPathSchemeString
+        let destinationURL = URL(fileURLWithPath: trimmedDestinationPath, isDirectory: true)
+        let cache = destinationPathSchemeCache
+        let inspector = pathSchemeInspector
+
+        destinationPathSchemeState = .checking
+
+        destinationPathSchemeCheckTask = Task { [weak self] in
+            let resolution = await Task.detached(priority: .utility) {
+                cache.resolve(destinationURL: destinationURL, inspector: inspector)
+            }.value
+
+            guard !Task.isCancelled,
+                  let self,
+                  !self.isRunning,
+                  self.destinationPath.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedDestinationPath,
+                  self.pathSchemeSettingsStore.appliedConfiguration.corePathScheme == chosenScheme else {
+                return
+            }
+
+            switch resolution {
+            case .noEvidence:
+                self.destinationPathSchemeState = .compatible
+            case .detected(let archiveScheme, let parsedArchiveScheme, _, _, let historyContainsMultipleSchemes):
+                if archiveScheme == chosenSchemeString {
+                    self.destinationPathSchemeState = .compatible
+                } else {
+                    self.destinationPathSchemeState = .mismatch(
+                        archiveScheme: archiveScheme,
+                        parsedArchiveScheme: parsedArchiveScheme,
+                        chosenScheme: chosenSchemeString,
+                        historyContainsMultipleSchemes: historyContainsMultipleSchemes,
+                        resolution: .pending
+                    )
+                }
+            case .unreadableReceipts(let unreadableFiles):
+                self.destinationPathSchemeState = .unreadableReceipts(
+                    unreadableFiles: unreadableFiles,
+                    overrideAccepted: false
+                )
+            }
+        }
+    }
+
+    func acceptArchivePathSchemeForCurrentRun() {
+        guard case let .mismatch(archiveScheme, parsedArchiveScheme, chosenScheme, historyContainsMultipleSchemes, _) = destinationPathSchemeState,
+              let parsedArchiveScheme else {
+            return
+        }
+        destinationPathSchemeState = .mismatch(
+            archiveScheme: archiveScheme,
+            parsedArchiveScheme: parsedArchiveScheme,
+            chosenScheme: chosenScheme,
+            historyContainsMultipleSchemes: historyContainsMultipleSchemes,
+            resolution: .useArchiveScheme(parsedArchiveScheme)
+        )
+    }
+
+    func acceptSettingsPathSchemeOverrideForCurrentRun() {
+        guard case let .mismatch(archiveScheme, parsedArchiveScheme, chosenScheme, historyContainsMultipleSchemes, _) = destinationPathSchemeState else {
+            return
+        }
+        destinationPathSchemeState = .mismatch(
+            archiveScheme: archiveScheme,
+            parsedArchiveScheme: parsedArchiveScheme,
+            chosenScheme: chosenScheme,
+            historyContainsMultipleSchemes: historyContainsMultipleSchemes,
+            resolution: .keepSettingsScheme
+        )
+    }
+
+    func acceptUnreadableReceiptsOverrideForCurrentRun() {
+        guard case let .unreadableReceipts(unreadableFiles, overrideAccepted: false) = destinationPathSchemeState else {
+            return
+        }
+        destinationPathSchemeState = .unreadableReceipts(
+            unreadableFiles: unreadableFiles,
+            overrideAccepted: true
+        )
+    }
+
+    func resetPathSchemeResolution() {
+        switch destinationPathSchemeState {
+        case .unchecked, .checking, .compatible:
+            return
+        case .mismatch(let archiveScheme, let parsedArchiveScheme, let chosenScheme, let historyContainsMultipleSchemes, _):
+            destinationPathSchemeState = .mismatch(
+                archiveScheme: archiveScheme,
+                parsedArchiveScheme: parsedArchiveScheme,
+                chosenScheme: chosenScheme,
+                historyContainsMultipleSchemes: historyContainsMultipleSchemes,
+                resolution: .pending
+            )
+        case .unreadableReceipts(let unreadableFiles, _):
+            destinationPathSchemeState = .unreadableReceipts(
+                unreadableFiles: unreadableFiles,
+                overrideAccepted: false
+            )
         }
     }
 

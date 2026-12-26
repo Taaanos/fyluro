@@ -98,6 +98,55 @@ enum LauncherDestinationSpaceState: Equatable {
     }
 }
 
+enum PathSchemeMismatchResolution: Equatable, Sendable {
+    case pending
+    case useArchiveScheme(ImportPathScheme)
+    case keepSettingsScheme
+}
+
+enum LauncherDestinationPathSchemeState: Equatable, Sendable {
+    case unchecked
+    case checking
+    case compatible
+    case mismatch(
+        archiveScheme: String,
+        parsedArchiveScheme: ImportPathScheme?,
+        chosenScheme: String,
+        historyContainsMultipleSchemes: Bool,
+        resolution: PathSchemeMismatchResolution
+    )
+    case unreadableReceipts(unreadableFiles: [String], overrideAccepted: Bool)
+
+    var blocksImport: Bool {
+        switch self {
+        case .unchecked, .checking, .compatible:
+            return false
+        case .mismatch(_, _, _, _, let resolution):
+            return resolution == .pending
+        case .unreadableReceipts(_, let overrideAccepted):
+            return !overrideAccepted
+        }
+    }
+
+    var effectiveRunPathSchemeOverride: ImportPathScheme? {
+        if case let .mismatch(_, _, _, _, .useArchiveScheme(scheme)) = self {
+            return scheme
+        }
+        return nil
+    }
+
+    var allowsPathSchemeChange: Bool {
+        switch self {
+        case .mismatch(_, _, _, _, .keepSettingsScheme):
+            return true
+        case .unreadableReceipts(_, overrideAccepted: true):
+            return true
+        case .unchecked, .checking, .compatible, .mismatch, .unreadableReceipts:
+            return false
+        }
+    }
+}
+
 enum OutputStreamKind: String {
     case stdout = "stdout"
     case stderr = "stderr"

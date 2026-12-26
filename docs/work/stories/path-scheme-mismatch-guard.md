@@ -1,6 +1,6 @@
 # ST-24: Path-scheme mismatch preflight guard and local per-folder cache
 
-**Status:** `in-progress` (Slices 1 and 2 complete; Slice 3 next)
+**Status:** `done` (Slices 1, 2, and 3 complete on 2026-12-26)
 **Raised:** 2026-12-26 · **Type:** Behavior change (`ADR-010` and spec update)
 **Related:** `I-2`, `I-6`, `I-7`, `I-9`, `I-10`, [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 1, 3, 4, 7, 9, 10, 11, 12), [custom-path-engine.md](custom-path-engine.md) (`ST-20`).
 

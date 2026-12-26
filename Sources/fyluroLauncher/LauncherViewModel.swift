@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import FyluroCore
 import FyluroEngine
@@ -94,6 +95,7 @@ final class LauncherViewModel: ObservableObject {
         }
     }
     @Published var destinationSpaceState: LauncherDestinationSpaceState = .unchecked
+    @Published var destinationPathSchemeState: LauncherDestinationPathSchemeState = .unchecked
     @Published var filmModeState: LauncherFilmModeState = .disabled {
         didSet {
             guard oldValue != filmModeState else { return }
@@ -191,6 +193,8 @@ final class LauncherViewModel: ObservableObject {
     let destinationDefaulting: LauncherDestinationDefaulting
     let destinationRemembering: LauncherDestinationRemembering
     let pathSchemeSettingsStore: LauncherPathSchemeSettingsStore
+    let pathSchemeInspector: any ArchivePathSchemeInspecting
+    let destinationPathSchemeCache: any LauncherDestinationPathSchemeCaching
     let cameraLabelsPreference: any LauncherCameraLabelsPreferring
     let filmModeRemembering: LauncherFilmModeRemembering
     let sourceScanner: any LauncherSourceScanning
@@ -221,6 +225,9 @@ final class LauncherViewModel: ObservableObject {
     var sawFinishedEvent = false
     var sourceScanTask: Task<Void, Never>?
     var destinationSpaceCheckTask: Task<Void, Never>?
+    var destinationPathSchemeCheckTask: Task<Void, Never>?
+    var lastRunPathScheme: ImportPathScheme?
+    private var pathSchemeSettingsObserver: AnyCancellable?
     var lastDestinationSpaceCheckedPath = ""
     var hasPreparedLaunchDefaults = false
     var lastPreviewSummary: LauncherSourceScopeSummary?
@@ -231,6 +238,8 @@ final class LauncherViewModel: ObservableObject {
         destinationRemembering: LauncherDestinationRemembering? = nil,
         destinationDefaulting: LauncherDestinationDefaulting? = nil,
         pathSchemeSettingsStore: LauncherPathSchemeSettingsStore? = nil,
+        pathSchemeInspector: any ArchivePathSchemeInspecting = ArchivePathSchemeInspector(),
+        destinationPathSchemeCache: (any LauncherDestinationPathSchemeCaching)? = nil,
         filmModeRemembering: LauncherFilmModeRemembering? = nil,
         sourceScanner: any LauncherSourceScanning = LauncherSharedSourceScanner(),
         cameraLabelsPreference: (any LauncherCameraLabelsPreferring)? = nil,
@@ -257,6 +266,10 @@ final class LauncherViewModel: ObservableObject {
         self.destinationRemembering = resolvedDestinationRemembering
         self.destinationDefaulting = destinationDefaulting ?? LauncherDestinationAutoPicker(memory: resolvedDestinationRemembering)
         self.pathSchemeSettingsStore = resolvedPathSchemeStore
+        self.pathSchemeInspector = pathSchemeInspector
+        self.destinationPathSchemeCache = destinationPathSchemeCache ?? LauncherDestinationPathSchemePlistCache(
+            fileURL: LauncherDestinationPathSchemeCacheLocation.fileURL(devHooksState: devHooksState)
+        )
         self.filmModeRemembering = resolvedFilmModeRemembering
         self.sourceScanner = sourceScanner
         self.cameraLabelsPreference = resolvedCameraLabelsPreference
@@ -266,6 +279,13 @@ final class LauncherViewModel: ObservableObject {
         self.ingestRunnerFactory = ingestRunnerFactory
         self.showThroughputGraph = userDefaults.bool(forKey: Self.showThroughputGraphDefaultsKey)
         startObservingWorkspaceMountNotifications()
+        pathSchemeSettingsObserver = resolvedPathSchemeStore.$appliedConfiguration
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.scheduleDestinationPathSchemeCheckIfNeeded()
+                }
+            }
     }
 
     func logDevState(event: String, fields: [String: String] = [:]) {
@@ -364,6 +384,8 @@ final class LauncherViewModel: ObservableObject {
         throughputTickTask?.cancel()
         sourceScanTask?.cancel()
         destinationSpaceCheckTask?.cancel()
+        destinationPathSchemeCheckTask?.cancel()
+        pathSchemeSettingsObserver?.cancel()
         for observer in workspaceObservers {
             workspaceNotificationCenter.removeObserver(observer)
         }

@@ -3,6 +3,20 @@ import FyluroCore
 import FyluroEngine
 import SwiftUI
 
+struct LauncherPathSchemeBannerContent: Equatable {
+    let tone: LauncherTone
+    let title: String
+    let text: String
+    let actions: LauncherPathSchemeBannerActions
+}
+
+enum LauncherPathSchemeBannerActions: Equatable {
+    case chooseMismatch(canUseArchiveScheme: Bool)
+    case changeChoice
+    case continueUnreadable
+    case cancelUnreadableOverride
+}
+
 extension LauncherViewModel {
     var sourcePathValid: Bool {
         LauncherPathValidation.isValidSourcePath(sourcePath)
@@ -21,7 +35,7 @@ extension LauncherViewModel {
     }
 
     var isImportReady: Bool {
-        guard canStart, !isDestinationSpaceBlocking else {
+        guard canStart, !isDestinationSpaceBlocking, !destinationPathSchemeState.blocksImport else {
             return false
         }
 
@@ -30,6 +44,66 @@ extension LauncherViewModel {
         }
 
         return false
+    }
+
+    var destinationPathSchemeBanner: LauncherPathSchemeBannerContent? {
+        switch destinationPathSchemeState {
+        case .unchecked, .checking, .compatible:
+            return nil
+        case .mismatch(
+            let archiveScheme,
+            let parsedArchiveScheme,
+            let chosenScheme,
+            let historyContainsMultipleSchemes,
+            let resolution
+        ):
+            let archiveLabel = parsedArchiveScheme?.displayLabel ?? archiveScheme
+            let chosenLabel = ImportPathScheme.parseReceiptPathSchemeString(chosenScheme)?.displayLabel ?? chosenScheme
+            switch resolution {
+            case .pending:
+                var detail = "This archive uses \(archiveLabel). Your Settings use \(chosenLabel). Earlier files will not match as duplicates under a different layout."
+                if historyContainsMultipleSchemes {
+                    detail += " Earlier receipts also contain another scheme."
+                }
+                return LauncherPathSchemeBannerContent(
+                    tone: .attention,
+                    title: "Different folder scheme detected",
+                    text: detail,
+                    actions: .chooseMismatch(canUseArchiveScheme: parsedArchiveScheme != nil)
+                )
+            case .useArchiveScheme(let scheme):
+                return LauncherPathSchemeBannerContent(
+                    tone: .info,
+                    title: "Using archive's folder scheme for this import",
+                    text: "This import will use \(scheme.displayLabel). Your Settings remain unchanged.",
+                    actions: .changeChoice
+                )
+            case .keepSettingsScheme:
+                return LauncherPathSchemeBannerContent(
+                    tone: .attention,
+                    title: "Keeping your folder scheme for this import",
+                    text: "This import will use \(chosenLabel) and record the override in the receipt. Earlier files under \(archiveLabel) will not match as duplicates.",
+                    actions: .changeChoice
+                )
+            }
+        case .unreadableReceipts(let unreadableFiles, let overrideAccepted):
+            let preview = unreadableFiles.prefix(3).joined(separator: ", ")
+            let suffix = unreadableFiles.count > 3 ? " (and \(unreadableFiles.count - 3) more)" : ""
+            if overrideAccepted {
+                return LauncherPathSchemeBannerContent(
+                    tone: .attention,
+                    title: "Continuing with unreadable receipts",
+                    text: "Could not read \(preview)\(suffix). The override will be recorded in this receipt.",
+                    actions: .cancelUnreadableOverride
+                )
+            }
+            return LauncherPathSchemeBannerContent(
+                tone: .attention,
+                title: "Cannot check archive folder scheme",
+                text: "_ingest_receipts/ contains unreadable receipt files: \(preview)\(suffix).",
+                actions: .continueUnreadable
+            )
+        }
     }
 
     var isDestinationSpaceBlocking: Bool {

@@ -23,7 +23,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-13 | Single copy stream for rotational HDD destinations | `done` | No | [Below](#completed-stories) |
 | ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after `ADR-003`) | [Below](#st-14-receipt-write-batching-for-post-phase-bursts) |
 | ST-23 | Interactive app UI automation and gated dev hooks | `done` | No | [Below](#completed-stories) |
-| ST-24 | Path-scheme mismatch preflight guard and local per-folder cache | `in-progress` | No (Slice 1 approved; CLI flags unhidden in Slice 2) | [path-scheme-mismatch-guard.md](stories/path-scheme-mismatch-guard.md) |
+| ST-24 | Path-scheme mismatch preflight guard and local per-folder cache | `done` | No | [path-scheme-mismatch-guard.md](stories/path-scheme-mismatch-guard.md) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No | [Below](#completed-stories) |
 | ST-17 | GitHub Actions CI and E2E test pipeline | `parked` | No (solo dev; revisit for PRs) | [Below](#st-17-github-actions-ci-and-e2e-test-pipeline) |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No | [Below](#completed-stories) |
@@ -111,7 +111,7 @@ Benchmark a 5,000-file ingest after `ADR-003` and decide whether burst `write()`
 
 ### ST-24. Path-scheme mismatch preflight guard and local per-folder cache
 
-- **Status:** `in-progress` (Slice 1 approved 2026-12-26)
+- **Status:** `done` (2026-12-26)
 - **Type:** Behavior change (`ADR-010` and spec update before code)
 - **Spec / Invariants:** I-1, I-2, I-6, I-7, I-9, I-10, ROL-6 Sections 1, 3, 4, 7, 9, 10, 11, 12
 - **Detail file:** [path-scheme-mismatch-guard.md](stories/path-scheme-mismatch-guard.md)
@@ -121,7 +121,7 @@ Stop accidental split archives when a run uses a different path scheme than the 
 Use a local plist cache in Application Support validated against `_ingest_receipts/` metadata to keep `I-9` unchanged and reduce HDD seeks.
 
 **Next step:**
-Finish Slice 1 (spec, `ADR-010`, `FyluroCore`, `FyluroEngine`, and tests), then proceed to Slice 2 (CLI) and Slice 3 (App).
+Align sibling `fyluro-site` (`content/docs/`) docs when ready.
 
 ---
 

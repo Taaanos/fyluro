@@ -359,4 +359,54 @@ final class LauncherAccessibilityIdentifierTests: XCTestCase {
             context: "Settings Camera Labels"
         )
     }
+
+    func testPathSchemeMismatchAndUnreadableReceiptIdentifiers() {
+        let (viewModel, _) = makeIsolatedViewModel()
+        viewModel.sourcePath = fixtures.sourceURL.path
+        viewModel.destinationPath = fixtures.destinationURL.path
+        LauncherHIGTestHarness.cancelBackgroundTasks(on: viewModel)
+        viewModel.destinationPathSchemeState = .mismatch(
+            archiveScheme: ImportPathScheme.default.receiptPathSchemeString,
+            parsedArchiveScheme: .default,
+            chosenScheme: ImportPathScheme(
+                chronologicalLayout: .yearMonthNested,
+                includeCameraFolder: false,
+                splitPhotoCompression: false
+            ).receiptPathSchemeString,
+            historyContainsMultipleSchemes: false,
+            resolution: .pending
+        )
+
+        let pendingHost = host { makeMainContentView(viewModel) }
+        let pendingIDs = collectAccessibilityIdentifiers(in: pendingHost.hostingView)
+        assertContains(
+            [
+                LauncherAccessibilityID.setupUseArchivePathScheme,
+                LauncherAccessibilityID.setupKeepSettingsPathScheme,
+            ],
+            in: pendingIDs,
+            context: "Setup Path Scheme Mismatch Pending"
+        )
+
+        viewModel.acceptArchivePathSchemeForCurrentRun()
+        let chosenHost = host { makeMainContentView(viewModel) }
+        let chosenIDs = collectAccessibilityIdentifiers(in: chosenHost.hostingView)
+        assertContains(
+            [LauncherAccessibilityID.setupResetPathSchemeChoice],
+            in: chosenIDs,
+            context: "Setup Path Scheme Choice Reset"
+        )
+
+        viewModel.destinationPathSchemeState = .unreadableReceipts(
+            unreadableFiles: ["corrupt.ndjson"],
+            overrideAccepted: false
+        )
+        let unreadableHost = host { makeMainContentView(viewModel) }
+        let unreadableIDs = collectAccessibilityIdentifiers(in: unreadableHost.hostingView)
+        assertContains(
+            [LauncherAccessibilityID.setupContinueUnreadableReceipts],
+            in: unreadableIDs,
+            context: "Setup Unreadable Receipts"
+        )
+    }
 }
