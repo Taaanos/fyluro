@@ -7,6 +7,7 @@ This folder holds the product spec, guides, decisions, test plans, and work trac
 | Path | Content |
 | --- | --- |
 | [ROL-6-spec-and-invariants.md](ROL-6-spec-and-invariants.md) | The source of truth for product behavior and invariants. |
+| [specs/custom-folder-schemes.md](specs/custom-folder-schemes.md) | Specification for app-only tokenized custom folder schemes (`ST-20`, `ADR-011`). |
 | [Fyluro Docs](https://fyluro.thanosam.com/docs) | End-user documentation (maintained in the `fyluro-site` repository). |
 | [adr/](adr/) | Architecture decision records (`0001` to `0005`). |
 
