@@ -3,11 +3,27 @@ import SwiftUI
 
 struct LauncherSetupRoutePanel: View {
     @ObservedObject var viewModel: LauncherViewModel
+    @ObservedObject var pathSchemeSettingsStore: LauncherPathSchemeSettingsStore
+    @ObservedObject var pathTemplatesStore: LauncherPathTemplatesStore
+
+    @MainActor
+    init(
+        viewModel: LauncherViewModel,
+        pathTemplatesStore: LauncherPathTemplatesStore? = nil
+    ) {
+        self.viewModel = viewModel
+        self.pathSchemeSettingsStore = viewModel.pathSchemeSettingsStore
+        self.pathTemplatesStore = pathTemplatesStore ?? viewModel.pathTemplatesStore
+    }
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
                 horizontalRoute
+
+                Divider()
+
+                folderLayoutRow
 
                 if let routeError = viewModel.setupRouteErrorText {
                     NoticeBanner(tone: .error, text: routeError)
@@ -49,6 +65,102 @@ struct LauncherSetupRoutePanel: View {
             sourceEndpoint
             routeArrow(symbolName: "arrow.right")
             destinationEndpoint
+        }
+    }
+
+    private enum SetupTemplateSelection: Hashable {
+        case archiveOverride
+        case builtIn(String)
+        case custom(UUID)
+        case unsavedCustom
+    }
+
+    private var currentTemplateSelection: SetupTemplateSelection {
+        if viewModel.destinationPathSchemeState.effectiveRunPathSchemeOverride != nil {
+            return .archiveOverride
+        }
+        let appliedTemplate = pathSchemeSettingsStore.appliedConfiguration.template
+        if let customMatch = pathTemplatesStore.customTemplates.first(where: { $0.parsedTemplate == appliedTemplate }) {
+            return .custom(customMatch.id)
+        }
+        if let builtInMatch = BuiltInPathPreset.matching(template: appliedTemplate) {
+            return .builtIn(builtInMatch.id)
+        }
+        return .unsavedCustom
+    }
+
+    private var templateSelectionBinding: Binding<SetupTemplateSelection> {
+        Binding(
+            get: { currentTemplateSelection },
+            set: { selection in
+                switch selection {
+                case .builtIn(let id):
+                    if let preset = BuiltInPathPreset.all.first(where: { $0.id == id }) {
+                        viewModel.selectSetupTemplate(preset.template)
+                    }
+                case .custom(let id):
+                    if let custom = pathTemplatesStore.customTemplates.first(where: { $0.id == id }),
+                       let parsed = custom.parsedTemplate {
+                        viewModel.selectSetupTemplate(parsed)
+                    }
+                case .archiveOverride, .unsavedCustom:
+                    break
+                }
+            }
+        )
+    }
+
+    private var folderLayoutRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text("Folder Layout")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 8)
+
+            Picker("Folder Layout", selection: templateSelectionBinding) {
+                if let archiveOverride = viewModel.destinationPathSchemeState.effectiveRunPathSchemeOverride {
+                    Text("Archive's Scheme (\(archiveOverride.displayLabel))")
+                        .tag(SetupTemplateSelection.archiveOverride)
+                }
+
+                if !pathTemplatesStore.pinnedCustomTemplates.isEmpty {
+                    Section("Pinned") {
+                        ForEach(pathTemplatesStore.pinnedCustomTemplates) { entry in
+                            Text(entry.name)
+                                .tag(SetupTemplateSelection.custom(entry.id))
+                        }
+                    }
+                }
+
+                Section("Built-in") {
+                    ForEach(BuiltInPathPreset.all) { preset in
+                        Text(preset.name)
+                            .tag(SetupTemplateSelection.builtIn(preset.id))
+                    }
+                }
+
+                if !pathTemplatesStore.unpinnedCustomTemplates.isEmpty {
+                    Section("Custom") {
+                        ForEach(pathTemplatesStore.unpinnedCustomTemplates) { entry in
+                            Text(entry.name)
+                                .tag(SetupTemplateSelection.custom(entry.id))
+                        }
+                    }
+                }
+
+                if currentTemplateSelection == .unsavedCustom {
+                    Text(pathSchemeSettingsStore.appliedConfiguration.template.displayLabel)
+                        .tag(SetupTemplateSelection.unsavedCustom)
+                }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(maxWidth: 320, alignment: .trailing)
+            .disabled(viewModel.isRunning)
+            .accessibilityLabel("Folder layout template")
+            .accessibilityIdentifier(LauncherAccessibilityID.setupTemplatePicker)
         }
     }
 
@@ -258,6 +370,11 @@ struct LauncherSourceInventoryPanel: View {
                         Divider()
                         cameraList
                     }
+
+                    if viewModel.showsPlannedFolderTreeDisclosure {
+                        Divider()
+                        plannedFolderTreeSection
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -363,6 +480,184 @@ struct LauncherSourceInventoryPanel: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var plannedFolderTreeSection: some View {
+        let isExpanded = viewModel.plannedFolderTreeDisclosure == .expanded
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button(action: viewModel.togglePlannedFolderTree) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .frame(width: 10)
+                        Image(systemName: "folder")
+                            .font(.caption)
+                        Text("Planned Folder Tree")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isExpanded ? "Hide planned folder tree" : "Show planned folder tree")
+                .accessibilityIdentifier(LauncherAccessibilityID.setupPlannedFolderTreeToggle)
+
+                Spacer()
+            }
+
+            if isExpanded {
+                plannedFolderTreeContent
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var plannedFolderTreeContent: some View {
+        switch viewModel.plannedFolderTreeState {
+        case .idle:
+            Text("Planned folder preview is unavailable until scan finishes.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .computing:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Computing planned folders…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .ready(let tree):
+            VStack(alignment: .leading, spacing: 6) {
+                plannedTreeSummaryLine(tree)
+
+                if tree.rows.count > LauncherWindowMetrics.maxVisiblePlannedTreeRows {
+                    ScrollView(.vertical) {
+                        plannedTreeRows(tree)
+                            .padding(.trailing, 14)
+                    }
+                    .frame(height: LauncherWindowMetrics.plannedFolderTreeMaxHeight)
+                } else {
+                    plannedTreeRows(tree)
+                }
+            }
+        }
+    }
+
+    private func plannedTreeSummaryLine(_ tree: LauncherPlannedFolderTree) -> some View {
+        let fileNoun = tree.totalFileCount == 1 ? "file" : "files"
+        return HStack(spacing: 6) {
+            Text("\(tree.totalFileCount) \(fileNoun) • \(viewModel.formattedBytes(tree.totalBytes))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if tree.renamedCount > 0 {
+                Text("\(tree.renamedCount) renamed (-1)")
+                    .font(.caption)
+                    .foregroundStyle(LauncherTone.attention.color)
+            }
+
+            if tree.duplicateCount > 0 {
+                Text("\(tree.duplicateCount) skipped")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func plannedTreeRows(_ tree: LauncherPlannedFolderTree) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(tree.rows) { row in
+                plannedTreeRow(row)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func plannedTreeRow(_ row: LauncherPlannedFolderTreeRow) -> some View {
+        HStack(spacing: 6) {
+            switch row.kind {
+            case .folder(let fileCount, let totalBytes, let renamedCount, let duplicateCount):
+                Image(systemName: "folder")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(row.name)
+                    .font(.system(.caption, design: .monospaced).weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                folderMetaText(
+                    fileCount: fileCount,
+                    totalBytes: totalBytes,
+                    renamedCount: renamedCount,
+                    duplicateCount: duplicateCount
+                )
+            case .file(let symbolName, let sizeBytes, let outcome):
+                Image(systemName: symbolName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(row.name)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(outcome == .duplicate ? .tertiary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                fileOutcomeBadge(outcome)
+                Spacer(minLength: 8)
+                Text(viewModel.formattedBytes(sizeBytes))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+            case .overflow(let remainingCount):
+                Text("… and \(remainingCount) more")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.leading, CGFloat(row.depth) * 14)
+    }
+
+    private func folderMetaText(
+        fileCount: Int,
+        totalBytes: Int64,
+        renamedCount: Int,
+        duplicateCount: Int
+    ) -> some View {
+        var parts = ["\(fileCount) • \(viewModel.formattedBytes(totalBytes))"]
+        if renamedCount > 0 {
+            parts.append("\(renamedCount) -1")
+        }
+        if duplicateCount > 0 {
+            parts.append("\(duplicateCount) skipped")
+        }
+        return Text(parts.joined(separator: " · "))
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(renamedCount > 0 ? LauncherTone.attention.color : .secondary)
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private func fileOutcomeBadge(_ outcome: LauncherPlannedFolderTreeRow.FileOutcome) -> some View {
+        switch outcome {
+        case .new:
+            EmptyView()
+        case .renamed:
+            Text("-1 rename")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(LauncherTone.attention.color)
+                .fixedSize()
+        case .duplicate:
+            Text("Duplicate")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        }
     }
 
     private func rowLabel(for row: LauncherCameraInventoryRowPresentation) -> Text {

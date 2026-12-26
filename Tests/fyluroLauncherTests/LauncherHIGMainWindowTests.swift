@@ -718,4 +718,72 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         XCTAssertFalse(viewModel.isImportReady)
         XCTAssertNotNil(viewModel.destinationPathSchemeBanner)
     }
+
+    func testSetupFilmModeDayTokenNoticeAndPlannedFolderTreeDisclosure() throws {
+        let dayTemplate = try FolderTemplate(canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}")
+        let monthTemplate = try FolderTemplate(canonicalString: "{YYYY}/{YYYYMM}/{camera_model}/{media_type}")
+
+        let viewModel = configureSetupReadyViewModel(cameraCount: 2, sidecarCount: 1)
+        let hosted = hostMainWindow(viewModel)
+        let collapsedHeight = hosted.measuredFittingSize.height
+
+        // Film Mode + day template shows non-blocking inline notice and grows height cleanly.
+        viewModel.filmModeState = .enabled(
+            FilmModeOverride(year: 2026, month: 5, camera: "Pentax K1000", filmStock: nil, iso: nil, creator: nil, copyright: nil)
+        )
+        hosted.relayout()
+        let filmMonthHeight = hosted.measuredFittingSize.height
+        XCTAssertNil(viewModel.filmModeDayTokenNoticeText)
+
+        viewModel.selectSetupTemplate(dayTemplate)
+        hosted.relayout()
+        XCTAssertNotNil(viewModel.filmModeDayTokenNoticeText)
+        XCTAssertTrue(viewModel.isImportReady)
+        XCTAssertLessThanOrEqual(hosted.measuredFittingSize.width, LauncherWindowMetrics.idealWidth + 1.0)
+        XCTAssertGreaterThan(hosted.measuredFittingSize.height, filmMonthHeight + 20.0)
+
+        viewModel.selectSetupTemplate(monthTemplate)
+        viewModel.disableFilmMode()
+        hosted.relayout()
+        XCTAssertNil(viewModel.filmModeDayTokenNoticeText)
+        XCTAssertEqual(hosted.measuredFittingSize.height, collapsedHeight, accuracy: 2.0)
+
+        // Expanding Planned Folder Tree caps scroll height on large trees and restores height when collapsed.
+        let largeRows: [LauncherPlannedFolderTreeRow] = [
+            LauncherPlannedFolderTreeRow(
+                id: "dir:2026",
+                name: "2026",
+                depth: 0,
+                kind: .folder(fileCount: 20, totalBytes: 100_000, renamedCount: 2, duplicateCount: 1)
+            ),
+        ] + (1...18).map { index in
+            LauncherPlannedFolderTreeRow(
+                id: "file:2026/IMG_\(index).JPG",
+                name: "IMG_\(index).JPG",
+                depth: 1,
+                kind: .file(
+                    symbolName: "photo",
+                    sizeBytes: 5_000,
+                    outcome: index == 1 ? .renamed(suffix: 1) : (index == 2 ? .duplicate : .new)
+                )
+            )
+        }
+        viewModel.plannedFolderTreeState = .ready(LauncherPlannedFolderTree(
+            totalFileCount: 20,
+            totalBytes: 100_000,
+            stageAndCommitCount: 19,
+            renamedCount: 2,
+            duplicateCount: 1,
+            rows: largeRows
+        ))
+        viewModel.togglePlannedFolderTree()
+        hosted.relayout()
+        let expandedHeight = hosted.measuredFittingSize.height
+        XCTAssertGreaterThan(expandedHeight, collapsedHeight + 80.0)
+        XCTAssertLessThanOrEqual(expandedHeight - collapsedHeight, LauncherWindowMetrics.plannedFolderTreeMaxHeight + 80.0)
+
+        viewModel.togglePlannedFolderTree()
+        hosted.relayout()
+        XCTAssertEqual(hosted.measuredFittingSize.height, collapsedHeight, accuracy: 2.0)
+    }
 }

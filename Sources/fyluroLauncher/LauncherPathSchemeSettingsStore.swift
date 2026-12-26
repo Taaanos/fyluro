@@ -244,6 +244,11 @@ final class LauncherPathSchemeSettingsStore: ObservableObject {
         draftSegments[segmentIndex].tokens[tokenIndex].precedingSeparator = (current == .hyphen) ? .underscore : .hyphen
     }
 
+    func applyTemplate(_ template: FolderTemplate) {
+        loadDraft(template: template)
+        applyDraft()
+    }
+
     func applyDraft() {
         guard let validTemplate = validatedDraftTemplate else {
             return

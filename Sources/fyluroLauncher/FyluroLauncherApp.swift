@@ -41,6 +41,7 @@ struct FyluroLauncherApp: App {
         WindowGroup(id: LauncherSceneID.main) {
             LauncherContentView(
                 pathSchemeSettingsStore: pathSchemeSettingsStore,
+                pathTemplatesStore: pathTemplatesStore,
                 cameraCatalogStore: cameraCatalogStore,
                 windowCoordinator: windowCoordinator,
                 userDefaults: userDefaults,
@@ -81,6 +82,8 @@ enum LauncherWindowMetrics {
     static let idealWidth: CGFloat = 560
     static let cameraInventoryMaxHeight: CGFloat = 184
     static let maxVisibleCameraRows = 6
+    static let plannedFolderTreeMaxHeight: CGFloat = 200
+    static let maxVisiblePlannedTreeRows = 7
     static let completionWarningListMaxHeight: CGFloat = 140
     static let maxVisibleCompletionWarningRows = 4
     static let filmModeSheetWidth: CGFloat = 480

@@ -128,9 +128,30 @@ public struct IngestPreparationService {
         existingFinalFiles: [String: String?] = [:],
         filmModeOverride: FilmModeOverride? = nil
     ) throws -> IngestPreparation {
-        var scanned = try scan(sourceRoot: sourceRoot, metadataCache: metadataCache, progress: progress)
+        let scanned = try scan(sourceRoot: sourceRoot, metadataCache: metadataCache, progress: progress)
+        return plan(
+            preparation: scanned,
+            destRoot: destRoot,
+            sessionID: sessionID,
+            existingFinalFiles: existingFinalFiles,
+            sourceHashesByPath: [:],
+            filmModeOverride: filmModeOverride
+        )
+    }
+
+    public func plan(
+        preparation: IngestPreparation,
+        destRoot: URL,
+        sessionID: String,
+        existingFinalFiles: [String: String?] = [:],
+        sourceHashesByPath: [String: String] = [:],
+        filmModeOverride: FilmModeOverride? = nil
+    ) -> IngestPreparation {
+        let scanned: IngestPreparation
         if let filmModeOverride {
-            scanned = applyingFilmModeOverride(filmModeOverride, to: scanned)
+            scanned = applyingFilmModeOverride(filmModeOverride, to: preparation)
+        } else {
+            scanned = preparation
         }
         let photoCompressionClassifier = PhotoCompressionClassifier()
         var photoCompressionBucketsByMediaPath: [String: PhotoCompressionBucket] = [:]
@@ -143,7 +164,7 @@ public struct IngestPreparationService {
             DestinationPathPlanner.SourceFile(
                 candidate: candidate,
                 cameraLabel: scanned.cameraInference(for: candidate).cameraLabel,
-                sourceHash: nil,
+                sourceHash: sourceHashesByPath[candidate.absolutePath],
                 photoCompressionBucketOverride: photoCompressionBucketsByMediaPath[candidate.absolutePath]
             )
         }
@@ -172,7 +193,7 @@ public struct IngestPreparationService {
                 plannerInputs.append(DestinationPathPlanner.SourceFile(
                     candidate: sidecarCandidate,
                     cameraLabel: inference.cameraLabel,
-                    sourceHash: nil,
+                    sourceHash: sourceHashesByPath[sidecar.absolutePath],
                     photoCompressionBucketOverride: photoCompressionBucketsByMediaPath[candidate.absolutePath]
                 ))
                 cameraInferenceByPath[sidecar.absolutePath] = inference

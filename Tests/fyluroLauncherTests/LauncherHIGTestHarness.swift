@@ -234,6 +234,8 @@ enum LauncherHIGTestHarness {
         viewModel.destinationSpaceCheckTask = nil
         viewModel.destinationPathSchemeCheckTask?.cancel()
         viewModel.destinationPathSchemeCheckTask = nil
+        viewModel.plannedFolderTreeTask?.cancel()
+        viewModel.plannedFolderTreeTask = nil
     }
 
     static func makeSampleSummary(

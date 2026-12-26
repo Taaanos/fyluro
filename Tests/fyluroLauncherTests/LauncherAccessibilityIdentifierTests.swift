@@ -153,6 +153,8 @@ final class LauncherAccessibilityIdentifierTests: XCTestCase {
             [
                 LauncherAccessibilityID.setupChooseSource,
                 LauncherAccessibilityID.setupChooseDestination,
+                LauncherAccessibilityID.setupTemplatePicker,
+                LauncherAccessibilityID.setupPlannedFolderTreeToggle,
                 LauncherAccessibilityID.setupImportAnyway,
                 LauncherAccessibilityID.setupFilmModeOpen,
                 LauncherAccessibilityID.setupImport,
@@ -161,6 +163,9 @@ final class LauncherAccessibilityIdentifierTests: XCTestCase {
             context: "setup (Film Mode off)"
         )
 
+        viewModel.pathSchemeSettingsStore.applyTemplate(
+            try! FolderTemplate(canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}")
+        )
         viewModel.filmModeState = .enabled(
             FilmModeOverride(
                 year: 2026,
@@ -179,6 +184,7 @@ final class LauncherAccessibilityIdentifierTests: XCTestCase {
             [
                 LauncherAccessibilityID.setupFilmModeEdit,
                 LauncherAccessibilityID.setupFilmModeTurnOff,
+                LauncherAccessibilityID.setupFilmModeDayNotice,
             ],
             in: filmModeOnIDs,
             context: "setup (Film Mode on)"

@@ -95,7 +95,14 @@ final class LauncherViewModel: ObservableObject {
         }
     }
     @Published var destinationSpaceState: LauncherDestinationSpaceState = .unchecked
-    @Published var destinationPathSchemeState: LauncherDestinationPathSchemeState = .unchecked
+    @Published var destinationPathSchemeState: LauncherDestinationPathSchemeState = .unchecked {
+        didSet {
+            guard oldValue != destinationPathSchemeState else { return }
+            schedulePlannedFolderTreeIfNeeded()
+        }
+    }
+    @Published var plannedFolderTreeDisclosure: LauncherDisclosureState = .collapsed
+    @Published var plannedFolderTreeState: LauncherPlannedFolderTreeState = .idle
     @Published var filmModeState: LauncherFilmModeState = .disabled {
         didSet {
             guard oldValue != filmModeState else { return }
@@ -105,6 +112,7 @@ final class LauncherViewModel: ObservableObject {
                     "state": Self.devLogLabel(for: filmModeState),
                 ]
             )
+            schedulePlannedFolderTreeIfNeeded()
         }
     }
     @Published var throughputTracker = LauncherThroughputTracker()
@@ -193,6 +201,7 @@ final class LauncherViewModel: ObservableObject {
     let destinationDefaulting: LauncherDestinationDefaulting
     let destinationRemembering: LauncherDestinationRemembering
     let pathSchemeSettingsStore: LauncherPathSchemeSettingsStore
+    let pathTemplatesStore: LauncherPathTemplatesStore
     let pathSchemeInspector: any ArchivePathSchemeInspecting
     let destinationPathSchemeCache: any LauncherDestinationPathSchemeCaching
     let cameraLabelsPreference: any LauncherCameraLabelsPreferring
@@ -226,11 +235,13 @@ final class LauncherViewModel: ObservableObject {
     var sourceScanTask: Task<Void, Never>?
     var destinationSpaceCheckTask: Task<Void, Never>?
     var destinationPathSchemeCheckTask: Task<Void, Never>?
+    var plannedFolderTreeTask: Task<Void, Never>?
     var lastRunPathScheme: ImportPathScheme?
     private var pathSchemeSettingsObserver: AnyCancellable?
     var lastDestinationSpaceCheckedPath = ""
     var hasPreparedLaunchDefaults = false
     var lastPreviewSummary: LauncherSourceScopeSummary?
+    var lastPreviewPreparation: IngestPreparation?
     var previewMetadataCache: (any SourceScanMetadataCaching)?
 
     init(
@@ -238,6 +249,7 @@ final class LauncherViewModel: ObservableObject {
         destinationRemembering: LauncherDestinationRemembering? = nil,
         destinationDefaulting: LauncherDestinationDefaulting? = nil,
         pathSchemeSettingsStore: LauncherPathSchemeSettingsStore? = nil,
+        pathTemplatesStore: LauncherPathTemplatesStore? = nil,
         pathSchemeInspector: any ArchivePathSchemeInspecting = ArchivePathSchemeInspector(),
         destinationPathSchemeCache: (any LauncherDestinationPathSchemeCaching)? = nil,
         filmModeRemembering: LauncherFilmModeRemembering? = nil,
@@ -256,6 +268,11 @@ final class LauncherViewModel: ObservableObject {
         let resolvedPathSchemeStore = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: userDefaults)
         )
+        let resolvedPathTemplatesStore = pathTemplatesStore ?? LauncherPathTemplatesStore(
+            remembering: LauncherPathTemplatesFileStore(
+                fileURL: LauncherPathTemplatesFileLocation.fileURL(devHooksState: devHooksState)
+            )
+        )
         let resolvedFilmModeRemembering = filmModeRemembering ?? LauncherFilmModeMemory(userDefaults: userDefaults)
         let resolvedCameraLabelsPreference = cameraLabelsPreference ?? LauncherCameraLabelsPreference(userDefaults: userDefaults)
         let resolvedBookmarkStore = bookmarkStore ?? LauncherSecurityScopedBookmarkStore(userDefaults: userDefaults)
@@ -266,6 +283,7 @@ final class LauncherViewModel: ObservableObject {
         self.destinationRemembering = resolvedDestinationRemembering
         self.destinationDefaulting = destinationDefaulting ?? LauncherDestinationAutoPicker(memory: resolvedDestinationRemembering)
         self.pathSchemeSettingsStore = resolvedPathSchemeStore
+        self.pathTemplatesStore = resolvedPathTemplatesStore
         self.pathSchemeInspector = pathSchemeInspector
         self.destinationPathSchemeCache = destinationPathSchemeCache ?? LauncherDestinationPathSchemePlistCache(
             fileURL: LauncherDestinationPathSchemeCacheLocation.fileURL(devHooksState: devHooksState)
@@ -283,7 +301,9 @@ final class LauncherViewModel: ObservableObject {
             .dropFirst()
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.objectWillChange.send()
                     self?.scheduleDestinationPathSchemeCheckIfNeeded()
+                    self?.schedulePlannedFolderTreeIfNeeded()
                 }
             }
     }
@@ -385,6 +405,7 @@ final class LauncherViewModel: ObservableObject {
         sourceScanTask?.cancel()
         destinationSpaceCheckTask?.cancel()
         destinationPathSchemeCheckTask?.cancel()
+        plannedFolderTreeTask?.cancel()
         pathSchemeSettingsObserver?.cancel()
         for observer in workspaceObservers {
             workspaceNotificationCenter.removeObserver(observer)

@@ -186,6 +186,8 @@ extension LauncherViewModel {
 
         if sourceChanged {
             scheduleSourceScanIfNeeded()
+        } else {
+            schedulePlannedFolderTreeIfNeeded()
         }
 
         scheduleDestinationSpaceCheckIfNeeded()
@@ -324,7 +326,10 @@ extension LauncherViewModel {
             scannedFilesCheckedCount = 0
             scannedCheckedBytes = 0
             lastPreviewSummary = nil
+            lastPreviewPreparation = nil
             previewMetadataCache = nil
+            plannedFolderTreeTask?.cancel()
+            plannedFolderTreeState = .idle
             return
         }
 
@@ -337,7 +342,10 @@ extension LauncherViewModel {
             scannedFilesCheckedCount = 0
             scannedCheckedBytes = 0
             lastPreviewSummary = nil
+            lastPreviewPreparation = nil
             previewMetadataCache = nil
+            plannedFolderTreeTask?.cancel()
+            plannedFolderTreeState = .idle
             return
         }
 
@@ -349,6 +357,9 @@ extension LauncherViewModel {
         scannedFilesCheckedCount = 0
         scannedCheckedBytes = 0
         lastPreviewSummary = nil
+        lastPreviewPreparation = nil
+        plannedFolderTreeTask?.cancel()
+        plannedFolderTreeState = .idle
 
         let newMetadataCache = InMemorySourceScanMetadataCache()
         previewMetadataCache = newMetadataCache
@@ -398,10 +409,15 @@ extension LauncherViewModel {
                 scannedFilesCheckedCount = max(scannedFilesCheckedCount, preparation.scanSummary.candidates.count)
                 scannedCheckedBytes = max(scannedCheckedBytes, launcherSummary.totalBytes)
                 lastPreviewSummary = launcherSummary
+                lastPreviewPreparation = preparation
                 scheduleDestinationSpaceCheckIfNeeded()
+                schedulePlannedFolderTreeIfNeeded()
             case .failure(let error):
                 lastPreviewSummary = nil
+                lastPreviewPreparation = nil
                 previewMetadataCache = nil
+                plannedFolderTreeTask?.cancel()
+                plannedFolderTreeState = .idle
                 if let scopeError = error as? SourceScannerError {
                     switch scopeError {
                     case .unreadableSourceRoot:
@@ -569,6 +585,63 @@ extension LauncherViewModel {
             unreadableFiles: unreadableFiles,
             overrideAccepted: true
         )
+    }
+
+    func selectSetupTemplate(_ template: FolderTemplate) {
+        guard !isRunning else {
+            return
+        }
+        pathSchemeSettingsStore.applyTemplate(template)
+    }
+
+    func togglePlannedFolderTree() {
+        plannedFolderTreeDisclosure.toggle()
+        if plannedFolderTreeDisclosure == .expanded {
+            schedulePlannedFolderTreeIfNeeded()
+        }
+    }
+
+    func schedulePlannedFolderTreeIfNeeded() {
+        plannedFolderTreeTask?.cancel()
+
+        guard !isRunning, plannedFolderTreeDisclosure == .expanded else {
+            return
+        }
+        // Preserve any pre-seeded tree state when synthetic HIG tests have no real scan preparation.
+        guard let preparation = lastPreviewPreparation else {
+            return
+        }
+
+        let trimmedDestinationPath = destinationPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pathScheme = effectiveSetupPathScheme
+        let useCameraCatalog = cameraLabelsPreference.isEnabled
+        let filmModeOverride = filmModeState.configuration
+
+        plannedFolderTreeState = .computing
+
+        plannedFolderTreeTask = Task { [weak self] in
+            let tree = await Task.detached(priority: .utility) {
+                LauncherPlannedFolderTreeBuilder.build(
+                    preparation: preparation,
+                    destinationPath: trimmedDestinationPath,
+                    pathScheme: pathScheme,
+                    useCameraCatalog: useCameraCatalog,
+                    filmModeOverride: filmModeOverride
+                )
+            }.value
+
+            guard !Task.isCancelled,
+                  let self,
+                  !self.isRunning,
+                  self.plannedFolderTreeDisclosure == .expanded,
+                  self.destinationPath.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedDestinationPath,
+                  self.effectiveSetupPathScheme == pathScheme,
+                  self.filmModeState.configuration == filmModeOverride else {
+                return
+            }
+
+            self.plannedFolderTreeState = .ready(tree)
+        }
     }
 
     func resetPathSchemeResolution() {

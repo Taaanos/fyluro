@@ -249,6 +249,25 @@ extension LauncherViewModel {
         setupInventory?.sidecarNoteText
     }
 
+    var effectiveSetupPathScheme: ImportPathScheme {
+        destinationPathSchemeState.effectiveRunPathSchemeOverride
+            ?? pathSchemeSettingsStore.appliedConfiguration.corePathScheme
+    }
+
+    var filmModeDayTokenNoticeText: String? {
+        guard filmModeEnabled, effectiveSetupPathScheme.template.usesDayToken else {
+            return nil
+        }
+        return "Film Mode uses month-only dates, so day tokens (DD, YYYYMMDD) render as day 01."
+    }
+
+    var showsPlannedFolderTreeDisclosure: Bool {
+        if case .ready(let summary) = sourceScanState, summary.itemCount > 0 {
+            return true
+        }
+        return false
+    }
+
     var filmModeSummaryText: String? {
         guard case let .enabled(configuration) = filmModeState else {
             return nil
@@ -830,7 +849,7 @@ extension LauncherViewModel {
         return eligible.sorted()
     }
 
-    private func formattedBytes(_ value: Int64) -> String {
+    func formattedBytes(_ value: Int64) -> String {
         Self.byteCountFormatter.string(fromByteCount: value)
     }
 

@@ -1,6 +1,6 @@
 # ST-20: Custom path engine and preset templates
 
-**Status:** `in-progress` (Slice 1 and Slice 2 done; Slice 3 next)
+**Status:** `done` (2026-12-26; Slices 1, 2, and 3 complete)
 **Raised:** 2026-11-22 · **Type:** Behavior and UI feature (`ADR-011` and `ROL-6` amendments in Slice 1)
 **Spec / Invariants:** `I-1` to `I-10`, [custom-folder-schemes.md](../../specs/custom-folder-schemes.md), [011-tokenized-custom-folder-schemes.md](../../decisions/011-tokenized-custom-folder-schemes.md), [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, and 12)
 
@@ -36,4 +36,4 @@ Key decisions:
 
 ## Next step
 
-Implement `ST-20` Slice 3 in `Fyluro.app`: Setup template picker, Film Mode `{DD}` inline notice, collapsible post-scan planned folder tree, and custom-template `LauncherAppE2E*` tests.
+Done. Align sibling `fyluro-site` (`content/docs/`) docs when ready.

@@ -58,14 +58,12 @@ extension LauncherViewModel {
     }
 
     func ingestRequest() -> IngestRequest {
-        let appliedScheme = pathSchemeSettingsStore.appliedConfiguration.corePathScheme
-        let effectiveScheme = destinationPathSchemeState.effectiveRunPathSchemeOverride ?? appliedScheme
         return IngestRequest(
             sourceURL: URL(fileURLWithPath: sourcePath, isDirectory: true),
             destinationURL: URL(fileURLWithPath: destinationPath, isDirectory: true),
             sourceResolution: "explicit",
             destinationResolution: "explicit",
-            pathScheme: effectiveScheme,
+            pathScheme: effectiveSetupPathScheme,
             dryRun: false,
             writePDF: true,
             maxParallelCopies: 1,

@@ -4,11 +4,13 @@ struct LauncherContentView: View {
     @StateObject private var viewModel: LauncherViewModel
     @State private var isFilmModeSheetPresented = false
     @State private var measuredContentHeight: CGFloat = 0
+    @ObservedObject private var pathTemplatesStore: LauncherPathTemplatesStore
     @ObservedObject private var cameraCatalogStore: LauncherCameraCatalogStore
     private let windowCoordinator: LauncherMainWindowCoordinator?
 
     init(
         pathSchemeSettingsStore: LauncherPathSchemeSettingsStore? = nil,
+        pathTemplatesStore: LauncherPathTemplatesStore? = nil,
         cameraCatalogStore: LauncherCameraCatalogStore? = nil,
         windowCoordinator: LauncherMainWindowCoordinator? = nil,
         userDefaults: UserDefaults = .standard,
@@ -17,13 +19,20 @@ struct LauncherContentView: View {
         let store = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: userDefaults)
         )
+        let templatesStore = pathTemplatesStore ?? LauncherPathTemplatesStore(
+            remembering: LauncherPathTemplatesFileStore(
+                fileURL: LauncherPathTemplatesFileLocation.fileURL(devHooksState: devHooksState)
+            )
+        )
         _viewModel = StateObject(
             wrappedValue: LauncherViewModel(
                 pathSchemeSettingsStore: store,
+                pathTemplatesStore: templatesStore,
                 userDefaults: userDefaults,
                 devHooksState: devHooksState
             )
         )
+        _pathTemplatesStore = ObservedObject(wrappedValue: templatesStore)
         _cameraCatalogStore = ObservedObject(
             wrappedValue: cameraCatalogStore ?? LauncherCameraCatalogStore(
                 preference: LauncherCameraLabelsPreference(userDefaults: userDefaults)
@@ -35,10 +44,12 @@ struct LauncherContentView: View {
     @MainActor
     init(
         viewModel: LauncherViewModel,
+        pathTemplatesStore: LauncherPathTemplatesStore? = nil,
         cameraCatalogStore: LauncherCameraCatalogStore? = nil,
         windowCoordinator: LauncherMainWindowCoordinator? = nil
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
+        _pathTemplatesStore = ObservedObject(wrappedValue: pathTemplatesStore ?? viewModel.pathTemplatesStore)
         _cameraCatalogStore = ObservedObject(wrappedValue: cameraCatalogStore ?? LauncherCameraCatalogStore())
         self.windowCoordinator = windowCoordinator
     }
@@ -90,7 +101,7 @@ struct LauncherContentView: View {
     private var setupSection: some View {
         LauncherPaneLayout(spacing: 14) {
             VStack(alignment: .leading, spacing: 14) {
-                LauncherSetupRoutePanel(viewModel: viewModel)
+                LauncherSetupRoutePanel(viewModel: viewModel, pathTemplatesStore: pathTemplatesStore)
 
                 if !viewModel.sourcePath.isEmpty {
                     LauncherSourceInventoryPanel(viewModel: viewModel, cameraCatalogStore: cameraCatalogStore)
@@ -111,6 +122,11 @@ struct LauncherContentView: View {
                         onEdit: { isFilmModeSheetPresented = true },
                         onTurnOff: viewModel.disableFilmMode
                     )
+                }
+
+                if let dayNotice = viewModel.filmModeDayTokenNoticeText {
+                    NoticeBanner(tone: .info, text: dayNotice)
+                        .accessibilityIdentifier(LauncherAccessibilityID.setupFilmModeDayNotice)
                 }
 
                 Divider()

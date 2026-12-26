@@ -232,6 +232,9 @@ final class LauncherAccessibilityAuditTests: XCTestCase {
         let readyHost = host { makeMainContentView(readyVM) }
         auditInteractiveControls(in: readyHost.hostingView, context: "setup (ready, Film Mode off)")
 
+        readyVM.pathSchemeSettingsStore.applyTemplate(
+            try! FolderTemplate(canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}")
+        )
         readyVM.filmModeState = .enabled(
             FilmModeOverride(
                 year: 2026,
@@ -243,8 +246,24 @@ final class LauncherAccessibilityAuditTests: XCTestCase {
                 copyright: nil
             )
         )
+        readyVM.plannedFolderTreeState = .ready(LauncherPlannedFolderTree(
+            totalFileCount: 1,
+            totalBytes: 1_024,
+            stageAndCommitCount: 1,
+            renamedCount: 0,
+            duplicateCount: 0,
+            rows: [
+                LauncherPlannedFolderTreeRow(
+                    id: "dir:2026",
+                    name: "2026",
+                    depth: 0,
+                    kind: .folder(fileCount: 1, totalBytes: 1_024, renamedCount: 0, duplicateCount: 0)
+                ),
+            ]
+        ))
+        readyVM.plannedFolderTreeDisclosure = .expanded
         readyHost.relayout()
-        auditInteractiveControls(in: readyHost.hostingView, context: "setup (ready, Film Mode on)")
+        auditInteractiveControls(in: readyHost.hostingView, context: "setup (ready, Film Mode on, planned tree expanded)")
     }
 
     func testFilmModeSheetInteractiveControlsHaveLabels() {

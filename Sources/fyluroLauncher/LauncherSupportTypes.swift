@@ -159,6 +159,26 @@ enum LauncherSourceScanState: Equatable {
     case failed(String)
 }
 
+enum LauncherDisclosureState: Equatable, Sendable {
+    case collapsed
+    case expanded
+
+    mutating func toggle() {
+        switch self {
+        case .collapsed:
+            self = .expanded
+        case .expanded:
+            self = .collapsed
+        }
+    }
+}
+
+enum LauncherPlannedFolderTreeState: Equatable, Sendable {
+    case idle
+    case computing
+    case ready(LauncherPlannedFolderTree)
+}
+
 protocol LauncherFinderOpening {
     func reveal(_ urls: [URL])
     @discardableResult
