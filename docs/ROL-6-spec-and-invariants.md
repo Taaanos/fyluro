@@ -294,6 +294,7 @@ Failure policy:
   - if a single file is unreadable: record error, skip the file and continue scanning
 - Preflight failure:
   - if the source and destination overlap (Section 11): reject before any write
+  - if the chosen path scheme differs from the latest qualifying archive receipt (or `_ingest_receipts/` contains unreadable `.ndjson` receipts): reject a real run before any write unless explicitly overridden for that run (Section 11). Dry runs warn and proceed.
   - if the destination has less free space than the bytes to copy: fail in the `copy` phase before any file is copied. If the app cannot read the free space, it logs a warning and continues.
 - Copy failure:
   - fail session, keep staging, keep receipt
@@ -352,6 +353,10 @@ The engine also writes these events: `SCAN_PROGRESS`, `SCAN_WARNING`, `SCAN_FILE
 
 `SESSION_STARTED` records `max_parallel_copies`, `destination_medium_type` (`rotational_hdd`, `solid_state`, or `unknown`), and `hardware_verification` (`true` or `false`).
 
+When path-scheme preflight records an override or dry-run warning (Section 11), `SESSION_STARTED` and `SUMMARY` also include optional additive fields:
+- On an overridden real run: `path_scheme_override` (`true`) and `previous_path_scheme` (or `unreadable_receipt_count` and `unreadable_receipt_files`).
+- On a dry run with mismatch or unreadable receipts: `path_scheme_mismatch` (`true`) and `archive_path_scheme` (or `unreadable_receipt_count` and `unreadable_receipt_files`).
+
 `SESSION_FINISHED` carries the final status (`completed` or `aborted`), the error count, the active receipt path and sink, and a `resume_hook` with the last event index and all receipt paths. The `resume_hook` is information only. No code resumes a session from it (Section 11).
 A session that ended by a crash has no `SESSION_FINISHED` event.
 
@@ -407,6 +412,16 @@ The source and the destination must be different folders with no nesting. The ch
 - The message says: "Source and destination must be different folders, and neither can be inside the other."
 - The check runs in the engine (`IngestSession`), as well as in the CLI and the app before they start a session. Direct engine callers cannot bypass it.
 
+#### Path-scheme preflight
+Before starting a session, the engine inspects `<DEST>/_ingest_receipts/*.ndjson` (ignoring hidden entries such as `._*` AppleDouble files).
+- A receipt counts as library evidence only when `dry_run` is `false` and it proves library impact (`committed > 0`, `duplicate_not_copied > 0`, or a crashed receipt without `SESSION_FINISHED` that contains `FILE_COMMIT_STARTED` or `FILE_COMMITTED`).
+- The check compares the chosen `path_scheme` string against the latest qualifying receipt only. Receipts sort by `SESSION_STARTED` `timestamp` descending, breaking ties by file modification time then filename.
+- Unreadable `.ndjson` receipts are never treated as empty. Real runs fail preflight unless overridden. Dry runs warn and proceed.
+- A rejected real run writes nothing: no receipt, no staging folder, and no change to the source (`I-9`).
+- A per-run override (`allowPathSchemeChange`) allows the real run and records override fields in `SESSION_STARTED` and `SUMMARY`.
+- Dry runs proceed on mismatch with a warning and record mismatch fields in `SESSION_STARTED` and `SUMMARY`.
+- No scheme marker file or plist is written on the destination drive (`I-9`). See `ADR-010`.
+
 #### Dry run
 A dry run does the scan and the plan, and it stops.
 - It writes only the receipt, and the PDF summary when enabled (always in the app; with `--pdf` in the CLI). It creates no staging folder, no library folder and no library file. The receipt events for copy, verify and commit have `executed: false`.
@@ -457,6 +472,7 @@ This spec explicitly covers:
 | Crash and restart | 11 | `scripts/e2e-crash-restart-recovery-test.sh` |
 | Dry run | 11 | `scripts/e2e-dry-run-truthfulness-test.sh` |
 | Overlap preflight | 11 | `scripts/e2e-overlap-preflight-test.sh` |
+| Path-scheme preflight | 9, 10, 11 | `Tests/FyluroEngineTests/IngestSimulationTests.swift` |
 | Symbolic links | 5 | `scripts/e2e-symlink-skip-test.sh` |
 | Unreadable source file | 5 | `scripts/e2e-unreadable-source-test.sh` |
 | Unicode normalization | 7 | `scripts/e2e-unicode-normalization-test.sh` |

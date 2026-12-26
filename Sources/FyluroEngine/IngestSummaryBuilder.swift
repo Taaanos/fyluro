@@ -17,6 +17,7 @@ extension IngestSession {
         phaseTimings: PhaseTimingTracker,
         isoFormatter: ISO8601DateFormatter,
         pathSchemeString: String,
+        pathSchemePreflightNotice: PathSchemePreflightNotice = .none,
         filmModeOverride: FilmModeOverride? = nil,
         filmModeExifApplied: Int = 0,
         filmModeExifSkipped: Int = 0
@@ -100,7 +101,7 @@ extension IngestSession {
             return payload
         } ?? []
 
-        return [
+        var summary: [String: Any] = [
             "status": finalStatus,
             "verified_ok": commitStageCompleted && outcomeTotals.copied == outcomeTotals.verified,
             "dry_run": dryRun,
@@ -145,6 +146,10 @@ extension IngestSession {
                 skipped: filmModeExifSkipped
             ),
         ]
+        for (key, value) in pathSchemePreflightNotice.receiptPayload {
+            summary[key] = value
+        }
+        return summary
     }
 
     private func filmModeSummaryPayload(

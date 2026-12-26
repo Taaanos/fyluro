@@ -1,4 +1,5 @@
 import Foundation
+import FyluroCore
 
 public struct IngestPhaseTiming: Sendable {
     public let phase: IngestPhase
@@ -93,6 +94,7 @@ public struct IngestSessionResult: Sendable {
     public let idempotency: IngestIdempotency
     public let filmModeExifApplied: Int
     public let filmModeExifSkipped: Int
+    public let pathSchemePreflightNotice: PathSchemePreflightNotice
 
     public init(
         sessionID: String,
@@ -109,7 +111,8 @@ public struct IngestSessionResult: Sendable {
         counts: IngestCounts,
         idempotency: IngestIdempotency,
         filmModeExifApplied: Int = 0,
-        filmModeExifSkipped: Int = 0
+        filmModeExifSkipped: Int = 0,
+        pathSchemePreflightNotice: PathSchemePreflightNotice = .none
     ) {
         self.sessionID = sessionID
         self.finalStatus = finalStatus
@@ -126,6 +129,7 @@ public struct IngestSessionResult: Sendable {
         self.idempotency = idempotency
         self.filmModeExifApplied = filmModeExifApplied
         self.filmModeExifSkipped = filmModeExifSkipped
+        self.pathSchemePreflightNotice = pathSchemePreflightNotice
     }
 }
 

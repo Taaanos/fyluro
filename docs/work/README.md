@@ -44,6 +44,7 @@ See [stories.md](stories.md) for parked ideas, backlog links, and closed stories
 | ST-8 | Hardware-verified storage writes (fsync and cache bypass) | `done` | No |
 | ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after `ADR-003` in [stories.md](stories.md#st-14-receipt-write-batching-for-post-phase-bursts)) |
 | ST-23 | Interactive app UI automation and gated dev hooks | `done` | No |
+| ST-24 | Path-scheme mismatch preflight guard and local per-folder cache | `in-progress` | No (Slice 1 approved; CLI flags unhidden in Slice 2) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No |
 

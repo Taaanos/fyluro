@@ -28,6 +28,11 @@ public struct IngestRequest: Sendable {
     /// verification descriptor (ROL-6 Sections 3 and 8, ADR-005). Fixed at run start (I-10).
     public var hardwareVerification: Bool
 
+    /// `true` allows a real run to proceed when the chosen path scheme differs from the
+    /// archive's latest qualifying receipt, or when `_ingest_receipts/` contains unreadable
+    /// `.ndjson` receipts (ROL-6 Section 11, ADR-010). Fixed at run start (I-10).
+    public var allowPathSchemeChange: Bool
+
     public init(
         sessionID: String = UUID().uuidString.lowercased(),
         sourceURL: URL,
@@ -44,7 +49,8 @@ public struct IngestRequest: Sendable {
         pickDestination: Bool,
         filmModeOverride: FilmModeOverride? = nil,
         useCameraCatalog: Bool = true,
-        hardwareVerification: Bool = true
+        hardwareVerification: Bool = true,
+        allowPathSchemeChange: Bool = false
     ) {
         self.sessionID = sessionID
         self.sourceURL = sourceURL
@@ -62,6 +68,7 @@ public struct IngestRequest: Sendable {
         self.filmModeOverride = filmModeOverride
         self.useCameraCatalog = useCameraCatalog
         self.hardwareVerification = hardwareVerification
+        self.allowPathSchemeChange = allowPathSchemeChange
     }
 
     public var stagingSessionPath: String {

@@ -97,6 +97,7 @@ extension IngestSession {
                 phaseTimings: currentState.phaseTimings,
                 isoFormatter: isoFormatter,
                 pathSchemeString: context.pathSchemeString,
+                pathSchemePreflightNotice: context.pathSchemePreflightNotice,
                 filmModeOverride: context.filmModeOverride,
                 filmModeExifApplied: currentState.filmModeExifApplied,
                 filmModeExifSkipped: currentState.filmModeExifSkipped
@@ -236,7 +237,8 @@ extension IngestSession {
             counts: counts,
             idempotency: IngestIdempotency(finalStatus: state.outcome.statusString, dryRun: context.dryRun, counts: counts),
             filmModeExifApplied: state.filmModeExifApplied,
-            filmModeExifSkipped: state.filmModeExifSkipped
+            filmModeExifSkipped: state.filmModeExifSkipped,
+            pathSchemePreflightNotice: context.pathSchemePreflightNotice
         )
     }
 }

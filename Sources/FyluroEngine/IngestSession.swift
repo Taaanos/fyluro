@@ -44,6 +44,13 @@ final class CopyProgressThrottle: @unchecked Sendable {
 
 public enum IngestPreflightError: LocalizedError, Equatable, Sendable {
     case overlappingPaths(source: String, destination: String, relation: DirectoryPathRelation)
+    case pathSchemeMismatch(
+        archiveScheme: String,
+        parsedArchiveScheme: ImportPathScheme?,
+        chosenScheme: String,
+        historyContainsMultipleSchemes: Bool
+    )
+    case unreadableReceipts(unreadableFiles: [String])
 
     public var errorDescription: String? {
         switch self {
@@ -53,6 +60,32 @@ public enum IngestPreflightError: LocalizedError, Equatable, Sendable {
                 destinationPath: destination,
                 relation: relation
             ).overlapMessage
+        case .pathSchemeMismatch(let archiveScheme, let parsedArchiveScheme, let chosenScheme, let historyContainsMultipleSchemes):
+            let archiveLabel = parsedArchiveScheme?.displayLabel ?? archiveScheme
+            let chosenLabel = ImportPathScheme.parseReceiptPathSchemeString(chosenScheme)?.displayLabel ?? chosenScheme
+            var lines: [String] = [
+                "Destination path scheme mismatch.",
+                "Archive scheme: \(archiveLabel)",
+                "Chosen scheme: \(chosenLabel)",
+                "Duplicate detection is path-scoped, so using a different scheme will copy existing files to new paths.",
+            ]
+            if historyContainsMultipleSchemes {
+                lines.append("Note: earlier archive receipts also contain another scheme.")
+            }
+            if let parsedArchiveScheme {
+                let matchingFlags = parsedArchiveScheme.cliMatchingArguments
+                if matchingFlags.isEmpty {
+                    lines.append("To match the archive, use the default path scheme flags.")
+                } else {
+                    lines.append("To match the archive, pass: \(matchingFlags.joined(separator: " "))")
+                }
+            }
+            lines.append("To override for this run only, pass --allow-path-scheme-change.")
+            return lines.joined(separator: "\n")
+        case .unreadableReceipts(let unreadableFiles):
+            let preview = unreadableFiles.prefix(5).joined(separator: ", ")
+            let suffix = unreadableFiles.count > 5 ? " (and \(unreadableFiles.count - 5) more)" : ""
+            return "Cannot verify the archive path scheme because _ingest_receipts/ contains unreadable receipt files: \(preview)\(suffix). Pass --allow-path-scheme-change to proceed for this run only."
         }
     }
 }
@@ -63,6 +96,7 @@ public final class IngestSession: @unchecked Sendable {
     let faultInjection: IngestFaultInjection
     let previewMetadataCache: (any SourceScanMetadataCaching)?
     let destinationMediumDetector: any DestinationMediumDetecting
+    let pathSchemeInspector: any ArchivePathSchemeInspecting
 
     var eventObserver: (@Sendable (IngestEvent) -> Void)?
 
@@ -75,13 +109,15 @@ public final class IngestSession: @unchecked Sendable {
         logger: any IngestLogging,
         faultInjection: IngestFaultInjection = .fromEnvironment(),
         previewMetadataCache: (any SourceScanMetadataCaching)? = nil,
-        destinationMediumDetector: any DestinationMediumDetecting = IOKitDestinationMediumDetector()
+        destinationMediumDetector: any DestinationMediumDetecting = IOKitDestinationMediumDetector(),
+        pathSchemeInspector: any ArchivePathSchemeInspecting = ArchivePathSchemeInspector()
     ) {
         self.request = request
         self.logger = logger
         self.faultInjection = faultInjection
         self.previewMetadataCache = previewMetadataCache
         self.destinationMediumDetector = destinationMediumDetector
+        self.pathSchemeInspector = pathSchemeInspector
     }
 
     public func cancel() {
@@ -101,12 +137,9 @@ public final class IngestSession: @unchecked Sendable {
     }
 
     public func run() throws -> IngestSessionResult {
-        let detectedMedium = destinationMediumDetector.detectMediumType(at: request.destinationURL)
-        let context = IngestSessionContext(request: request, destinationMediumType: detectedMedium)
-
         let pairAnalysis = DirectoryPathOverlapValidator.analyze(
-            sourcePath: context.sourceURL.path,
-            destinationPath: context.destinationURL.path
+            sourcePath: request.sourceURL.path,
+            destinationPath: request.destinationURL.path
         )
         guard pairAnalysis.isDisjoint else {
             throw IngestPreflightError.overlappingPaths(
@@ -115,6 +148,59 @@ public final class IngestSession: @unchecked Sendable {
                 relation: pairAnalysis.relation
             )
         }
+
+        let schemeInspection = pathSchemeInspector.inspect(destinationURL: request.destinationURL)
+        let schemeDecision = ArchivePathSchemeEvaluator.evaluate(
+            resolution: schemeInspection.resolution,
+            chosenScheme: request.pathScheme,
+            dryRun: request.dryRun,
+            allowSchemeChange: request.allowPathSchemeChange
+        )
+
+        let pathSchemePreflightNotice: PathSchemePreflightNotice
+        switch schemeDecision {
+        case .allow:
+            pathSchemePreflightNotice = .none
+        case .allowWithOverride(let archiveScheme, let chosenScheme):
+            pathSchemePreflightNotice = .overridden(archiveScheme: archiveScheme, chosenScheme: chosenScheme)
+        case .allowWithUnreadableOverride(let unreadableFiles):
+            pathSchemePreflightNotice = .overriddenUnreadableReceipts(unreadableFiles: unreadableFiles)
+        case .allowDryRunWithMismatchWarning(
+            let archiveScheme,
+            let parsedArchiveScheme,
+            let chosenScheme,
+            let historyContainsMultipleSchemes
+        ):
+            pathSchemePreflightNotice = .dryRunMismatch(
+                archiveScheme: archiveScheme,
+                parsedArchiveScheme: parsedArchiveScheme,
+                chosenScheme: chosenScheme,
+                historyContainsMultipleSchemes: historyContainsMultipleSchemes
+            )
+        case .allowDryRunWithUnreadableWarning(let unreadableFiles):
+            pathSchemePreflightNotice = .dryRunUnreadableReceipts(unreadableFiles: unreadableFiles)
+        case .blockMismatch(
+            let archiveScheme,
+            let parsedArchiveScheme,
+            let chosenScheme,
+            let historyContainsMultipleSchemes
+        ):
+            throw IngestPreflightError.pathSchemeMismatch(
+                archiveScheme: archiveScheme,
+                parsedArchiveScheme: parsedArchiveScheme,
+                chosenScheme: chosenScheme,
+                historyContainsMultipleSchemes: historyContainsMultipleSchemes
+            )
+        case .blockUnreadableReceipts(let unreadableFiles):
+            throw IngestPreflightError.unreadableReceipts(unreadableFiles: unreadableFiles)
+        }
+
+        let detectedMedium = destinationMediumDetector.detectMediumType(at: request.destinationURL)
+        let context = IngestSessionContext(
+            request: request,
+            destinationMediumType: detectedMedium,
+            pathSchemePreflightNotice: pathSchemePreflightNotice
+        )
 
         let receiptWriter = try ReceiptWriter(
             destRoot: context.destinationURL,
@@ -211,14 +297,16 @@ public extension IngestSession {
         logger: (any IngestLogging)? = nil,
         faultInjection: IngestFaultInjection = .fromEnvironment(),
         previewMetadataCache: (any SourceScanMetadataCaching)? = nil,
-        destinationMediumDetector: any DestinationMediumDetecting = IOKitDestinationMediumDetector()
+        destinationMediumDetector: any DestinationMediumDetecting = IOKitDestinationMediumDetector(),
+        pathSchemeInspector: any ArchivePathSchemeInspecting = ArchivePathSchemeInspector()
     ) -> IngestRunHandle {
         let session = IngestSession(
             request: request,
             logger: logger ?? NoopIngestLogger(),
             faultInjection: faultInjection,
             previewMetadataCache: previewMetadataCache,
-            destinationMediumDetector: destinationMediumDetector
+            destinationMediumDetector: destinationMediumDetector,
+            pathSchemeInspector: pathSchemeInspector
         )
 
         let (stream, continuation) = AsyncStream<IngestEvent>.makeStream(bufferingPolicy: .unbounded)

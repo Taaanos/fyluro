@@ -29,7 +29,7 @@ extension IngestSession {
             "receipt_sink": receiptWriter.sink.kind.rawValue,
         ])
 
-        try receiptWriter.append(eventType: .sessionStarted, phase: .scan, data: [
+        var sessionStartedData: [String: Any] = [
             "source": context.sourceURL.path,
             "destination": context.destinationURL.path,
             "dry_run": context.dryRun,
@@ -48,7 +48,12 @@ extension IngestSession {
             "hardware_verification": context.hardwareVerification,
             "receipt_path": receiptWriter.sink.path,
             "receipt_sink": receiptWriter.sink.kind.rawValue,
-        ])
+        ]
+        for (key, value) in context.pathSchemePreflightNotice.receiptPayload {
+            sessionStartedData[key] = value
+        }
+
+        try receiptWriter.append(eventType: .sessionStarted, phase: .scan, data: sessionStartedData)
     }
 
     private func filmModeReceiptPayload(_ override: FilmModeOverride?) -> [String: Any] {

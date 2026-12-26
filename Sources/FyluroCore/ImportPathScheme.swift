@@ -55,6 +55,33 @@ public struct ImportPathScheme: Equatable, Sendable {
         splitPhotoCompression: false
     )
 
+    public static let allV1Schemes: [ImportPathScheme] = {
+        var schemes: [ImportPathScheme] = []
+        for layout in PathChronologicalLayout.allCases {
+            for includeCameraFolder in [true, false] {
+                for splitPhotoCompression in [true, false] {
+                    schemes.append(ImportPathScheme(
+                        chronologicalLayout: layout,
+                        includeCameraFolder: includeCameraFolder,
+                        splitPhotoCompression: splitPhotoCompression
+                    ))
+                }
+            }
+        }
+        return schemes
+    }()
+
+    public static func parseReceiptPathSchemeString(_ raw: String) -> ImportPathScheme? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return nil
+        }
+
+        return allV1Schemes.first { candidate in
+            candidate.receiptPathSchemeString == trimmed
+        }
+    }
+
     public init(
         chronologicalLayout: PathChronologicalLayout,
         includeCameraFolder: Bool,
@@ -69,6 +96,33 @@ public struct ImportPathScheme: Equatable, Sendable {
         let dated = pathTemplate(chronologicalComponent: chronologicalLayout.rawValue)
         let unsorted = pathTemplate(chronologicalComponent: "_unsorted")
         return "\(dated) ; \(unsorted)"
+    }
+
+    public var displayLabel: String {
+        var parts: [String] = [chronologicalLayout.rawValue]
+        if includeCameraFolder {
+            parts.append("Camera")
+        }
+        parts.append("Photos/Videos")
+        if splitPhotoCompression {
+            parts.append("RAW/Non-RAW")
+        }
+        return parts.joined(separator: " › ")
+    }
+
+    public var cliMatchingArguments: [String] {
+        var arguments: [String] = []
+        if chronologicalLayout != .yearYearMonthCompact {
+            arguments.append("--path-chronological")
+            arguments.append(chronologicalLayout.rawValue)
+        }
+        if !includeCameraFolder {
+            arguments.append("--path-no-camera")
+        }
+        if splitPhotoCompression {
+            arguments.append("--path-split-raw")
+        }
+        return arguments
     }
 
     public func pathPrefixComponents(captureDate: Date?, cameraLabel: String) -> [String] {

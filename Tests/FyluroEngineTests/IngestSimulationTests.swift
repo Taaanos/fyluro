@@ -361,6 +361,7 @@ final class IngestSimulationTests: XCTestCase {
                     faultInjection: fault,
                     cancelTrigger: cancelTrigger,
                     raceMode: raceMode,
+                    allowPathSchemeChange: !useSameScheme,
                     rng: &rng
                 )
                 if outcome.result.receiptSink == ReceiptSink.Kind.localFallback.rawValue {
@@ -511,6 +512,7 @@ final class IngestSimulationTests: XCTestCase {
                 faultInjection: .none,
                 cancelTrigger: .none,
                 raceMode: .conflictAtFirstPlannedFinal,
+                allowPathSchemeChange: true,
                 rng: &rng
             )
             XCTAssertEqual(run2.result.finalStatus, "completed", "[seed=\(seed)] concurrent race run 2 expected completed")
@@ -577,6 +579,7 @@ final class IngestSimulationTests: XCTestCase {
         faultInjection: IngestFaultInjection,
         cancelTrigger: CancelTrigger,
         raceMode: ConcurrentRaceMode,
+        allowPathSchemeChange: Bool = false,
         rng: inout SeededRNG
     ) throws -> RunOutcome {
         let sessionID = String(format: "sim-%@-%016llx-r%d-%04x", invocationTag, seed, runIndex, rng.nextInt(in: 0...0xFFFF))
@@ -597,7 +600,8 @@ final class IngestSimulationTests: XCTestCase {
             filmModeOverride: filmModeOverride,
             // Avoid reading the developer's local Application Support catalog for determinism.
             useCameraCatalog: false,
-            hardwareVerification: hardwareVerification
+            hardwareVerification: hardwareVerification,
+            allowPathSchemeChange: allowPathSchemeChange
         )
 
         let sourceBefore = try TreeSnapshot.capture(rootURL: card.sourceURL)
@@ -1061,5 +1065,322 @@ final class IngestSimulationTests: XCTestCase {
             throw NSError(domain: "IngestSimulationTests", code: 5)
         }
         return image
+    }
+
+    // MARK: - Path-Scheme Preflight Guard (ST-24, ROL-6 Section 11, ADR-010)
+
+    func testPathSchemeMismatchBlocksRealRunBeforeAnyWrite() throws {
+        var rng = SeededRNG(seed: 0xF660_0001)
+        let card = try generateCardAndDestination(seed: 0xF660_0001, rng: &rng)
+        let schemeA = ImportPathScheme.default
+        let schemeB = ImportPathScheme(
+            chronologicalLayout: .yearMonthNested,
+            includeCameraFolder: false,
+            splitPhotoCompression: true
+        )
+
+        let run1 = try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeA).run()
+        XCTAssertEqual(run1.finalStatus, "completed")
+        XCTAssertGreaterThan(run1.counts.committed, 0)
+
+        let beforeBlock = try TreeSnapshot.capture(rootURL: card.sandboxURL)
+        let blockedSession = makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeB)
+        XCTAssertThrowsError(try blockedSession.run()) { error in
+            guard case let IngestPreflightError.pathSchemeMismatch(archiveScheme, parsed, chosenScheme, multiple) = error else {
+                XCTFail("Expected pathSchemeMismatch, got \(error)")
+                return
+            }
+            XCTAssertEqual(archiveScheme, schemeA.receiptPathSchemeString)
+            XCTAssertEqual(parsed, schemeA)
+            XCTAssertEqual(chosenScheme, schemeB.receiptPathSchemeString)
+            XCTAssertFalse(multiple)
+        }
+        let afterBlock = try TreeSnapshot.capture(rootURL: card.sandboxURL)
+        XCTAssertEqual(beforeBlock.entries, afterBlock.entries, "I-1/I-9 violated: blocked scheme mismatch wrote to disk")
+    }
+
+    func testPathSchemeMismatchOverrideRecordsFieldsAndUpdatesLatestScheme() throws {
+        var rng = SeededRNG(seed: 0xF660_0002)
+        let card = try generateCardAndDestination(seed: 0xF660_0002, rng: &rng)
+        let schemeA = ImportPathScheme.default
+        let schemeB = ImportPathScheme(
+            chronologicalLayout: .yearOnly,
+            includeCameraFolder: true,
+            splitPhotoCompression: false
+        )
+
+        let run1 = try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeA).run()
+        XCTAssertEqual(run1.finalStatus, "completed")
+        XCTAssertGreaterThan(run1.counts.committed, 0)
+
+        let run2 = try makeBasicSession(
+            source: card.sourceURL,
+            dest: card.destURL,
+            scheme: schemeB,
+            allowPathSchemeChange: true
+        ).run()
+        XCTAssertEqual(run2.finalStatus, "completed")
+        XCTAssertEqual(
+            run2.pathSchemePreflightNotice,
+            .overridden(
+                archiveScheme: schemeA.receiptPathSchemeString,
+                chosenScheme: schemeB.receiptPathSchemeString
+            )
+        )
+
+        let run2Events = try readReceiptEvents(at: URL(fileURLWithPath: run2.receiptPath))
+        let sessionStartedData = try XCTUnwrap(run2Events.first(where: { $0["event_type"] as? String == "SESSION_STARTED" })?["data"] as? [String: Any])
+        let summaryData = try XCTUnwrap(run2Events.first(where: { $0["event_type"] as? String == "SUMMARY" })?["data"] as? [String: Any])
+        XCTAssertEqual(sessionStartedData["path_scheme_override"] as? Bool, true)
+        XCTAssertEqual(sessionStartedData["previous_path_scheme"] as? String, schemeA.receiptPathSchemeString)
+        XCTAssertEqual(summaryData["path_scheme_override"] as? Bool, true)
+        XCTAssertEqual(summaryData["previous_path_scheme"] as? String, schemeA.receiptPathSchemeString)
+
+        // Scheme B is now the latest qualifying receipt, so it runs without override.
+        let run3 = try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeB).run()
+        XCTAssertEqual(run3.finalStatus, "completed")
+        XCTAssertEqual(run3.pathSchemePreflightNotice, .none)
+
+        // Switching back to scheme A blocks and reports multiple schemes in history.
+        XCTAssertThrowsError(try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeA).run()) { error in
+            guard case let IngestPreflightError.pathSchemeMismatch(archiveScheme, _, chosenScheme, multiple) = error else {
+                XCTFail("Expected pathSchemeMismatch, got \(error)")
+                return
+            }
+            XCTAssertEqual(archiveScheme, schemeB.receiptPathSchemeString)
+            XCTAssertEqual(chosenScheme, schemeA.receiptPathSchemeString)
+            XCTAssertTrue(multiple)
+        }
+    }
+
+    func testPathSchemeMismatchAllowsDryRunWithWarningWithoutChangingArchiveScheme() throws {
+        var rng = SeededRNG(seed: 0xF660_0003)
+        let card = try generateCardAndDestination(seed: 0xF660_0003, rng: &rng)
+        let schemeA = ImportPathScheme.default
+        let schemeB = ImportPathScheme(
+            chronologicalLayout: .yearMonthNested,
+            includeCameraFolder: true,
+            splitPhotoCompression: false
+        )
+
+        let run1 = try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeA).run()
+        XCTAssertEqual(run1.finalStatus, "completed")
+
+        let dryRun = try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeB, dryRun: true).run()
+        XCTAssertEqual(dryRun.finalStatus, "completed")
+        XCTAssertEqual(
+            dryRun.pathSchemePreflightNotice,
+            .dryRunMismatch(
+                archiveScheme: schemeA.receiptPathSchemeString,
+                parsedArchiveScheme: schemeA,
+                chosenScheme: schemeB.receiptPathSchemeString,
+                historyContainsMultipleSchemes: false
+            )
+        )
+
+        let dryEvents = try readReceiptEvents(at: URL(fileURLWithPath: dryRun.receiptPath))
+        let dryStartedData = try XCTUnwrap(dryEvents.first(where: { $0["event_type"] as? String == "SESSION_STARTED" })?["data"] as? [String: Any])
+        let drySummaryData = try XCTUnwrap(dryEvents.first(where: { $0["event_type"] as? String == "SUMMARY" })?["data"] as? [String: Any])
+        XCTAssertEqual(dryStartedData["path_scheme_mismatch"] as? Bool, true)
+        XCTAssertEqual(dryStartedData["archive_path_scheme"] as? String, schemeA.receiptPathSchemeString)
+        XCTAssertEqual(drySummaryData["path_scheme_mismatch"] as? Bool, true)
+        XCTAssertEqual(drySummaryData["archive_path_scheme"] as? String, schemeA.receiptPathSchemeString)
+
+        // Scheme A still runs cleanly; scheme B real run still blocks.
+        let runA = try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeA).run()
+        XCTAssertEqual(runA.finalStatus, "completed")
+        XCTAssertThrowsError(try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeB).run()) { error in
+            guard case IngestPreflightError.pathSchemeMismatch = error else {
+                XCTFail("Expected pathSchemeMismatch, got \(error)")
+                return
+            }
+        }
+    }
+
+    func testPathSchemeEvidenceRulesForCrashedEmptyAppleDoubleAndUnreadableReceipts() throws {
+        var rng = SeededRNG(seed: 0xF660_0004)
+        let card = try generateCardAndDestination(seed: 0xF660_0004, rng: &rng)
+        let schemeA = ImportPathScheme.default
+        let schemeB = ImportPathScheme(
+            chronologicalLayout: .yearOnly,
+            includeCameraFolder: false,
+            splitPhotoCompression: false
+        )
+
+        let receiptsDir = card.destURL.appendingPathComponent("_ingest_receipts", isDirectory: true)
+        try FileManager.default.createDirectory(at: receiptsDir, withIntermediateDirectories: true)
+
+        // AppleDouble metadata file must be ignored.
+        try Data("not-json".utf8).write(to: receiptsDir.appendingPathComponent("._fake.ndjson"))
+
+        // Empty-card run under scheme B must not count as evidence.
+        let emptySource = card.sandboxURL.appendingPathComponent("empty-source", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptySource, withIntermediateDirectories: true)
+        let emptyRun = try makeBasicSession(source: emptySource, dest: card.destURL, scheme: schemeB).run()
+        XCTAssertEqual(emptyRun.counts.committed, 0)
+        XCTAssertEqual(emptyRun.counts.duplicateNotCopied, 0)
+        XCTAssertEqual(ArchivePathSchemeInspector().inspect(destinationURL: card.destURL).resolution, .noEvidence)
+
+        // Crashed before commit does not count as evidence.
+        try writeSyntheticReceipt(
+            to: receiptsDir.appendingPathComponent("crashed-before-commit.ndjson"),
+            sessionID: "crash-1",
+            timestamp: "2026-12-26T09:00:00Z",
+            scheme: schemeB,
+            dryRun: false,
+            extraLines: [syntheticReceiptLine(eventType: "FILE_COPIED", data: [:])],
+            mtime: Date(timeIntervalSince1970: 1_766_739_600)
+        )
+        XCTAssertEqual(ArchivePathSchemeInspector().inspect(destinationURL: card.destURL).resolution, .noEvidence)
+
+        // Crashed with FILE_COMMITTED and truncated tail DOES count as evidence.
+        let crashedCommitURL = receiptsDir.appendingPathComponent("crashed-commit.ndjson")
+        try writeSyntheticReceipt(
+            to: crashedCommitURL,
+            sessionID: "crash-2",
+            timestamp: "2026-12-26T09:05:00Z",
+            scheme: schemeB,
+            dryRun: false,
+            extraLines: [
+                syntheticReceiptLine(eventType: "FILE_COMMITTED", data: [:]),
+                Data("{\"event_type\":\"FILE_COMMIT".utf8),
+            ],
+            mtime: Date(timeIntervalSince1970: 1_766_739_900)
+        )
+        XCTAssertThrowsError(try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeA).run()) { error in
+            guard case let IngestPreflightError.pathSchemeMismatch(archiveScheme, _, _, _) = error else {
+                XCTFail("Expected pathSchemeMismatch from crashed commit receipt, got \(error)")
+                return
+            }
+            XCTAssertEqual(archiveScheme, schemeB.receiptPathSchemeString)
+        }
+
+        // Same-second timestamp tie breaks by file modification time.
+        try writeSyntheticReceipt(
+            to: receiptsDir.appendingPathComponent("tie-older.ndjson"),
+            sessionID: "tie-older",
+            timestamp: "2026-12-26T10:00:00Z",
+            scheme: schemeB,
+            dryRun: false,
+            extraLines: [syntheticReceiptLine(eventType: "FILE_COMMITTED", data: [:])],
+            mtime: Date(timeIntervalSince1970: 1_766_743_200)
+        )
+        try writeSyntheticReceipt(
+            to: receiptsDir.appendingPathComponent("tie-newer.ndjson"),
+            sessionID: "tie-newer",
+            timestamp: "2026-12-26T10:00:00Z",
+            scheme: schemeA,
+            dryRun: false,
+            extraLines: [syntheticReceiptLine(eventType: "FILE_COMMITTED", data: [:])],
+            mtime: Date(timeIntervalSince1970: 1_766_743_260)
+        )
+        if case let .detected(latestScheme, _, sessionID, _, hasMultiple) = ArchivePathSchemeInspector().inspect(destinationURL: card.destURL).resolution {
+            XCTAssertEqual(latestScheme, schemeA.receiptPathSchemeString)
+            XCTAssertEqual(sessionID, "tie-newer")
+            XCTAssertTrue(hasMultiple)
+        } else {
+            XCTFail("Expected detected resolution with tie broken by mtime")
+        }
+
+        // Corrupt non-hidden .ndjson blocks real runs with zero writes, allows dry runs with warning.
+        try Data("{corrupt".utf8).write(to: receiptsDir.appendingPathComponent("corrupt.ndjson"))
+        let beforeCorruptBlock = try TreeSnapshot.capture(rootURL: card.sandboxURL)
+        XCTAssertThrowsError(try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeA).run()) { error in
+            guard case let IngestPreflightError.unreadableReceipts(files) = error else {
+                XCTFail("Expected unreadableReceipts, got \(error)")
+                return
+            }
+            XCTAssertEqual(files, ["corrupt.ndjson"])
+        }
+        let afterCorruptBlock = try TreeSnapshot.capture(rootURL: card.sandboxURL)
+        XCTAssertEqual(beforeCorruptBlock.entries, afterCorruptBlock.entries)
+
+        let dryCorrupt = try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeA, dryRun: true).run()
+        XCTAssertEqual(dryCorrupt.finalStatus, "completed")
+        XCTAssertEqual(dryCorrupt.pathSchemePreflightNotice, .dryRunUnreadableReceipts(unreadableFiles: ["corrupt.ndjson"]))
+    }
+
+    private func makeBasicSession(
+        source: URL,
+        dest: URL,
+        scheme: ImportPathScheme,
+        dryRun: Bool = false,
+        allowPathSchemeChange: Bool = false
+    ) -> IngestSession {
+        let request = IngestRequest(
+            sourceURL: source,
+            destinationURL: dest,
+            sourceResolution: "explicit",
+            destinationResolution: "explicit",
+            pathScheme: scheme,
+            dryRun: dryRun,
+            writePDF: false,
+            maxParallelCopies: 1,
+            jsonSummaryRequested: false,
+            detectTimeoutSeconds: 60,
+            pickSource: false,
+            pickDestination: false,
+            useCameraCatalog: false,
+            hardwareVerification: false,
+            allowPathSchemeChange: allowPathSchemeChange
+        )
+        let session = IngestSession(
+            request: request,
+            logger: NoopIngestLogger(),
+            faultInjection: .none,
+            destinationMediumDetector: FixedMediumDetector(medium: .solidState)
+        )
+        session.idleSleepAssertionManager = NoopSleepAssertionManager()
+        return session
+    }
+
+    private func readReceiptEvents(at url: URL) throws -> [[String: Any]] {
+        let data = try Data(contentsOf: url)
+        let text = String(decoding: data, as: UTF8.self)
+        return try text
+            .split(separator: "\n")
+            .compactMap { line in
+                try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            }
+    }
+
+    private func syntheticReceiptLine(eventType: String, sessionID: String = "s", timestamp: String = "2026-12-26T08:00:00Z", data: [String: Any]) -> Data {
+        let payload: [String: Any] = [
+            "session_id": sessionID,
+            "event_index": 1,
+            "timestamp": timestamp,
+            "event_type": eventType,
+            "phase": "commit",
+            "data": data,
+        ]
+        return try! JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+    }
+
+    private func writeSyntheticReceipt(
+        to url: URL,
+        sessionID: String,
+        timestamp: String,
+        scheme: ImportPathScheme,
+        dryRun: Bool,
+        extraLines: [Data],
+        mtime: Date
+    ) throws {
+        var content = Data()
+        content.append(syntheticReceiptLine(
+            eventType: "SESSION_STARTED",
+            sessionID: sessionID,
+            timestamp: timestamp,
+            data: [
+                "path_scheme": scheme.receiptPathSchemeString,
+                "dry_run": dryRun,
+            ]
+        ))
+        content.append(0x0A)
+        for line in extraLines {
+            content.append(line)
+            content.append(0x0A)
+        }
+        try content.write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path)
     }
 }

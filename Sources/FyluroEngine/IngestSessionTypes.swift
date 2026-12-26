@@ -17,11 +17,16 @@ struct IngestSessionContext {
     let pickSource: Bool
     let pickDestination: Bool
     let pathSchemeString: String
+    let pathSchemePreflightNotice: PathSchemePreflightNotice
     let filmModeOverride: FilmModeOverride?
     let useCameraCatalog: Bool
     let hardwareVerification: Bool
 
-    init(request: IngestRequest, destinationMediumType: DestinationMediumType = .unknown) {
+    init(
+        request: IngestRequest,
+        destinationMediumType: DestinationMediumType = .unknown,
+        pathSchemePreflightNotice: PathSchemePreflightNotice = .none
+    ) {
         sessionID = request.sessionID
         sourceURL = request.sourceURL
         destinationURL = request.destinationURL
@@ -37,6 +42,7 @@ struct IngestSessionContext {
         pickSource = request.pickSource
         pickDestination = request.pickDestination
         pathSchemeString = request.pathScheme.receiptPathSchemeString
+        self.pathSchemePreflightNotice = pathSchemePreflightNotice
         filmModeOverride = request.filmModeOverride
         useCameraCatalog = request.useCameraCatalog
         hardwareVerification = request.hardwareVerification
