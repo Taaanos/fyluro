@@ -17,7 +17,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-8 | Hardware-verified storage writes (fsync and cache bypass) | `done` | No | [hardware-verification-cache-bypass.md](stories/hardware-verification-cache-bypass.md) |
 | ST-18 | User-facing UI toggle for hardware verification depth | `parked` | Yes (UX and Settings placement) | [Below](#st-18-user-facing-ui-toggle-for-hardware-verification-depth) |
 | ST-19 | Incremental speed and integrity options (preliminary research) | `parked` | Yes (Q1 to Q3 in file) | [incremental-speed-and-integrity-options.md](stories/incremental-speed-and-integrity-options.md) |
-| ST-20 | Custom path engine and preset templates | `open` | No | [custom-path-engine.md](stories/custom-path-engine.md) |
+| ST-20 | Custom path engine and preset templates | `in-progress` | No | [custom-path-engine.md](stories/custom-path-engine.md) |
 | ST-21 | Local Mac folder to library organization on the same volume | `parked` | Yes (Q1 to Q7 in file) | [same-volume-local-folder-organization.md](stories/same-volume-local-folder-organization.md) |
 | ST-22 | Preserve and handle Finder tags, labels, and extended attributes | `parked` | Yes (allowlist, exFAT, and duplicate rules) | [Below](#st-22-preserve-and-handle-finder-tags-labels-and-extended-attributes) |
 | ST-13 | Single copy stream for rotational HDD destinations | `done` | No | [Below](#completed-stories) |
@@ -269,7 +269,7 @@ Review the preliminary research in [incremental-speed-and-integrity-options.md](
 
 ### ST-20. Custom path engine and preset templates
 
-- **Status:** `open` (spec settled 2026-12-26; ready for Plan Handshake)
+- **Status:** `in-progress` (Slice 1 active: `ROL-6`, `FyluroCore`, `FyluroEngine`, CLI preflight)
 - **Type:** Behavior and UI feature (`ADR-011` and `ROL-6` amendments in Slice 1)
 - **Spec / Invariants:** I-1 to I-10, ROL-6 Sections 1–7 and 9–12, [custom-folder-schemes.md](../specs/custom-folder-schemes.md), [ADR-011](../decisions/011-tokenized-custom-folder-schemes.md)
 - **Detail file:** [custom-path-engine.md](stories/custom-path-engine.md)

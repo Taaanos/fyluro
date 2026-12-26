@@ -114,14 +114,19 @@ extension FyluroCLI {
                 lines.append("  note: earlier archive receipts also contain another scheme.")
             }
             if let parsedArchiveScheme {
-                let matchingFlags = parsedArchiveScheme.cliMatchingArguments
-                if matchingFlags.isEmpty {
-                    lines.append("  to match the archive, use the default path scheme flags.")
+                if let matchingFlags = parsedArchiveScheme.cliMatchingArguments {
+                    if matchingFlags.isEmpty {
+                        lines.append("  to match the archive, use the default path scheme flags.")
+                    } else {
+                        lines.append("  to match the archive, pass: \(matchingFlags.joined(separator: " "))")
+                    }
+                    lines.append("  for a real run, match the archive scheme or pass --allow-path-scheme-change.")
                 } else {
-                    lines.append("  to match the archive, pass: \(matchingFlags.joined(separator: " "))")
+                    lines.append("  note: this archive uses an app-only custom folder scheme. Use Fyluro.app to match it, or pass --allow-path-scheme-change for a real run.")
                 }
+            } else {
+                lines.append("  for a real run, match the archive scheme or pass --allow-path-scheme-change.")
             }
-            lines.append("  for a real run, match the archive scheme or pass --allow-path-scheme-change.")
             FileHandle.standardError.write(Data((lines.joined(separator: "\n") + "\n").utf8))
         case .dryRunUnreadableReceipts(let unreadableFiles):
             let preview = unreadableFiles.prefix(5).map(TerminalTextSanitizer.sanitize).joined(separator: ", ")

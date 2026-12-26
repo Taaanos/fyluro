@@ -73,14 +73,19 @@ public enum IngestPreflightError: LocalizedError, Equatable, Sendable {
                 lines.append("Note: earlier archive receipts also contain another scheme.")
             }
             if let parsedArchiveScheme {
-                let matchingFlags = parsedArchiveScheme.cliMatchingArguments
-                if matchingFlags.isEmpty {
-                    lines.append("To match the archive, use the default path scheme flags.")
+                if let matchingFlags = parsedArchiveScheme.cliMatchingArguments {
+                    if matchingFlags.isEmpty {
+                        lines.append("To match the archive, use the default path scheme flags.")
+                    } else {
+                        lines.append("To match the archive, pass: \(matchingFlags.joined(separator: " "))")
+                    }
+                    lines.append("To override for this run only, pass --allow-path-scheme-change.")
                 } else {
-                    lines.append("To match the archive, pass: \(matchingFlags.joined(separator: " "))")
+                    lines.append("This archive uses an app-only custom folder scheme. Open Fyluro.app to match it, or pass --allow-path-scheme-change to override for this run only.")
                 }
+            } else {
+                lines.append("To override for this run only, pass --allow-path-scheme-change.")
             }
-            lines.append("To override for this run only, pass --allow-path-scheme-change.")
             return lines.joined(separator: "\n")
         case .unreadableReceipts(let unreadableFiles):
             let preview = unreadableFiles.prefix(5).joined(separator: ", ")

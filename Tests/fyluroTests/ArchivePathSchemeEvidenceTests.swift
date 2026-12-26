@@ -23,7 +23,7 @@ private struct TestSeededRNG {
 }
 
 final class ArchivePathSchemeEvidenceTests: XCTestCase {
-    func testAllV1SchemesRoundTripAndCLIFlagsReconstructWithFixedSeed() {
+    func testAllV1SchemesRoundTripAndCLIFlagsReconstructWithFixedSeed() throws {
         XCTAssertEqual(ImportPathScheme.allV1Schemes.count, 12)
 
         var rng = TestSeededRNG(seed: 0x5724_0001)
@@ -35,7 +35,7 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
             XCTAssertEqual(ImportPathScheme.parseReceiptPathSchemeString("  \(raw)\n"), scheme)
             XCTAssertFalse(scheme.displayLabel.isEmpty)
 
-            let reconstructed = reconstructFromCLIFlags(scheme.cliMatchingArguments)
+            let reconstructed = reconstructFromCLIFlags(try XCTUnwrap(scheme.cliMatchingArguments))
             XCTAssertEqual(reconstructed, scheme)
         }
 
@@ -274,6 +274,77 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
         XCTAssertEqual(
             ArchivePathSchemeEvaluator.evaluate(resolution: unreadable, chosenScheme: schemeB, dryRun: true, allowSchemeChange: false),
             .allowDryRunWithUnreadableWarning(unreadableFiles: ["bad.ndjson"])
+        )
+    }
+
+    func testStructuralEqualityBetweenLegacyV1AndCanonicalTokenStrings() throws {
+        for v1Scheme in ImportPathScheme.allV1Schemes {
+            let legacy = v1Scheme.receiptPathSchemeString
+            let canonical = "\(v1Scheme.template.canonicalString)/<filename> ; \(v1Scheme.template.unsortedCanonicalString)/<filename>"
+            XCTAssertTrue(ImportPathScheme.schemesMatch(legacy, canonical))
+
+            let resolution = ArchivePathSchemeResolution.detected(
+                schemeString: legacy,
+                parsedScheme: nil,
+                sessionID: "s1",
+                recordedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                historyContainsMultipleSchemes: false
+            )
+            XCTAssertEqual(
+                ArchivePathSchemeEvaluator.evaluate(
+                    resolution: resolution,
+                    chosenScheme: ImportPathScheme(template: try FolderTemplate(canonicalString: v1Scheme.template.canonicalString)),
+                    dryRun: false,
+                    allowSchemeChange: false
+                ),
+                .allow
+            )
+        }
+    }
+
+    func testCustomTemplateReceiptParsingAndUnknownFutureFallback() throws {
+        let customTemplate = try FolderTemplate(canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}_{raw_split}")
+        let customScheme = ImportPathScheme(template: customTemplate)
+        XCTAssertNil(customScheme.cliMatchingArguments)
+        XCTAssertTrue(customScheme.usesCustomTemplate)
+
+        let receiptString = customScheme.receiptPathSchemeString
+        XCTAssertEqual(
+            receiptString,
+            "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}_{raw_split}/<filename> ; _unsorted/{camera_model}/{media_type}_{raw_split}/<filename>"
+        )
+        XCTAssertEqual(ImportPathScheme.parseReceiptPathSchemeString(receiptString), customScheme)
+
+        // Tampered unsorted half must not parse as a valid FolderTemplate.
+        let tampered = "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/<filename> ; _unsorted/<filename>"
+        XCTAssertNil(ImportPathScheme.parseReceiptPathSchemeString(tampered))
+
+        // Unknown future format falls back to raw string equality.
+        let futureFormat = "{future_token}/{YYYY}/<filename> ; _unsorted/<filename>"
+        XCTAssertNil(ImportPathScheme.parseReceiptPathSchemeString(futureFormat))
+        XCTAssertTrue(ImportPathScheme.schemesMatch(futureFormat, futureFormat))
+        XCTAssertFalse(ImportPathScheme.schemesMatch(futureFormat, receiptString))
+
+        let futureResolution = ArchivePathSchemeResolution.detected(
+            schemeString: futureFormat,
+            parsedScheme: nil,
+            sessionID: "future-1",
+            recordedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            historyContainsMultipleSchemes: false
+        )
+        XCTAssertEqual(
+            ArchivePathSchemeEvaluator.evaluate(
+                resolution: futureResolution,
+                chosenScheme: customScheme,
+                dryRun: false,
+                allowSchemeChange: false
+            ),
+            .blockMismatch(
+                archiveScheme: futureFormat,
+                parsedArchiveScheme: nil,
+                chosenScheme: receiptString,
+                historyContainsMultipleSchemes: false
+            )
         )
     }
 

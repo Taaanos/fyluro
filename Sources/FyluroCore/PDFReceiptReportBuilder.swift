@@ -518,6 +518,12 @@ public struct PDFReceiptReportBuilder {
         } else if rest.hasPrefix("YYYY") {
             chronological = "Year"
             rest = String(rest.dropFirst("YYYY".count))
+        } else if let template = FolderTemplate.parseReceiptPathSchemeString(raw) {
+            var rows = [("Path scheme", template.displayLabel)]
+            if includeUnsorted {
+                rows.append(("Undated files", template.unsortedDisplayLabel))
+            }
+            return rows
         } else {
             return [("Path scheme", raw)]
         }

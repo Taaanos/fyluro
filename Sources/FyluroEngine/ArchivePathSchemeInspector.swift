@@ -128,7 +128,7 @@ public struct ArchivePathSchemeInspector: ArchivePathSchemeInspecting {
 
         let olderDifferentSchemeCandidates = sortedCandidates
             .dropFirst(latestIndex + 1)
-            .filter { $0.header.pathSchemeString != latest.header.pathSchemeString }
+            .filter { !ImportPathScheme.schemesMatch($0.header.pathSchemeString, latest.header.pathSchemeString) }
 
         var historyContainsMultipleSchemes = false
         searchHistory: for candidate in olderDifferentSchemeCandidates {

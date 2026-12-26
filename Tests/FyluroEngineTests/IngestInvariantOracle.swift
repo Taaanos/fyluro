@@ -1077,56 +1077,65 @@ enum IngestInvariantOracle {
 
     private static func matchesPathScheme(relativePath: String, scheme: ImportPathScheme) -> Bool {
         let components = relativePath.split(separator: "/").map(String.init)
-        guard components.count >= 3 else { return false }
+        guard components.count >= 2 else { return false }
 
-        var cursor = 0
-        if components[0] == "_unsorted" {
-            cursor = 1
-        } else {
-            switch scheme.chronologicalLayout {
-            case .yearYearMonthCompact:
-                guard components.count > 2,
-                      isDigits(components[0], length: 4),
-                      isDigits(components[1], length: 6) else { return false }
-                cursor = 2
-            case .yearMonthNested:
-                guard components.count > 2,
-                      isDigits(components[0], length: 4),
-                      isDigits(components[1], length: 2) else { return false }
-                cursor = 2
-            case .yearOnly:
-                guard isDigits(components[0], length: 4) else { return false }
+        if let v1 = scheme.v1Components {
+            var cursor = 0
+            if components[0] == "_unsorted" {
                 cursor = 1
+            } else {
+                switch v1.chronologicalLayout {
+                case .yearYearMonthCompact:
+                    guard components.count > 2,
+                          isDigits(components[0], length: 4),
+                          isDigits(components[1], length: 6) else { return false }
+                    cursor = 2
+                case .yearMonthNested:
+                    guard components.count > 2,
+                          isDigits(components[0], length: 4),
+                          isDigits(components[1], length: 2) else { return false }
+                    cursor = 2
+                case .yearOnly:
+                    guard isDigits(components[0], length: 4) else { return false }
+                    cursor = 1
+                }
             }
-        }
 
-        // ROL-6 Section 4: standalone audio always lands at <chronological|_unsorted>/audio/<filename>.
-        if cursor + 1 < components.count,
-           components[cursor] == CameraLabeler.audioLabel,
-           components.count == cursor + 2 {
-            return true
-        }
+            // ROL-6 Section 4: standalone audio always lands at <chronological|_unsorted>/audio/<filename>.
+            if cursor + 1 < components.count,
+               components[cursor] == CameraLabeler.audioLabel,
+               components.count == cursor + 2 {
+                return true
+            }
 
-        if scheme.includeCameraFolder {
+            if v1.includeCameraFolder {
+                guard cursor < components.count else { return false }
+                let cameraFolder = components[cursor]
+                guard !cameraFolder.isEmpty else { return false }
+                cursor += 1
+            }
+
             guard cursor < components.count else { return false }
-            let cameraFolder = components[cursor]
-            guard !cameraFolder.isEmpty else { return false }
+            let mediaFolder = components[cursor].lowercased()
+            guard mediaFolder == "photos" || mediaFolder == "videos" else { return false }
             cursor += 1
+
+            if v1.splitPhotoCompression && mediaFolder == "photos" {
+                guard cursor < components.count else { return false }
+                let bucket = components[cursor]
+                guard bucket == "RAW" || bucket == "Non-RAW" else { return false }
+                cursor += 1
+            }
+
+            return components.count == cursor + 1
         }
 
-        guard cursor < components.count else { return false }
-        let mediaFolder = components[cursor].lowercased()
-        guard mediaFolder == "photos" || mediaFolder == "videos" else { return false }
-        cursor += 1
-
-        if scheme.splitPhotoCompression && mediaFolder == "photos" {
-            guard cursor < components.count else { return false }
-            let bucket = components[cursor]
-            guard bucket == "RAW" || bucket == "Non-RAW" else { return false }
-            cursor += 1
+        // Custom FolderTemplate: verify directory depth and non-empty components.
+        let directories = Array(components.dropLast())
+        guard !directories.isEmpty else { return false }
+        return directories.allSatisfy { component in
+            !component.isEmpty && component != "." && component != ".."
         }
-
-        return components.count == cursor + 1
     }
 
     private static func isDigits(_ value: String, length: Int) -> Bool {

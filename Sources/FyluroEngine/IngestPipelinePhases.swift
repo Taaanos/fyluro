@@ -825,6 +825,9 @@ extension IngestSession {
         var filmModeExifSkippedCount = 0
         let commitEngine = StagingCommitEngine(
             destinationRoot: context.destinationURL,
+            configuration: StagingCommitEngine.Configuration(
+                resolveStandaloneMediaTypeDirectory: context.resolveStandaloneMediaTypeDirectory
+            ),
             onBeforeMove: { [weak self] job, _ in
                 if self?.isCancelled == true {
                     throw IngestRuntimeError(phase: .commit, message: "Ingest cancelled by user")

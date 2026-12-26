@@ -334,4 +334,59 @@ final class FilmModeEndToEndTests: XCTestCase {
             throw NSError(domain: "FilmModeEndToEndTests", code: 4)
         }
     }
+
+    func testFilmModeRendersDayTokensAs01UnderCustomTemplate() throws {
+        let source = tempRoot.appendingPathComponent("source-day", isDirectory: true)
+        let dcim = source.appendingPathComponent("DCIM", isDirectory: true)
+        try FileManager.default.createDirectory(at: dcim, withIntermediateDirectories: true)
+
+        let sourcePhotoURL = dcim.appendingPathComponent("IMG_9101.JPG", isDirectory: false)
+        try writeTinyJPEG(
+            to: sourcePhotoURL,
+            tiffMake: "Canon",
+            tiffModel: "EOS 5D Mark IV",
+            dateTimeOriginal: "2026:07:14 10:00:00"
+        )
+
+        let dest = tempRoot.appendingPathComponent("dest-day", isDirectory: true)
+        let template = try FolderTemplate(canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{YYYYMMDD}/{camera_model}/{media_type}")
+        let override = FilmModeOverride(
+            year: 1998,
+            month: 7,
+            camera: "Pentax K1000",
+            filmStock: "Kodak Gold 200",
+            iso: 200,
+            creator: nil,
+            copyright: nil
+        )
+        let request = IngestRequest(
+            sourceURL: source,
+            destinationURL: dest,
+            sourceResolution: "explicit",
+            destinationResolution: "explicit",
+            pathScheme: ImportPathScheme(template: template),
+            dryRun: false,
+            writePDF: false,
+            maxParallelCopies: 1,
+            jsonSummaryRequested: false,
+            detectTimeoutSeconds: 60,
+            pickSource: false,
+            pickDestination: false,
+            filmModeOverride: override
+        )
+
+        let collector = CommittedPathCollector()
+        let session = IngestSession(request: request, logger: NoopIngestLogger(), faultInjection: .none)
+        session.eventObserver = { event in
+            if case let .fileCommitted(_, finalPath) = event {
+                collector.record(finalPath)
+            }
+        }
+        let result = try session.run()
+
+        XCTAssertEqual(result.finalStatus, "completed")
+        XCTAssertEqual(result.counts.committed, 1)
+        let finalPath = try XCTUnwrap(collector.paths.first)
+        XCTAssertTrue(finalPath.contains("/1998/1998-07-01/19980701/pentax-k1000/Photos/IMG_9101.JPG"), finalPath)
+    }
 }

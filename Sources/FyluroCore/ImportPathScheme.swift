@@ -45,9 +45,35 @@ public struct PhotoCompressionClassifier: Sendable {
 }
 
 public struct ImportPathScheme: Equatable, Sendable {
-    public let chronologicalLayout: PathChronologicalLayout
-    public let includeCameraFolder: Bool
-    public let splitPhotoCompression: Bool
+    public let template: FolderTemplate
+
+    public var v1Components: FolderTemplate.V1Components? {
+        template.v1Components
+    }
+
+    public var usesCustomTemplate: Bool {
+        template.usesCustomTemplate
+    }
+
+    public var chronologicalLayout: PathChronologicalLayout? {
+        template.v1Components?.chronologicalLayout
+    }
+
+    public var includeCameraFolder: Bool {
+        template.usesCameraModel
+    }
+
+    public var splitPhotoCompression: Bool {
+        template.usesRawSplit
+    }
+
+    public var usesDayToken: Bool {
+        template.usesDayToken
+    }
+
+    public var hasStandaloneMediaTypeSegment: Bool {
+        template.hasStandaloneMediaTypeSegment
+    }
 
     public static let `default` = ImportPathScheme(
         chronologicalLayout: .yearYearMonthCompact,
@@ -55,31 +81,23 @@ public struct ImportPathScheme: Equatable, Sendable {
         splitPhotoCompression: false
     )
 
-    public static let allV1Schemes: [ImportPathScheme] = {
-        var schemes: [ImportPathScheme] = []
-        for layout in PathChronologicalLayout.allCases {
-            for includeCameraFolder in [true, false] {
-                for splitPhotoCompression in [true, false] {
-                    schemes.append(ImportPathScheme(
-                        chronologicalLayout: layout,
-                        includeCameraFolder: includeCameraFolder,
-                        splitPhotoCompression: splitPhotoCompression
-                    ))
-                }
-            }
-        }
-        return schemes
-    }()
+    public static let allV1Schemes: [ImportPathScheme] = FolderTemplate.allV1Templates.map(ImportPathScheme.init(template:))
 
     public static func parseReceiptPathSchemeString(_ raw: String) -> ImportPathScheme? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return nil
-        }
+        FolderTemplate.parseReceiptPathSchemeString(raw).map(ImportPathScheme.init(template:))
+    }
 
-        return allV1Schemes.first { candidate in
-            candidate.receiptPathSchemeString == trimmed
+    public static func schemesMatch(_ lhsRaw: String, _ rhsRaw: String) -> Bool {
+        if let lhs = FolderTemplate.parseReceiptPathSchemeString(lhsRaw),
+           let rhs = FolderTemplate.parseReceiptPathSchemeString(rhsRaw) {
+            return lhs == rhs
         }
+        return lhsRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            == rhsRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(template: FolderTemplate) {
+        self.template = template
     }
 
     public init(
@@ -87,39 +105,36 @@ public struct ImportPathScheme: Equatable, Sendable {
         includeCameraFolder: Bool,
         splitPhotoCompression: Bool
     ) {
-        self.chronologicalLayout = chronologicalLayout
-        self.includeCameraFolder = includeCameraFolder
-        self.splitPhotoCompression = splitPhotoCompression
+        self.template = FolderTemplate.fromV1(
+            chronologicalLayout: chronologicalLayout,
+            includeCameraFolder: includeCameraFolder,
+            splitPhotoCompression: splitPhotoCompression
+        )
     }
 
     public var receiptPathSchemeString: String {
-        let dated = pathTemplate(chronologicalComponent: chronologicalLayout.rawValue)
-        let unsorted = pathTemplate(chronologicalComponent: "_unsorted")
-        return "\(dated) ; \(unsorted)"
+        template.receiptPathSchemeString
     }
 
     public var displayLabel: String {
-        var parts: [String] = [chronologicalLayout.rawValue]
-        if includeCameraFolder {
-            parts.append("Camera")
-        }
-        parts.append("Photos/Videos")
-        if splitPhotoCompression {
-            parts.append("RAW/Non-RAW")
-        }
-        return parts.joined(separator: " › ")
+        template.displayLabel
     }
 
-    public var cliMatchingArguments: [String] {
-        var arguments: [String] = []
-        if chronologicalLayout != .yearYearMonthCompact {
-            arguments.append("--path-chronological")
-            arguments.append(chronologicalLayout.rawValue)
+    /// Returns CLI flags that reconstruct this scheme for v1 schemes, or `nil` for app-only custom templates.
+    public var cliMatchingArguments: [String]? {
+        guard let v1 = template.v1Components else {
+            return nil
         }
-        if !includeCameraFolder {
+
+        var arguments: [String] = []
+        if v1.chronologicalLayout != .yearYearMonthCompact {
+            arguments.append("--path-chronological")
+            arguments.append(v1.chronologicalLayout.rawValue)
+        }
+        if !v1.includeCameraFolder {
             arguments.append("--path-no-camera")
         }
-        if splitPhotoCompression {
+        if v1.splitPhotoCompression {
             arguments.append("--path-split-raw")
         }
         return arguments
@@ -138,7 +153,17 @@ public struct ImportPathScheme: Equatable, Sendable {
     /// `includeCameraFolder` and never appends a media-type subfolder (see
     /// ROL-6 Section 4 "Audio (v1 exception)").
     public func audioPathPrefixComponents(captureDate: Date?) -> [String] {
-        chronologicalComponents(for: captureDate) + [CameraLabeler.audioLabel]
+        if let components = try? template.renderDirectoryComponents(
+            context: FolderTemplateRenderContext(
+                captureDate: captureDate,
+                cameraLabel: CameraLabeler.audioLabel,
+                mediaType: .audio,
+                photoCompressionBucket: nil
+            )
+        ) {
+            return components
+        }
+        return ["_unsorted", CameraLabeler.audioLabel]
     }
 
     public func compressionDirectoryName(
@@ -150,19 +175,6 @@ public struct ImportPathScheme: Equatable, Sendable {
         }
 
         return (photoCompressionBucket ?? .nonRaw).rawValue
-    }
-
-    private func pathTemplate(chronologicalComponent: String) -> String {
-        var components: [String] = [chronologicalComponent]
-        if includeCameraFolder {
-            components.append("<Camera>")
-        }
-        components.append("<Photos|Videos>")
-        if splitPhotoCompression {
-            components.append("<RAW|Non-RAW (Photos)>")
-        }
-        components.append("<filename>")
-        return components.joined(separator: "/")
     }
 
     private func chronologicalComponents(for captureDate: Date?) -> [String] {
@@ -178,7 +190,7 @@ public struct ImportPathScheme: Equatable, Sendable {
             return ["_unsorted"]
         }
 
-        switch chronologicalLayout {
+        switch chronologicalLayout ?? .yearYearMonthCompact {
         case .yearYearMonthCompact:
             return [
                 String(year),

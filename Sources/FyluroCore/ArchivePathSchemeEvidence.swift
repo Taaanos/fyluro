@@ -327,13 +327,18 @@ public enum ArchivePathSchemeEvaluator {
             return .allow
 
         case .detected(let archiveScheme, let parsedArchiveScheme, _, _, let historyContainsMultipleSchemes):
-            if archiveScheme == chosenSchemeString {
+            let effectiveParsedArchive = parsedArchiveScheme ?? ImportPathScheme.parseReceiptPathSchemeString(archiveScheme)
+            if let effectiveParsedArchive {
+                if effectiveParsedArchive.template == chosenScheme.template {
+                    return .allow
+                }
+            } else if archiveScheme == chosenSchemeString {
                 return .allow
             }
             if dryRun {
                 return .allowDryRunWithMismatchWarning(
                     archiveScheme: archiveScheme,
-                    parsedArchiveScheme: parsedArchiveScheme,
+                    parsedArchiveScheme: effectiveParsedArchive,
                     chosenScheme: chosenSchemeString,
                     historyContainsMultipleSchemes: historyContainsMultipleSchemes
                 )
@@ -346,7 +351,7 @@ public enum ArchivePathSchemeEvaluator {
             }
             return .blockMismatch(
                 archiveScheme: archiveScheme,
-                parsedArchiveScheme: parsedArchiveScheme,
+                parsedArchiveScheme: effectiveParsedArchive,
                 chosenScheme: chosenSchemeString,
                 historyContainsMultipleSchemes: historyContainsMultipleSchemes
             )

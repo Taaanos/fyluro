@@ -17,6 +17,7 @@ struct IngestSessionContext {
     let pickSource: Bool
     let pickDestination: Bool
     let pathSchemeString: String
+    let resolveStandaloneMediaTypeDirectory: Bool
     let pathSchemePreflightNotice: PathSchemePreflightNotice
     let filmModeOverride: FilmModeOverride?
     let useCameraCatalog: Bool
@@ -42,6 +43,7 @@ struct IngestSessionContext {
         pickSource = request.pickSource
         pickDestination = request.pickDestination
         pathSchemeString = request.pathScheme.receiptPathSchemeString
+        resolveStandaloneMediaTypeDirectory = request.pathScheme.hasStandaloneMediaTypeSegment
         self.pathSchemePreflightNotice = pathSchemePreflightNotice
         filmModeOverride = request.filmModeOverride
         useCameraCatalog = request.useCameraCatalog

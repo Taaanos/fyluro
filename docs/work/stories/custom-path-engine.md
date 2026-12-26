@@ -1,6 +1,6 @@
 # ST-20: Custom path engine and preset templates
 
-**Status:** `open` (spec settled 2026-12-26; ready for Plan Handshake)
+**Status:** `in-progress` (Slice 1 active: `ROL-6`, `FyluroCore`, `FyluroEngine`, CLI preflight)
 **Raised:** 2026-11-22 · **Type:** Behavior and UI feature (`ADR-011` and `ROL-6` amendments in Slice 1)
 **Spec / Invariants:** `I-1` to `I-10`, [custom-folder-schemes.md](../../specs/custom-folder-schemes.md), [011-tokenized-custom-folder-schemes.md](../../decisions/011-tokenized-custom-folder-schemes.md), [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, and 12)
 

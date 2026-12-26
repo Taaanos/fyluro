@@ -488,7 +488,7 @@ final class IngestSimulationTests: XCTestCase {
 
             // Second pass with a distinct layout so planned paths are fresh and a real race occurs.
             let alternateLayout: PathChronologicalLayout
-            switch baseScheme.chronologicalLayout {
+            switch baseScheme.chronologicalLayout ?? .yearYearMonthCompact {
             case .yearYearMonthCompact: alternateLayout = .yearMonthNested
             case .yearMonthNested: alternateLayout = .yearOnly
             case .yearOnly: alternateLayout = .yearYearMonthCompact
@@ -1298,6 +1298,58 @@ final class IngestSimulationTests: XCTestCase {
         let dryCorrupt = try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: schemeA, dryRun: true).run()
         XCTAssertEqual(dryCorrupt.finalStatus, "completed")
         XCTAssertEqual(dryCorrupt.pathSchemePreflightNotice, .dryRunUnreadableReceipts(unreadableFiles: ["corrupt.ndjson"]))
+    }
+
+    func testCustomTemplateIngestRerunDuplicatesAndPreflightCrossMacRecovery() throws {
+        var rng = SeededRNG(seed: 0xAD11_0001)
+        let card = try generateCardAndDestination(seed: 0xAD11_0001, rng: &rng)
+        let customTemplate = try FolderTemplate(
+            canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}_{raw_split}"
+        )
+        let customScheme = ImportPathScheme(template: customTemplate)
+
+        // Pre-create lowercase videos dir to verify combined {media_type}_{raw_split} stays canonical.
+        let lowercaseVideos = card.destURL.appendingPathComponent("videos", isDirectory: true)
+        try FileManager.default.createDirectory(at: lowercaseVideos, withIntermediateDirectories: true)
+
+        let run1 = try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: customScheme).run()
+        XCTAssertEqual(run1.finalStatus, "completed")
+        XCTAssertGreaterThan(run1.counts.committed, 0)
+
+        let run1Events = try readReceiptEvents(at: URL(fileURLWithPath: run1.receiptPath))
+        let summaryData = try XCTUnwrap(run1Events.first(where: { $0["event_type"] as? String == "SUMMARY" })?["data"] as? [String: Any])
+        XCTAssertEqual(summaryData["path_scheme"] as? String, customScheme.receiptPathSchemeString)
+
+        // Cross-Mac recovery: ArchivePathSchemeInspector parses the canonical custom template from receipts alone.
+        let inspection = ArchivePathSchemeInspector().inspect(destinationURL: card.destURL)
+        guard case let .detected(archiveScheme, parsedScheme, _, _, multiple) = inspection.resolution else {
+            XCTFail("Expected detected custom template, got \(inspection.resolution)")
+            return
+        }
+        XCTAssertEqual(archiveScheme, customScheme.receiptPathSchemeString)
+        XCTAssertEqual(parsedScheme, customScheme)
+        XCTAssertFalse(multiple)
+
+        // Running with a v1 scheme blocks before any disk write (I-9) and mentions Fyluro.app.
+        let beforeBlock = try TreeSnapshot.capture(rootURL: card.sandboxURL)
+        XCTAssertThrowsError(try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: .default).run()) { error in
+            guard case let IngestPreflightError.pathSchemeMismatch(_, parsed, _, _) = error else {
+                XCTFail("Expected pathSchemeMismatch, got \(error)")
+                return
+            }
+            XCTAssertEqual(parsed, customScheme)
+            let description = error.localizedDescription
+            XCTAssertTrue(description.contains("Fyluro.app"), description)
+            XCTAssertTrue(description.contains("--allow-path-scheme-change"), description)
+        }
+        let afterBlock = try TreeSnapshot.capture(rootURL: card.sandboxURL)
+        XCTAssertEqual(beforeBlock.entries, afterBlock.entries)
+
+        // Re-running with the recovered custom scheme is idempotent (I-2).
+        let run2 = try makeBasicSession(source: card.sourceURL, dest: card.destURL, scheme: try XCTUnwrap(parsedScheme)).run()
+        XCTAssertEqual(run2.finalStatus, "completed")
+        XCTAssertEqual(run2.counts.committed, 0)
+        XCTAssertGreaterThan(run2.counts.duplicateNotCopied, 0)
     }
 
     private func makeBasicSession(

@@ -3,7 +3,7 @@
 Status: Production baseline for implementation
 Owner: Product
 Scope: App-first ingest system (macOS app primary surface; CLI shared engine/complementary interface)
-Last updated: 2026-11-26
+Last updated: 2026-12-26
 
 ## 1) Purpose
 Define non-negotiable behavior for ingesting media from a source card path into a destination mounted filesystem path, with deterministic placement, verification, and forensic traceability.
@@ -96,19 +96,21 @@ The destination path strategy is snapshotted at run start. It does not change du
 Destination is a mounted filesystem path selected by the user.
 
 ### Final library schema
-- v1 fixed hierarchy: `<DEST>/<chronological>/<camera?>/<media>/<compression?>/<filename>`
-- `chronological` is mandatory and selectable:
-  - `YYYY/YYYYMM` (default)
-  - `YYYY/MM`
-  - `YYYY`
-- `camera` is optional (default enabled).
-- `media` is mandatory:
-  - `Photos`
-  - `Videos`
-- `compression` is optional and photo-only (default disabled):
-  - `RAW`
-  - `Non-RAW`
-- RAW classification rule (when split is enabled):
+- Built-in v1 hierarchy: `<DEST>/<chronological>/<camera?>/<media>/<compression?>/<filename>`
+  - `chronological` is mandatory and selectable:
+    - `YYYY/YYYYMM` (default)
+    - `YYYY/MM`
+    - `YYYY`
+  - `camera` is optional (default enabled).
+  - `media` is mandatory: `Photos`, `Videos`.
+  - `compression` is optional and photo-only (default disabled): `RAW`, `Non-RAW`.
+- App-only custom folder schemes (`ST-20`, `ADR-011`):
+  - Users can compose folder templates in `Fyluro.app` from 8 allowlisted tokens (`YYYY`, `MM`, `DD`, `YYYYMM`, `YYYYMMDD`, `camera_model`, `media_type`, `raw_split`) and separators `-` or `_`.
+  - Every custom template requires at least one capture-date token.
+  - `raw_split` is photo-only and collapses on videos and audio.
+  - No free-form literal text is allowed. All 12 v1 schemes remain built-in presets with identical output paths.
+  - The CLI keeps v1 flags only.
+- RAW classification rule (when `raw_split` is included):
   - if photo extension is in RAW allowlist, route to `RAW`
   - otherwise route to `Non-RAW`
 - The final filename is the source filename. The only change is a collision suffix (Section 7).
@@ -116,6 +118,7 @@ Destination is a mounted filesystem path selected by the user.
 ### Audio (v1 exception)
 Audio is a third media kind, but does not use the `<camera?>/<media>` shape above. Audio candidates always land in a single flat bucket:
 - `<DEST>/<chronological>/audio/<filename>`
+- For custom templates, `<chronological>` keeps only the template's date tokens after collapsing non-date segments.
 - No camera-label folder (audio is not subject to camera/device inference in v1 — see Section 6).
 - No further media-type subfolder (the `audio` folder itself is the leaf directory).
 - `compression` does not apply (photo-only).
@@ -123,8 +126,9 @@ Audio is a third media kind, but does not use the `<camera?>/<media>` shape abov
 
 ### Unsorted fallback
 If timestamp cannot produce a valid year/month bucket:
-- use the same toggles as dated paths:
-  - `<DEST>/_unsorted/<camera?>/<media>/<compression?>/<filename>`
+- Prepend `_unsorted` and evaluate the remaining non-date segments with empty-segment collapse:
+  - v1 example: `<DEST>/_unsorted/<camera?>/<media>/<compression?>/<filename>`
+  - Custom example: `<DEST>/_unsorted/<camera_model>/<media_type>/<filename>`
   - Audio: `<DEST>/_unsorted/audio/<filename>`
 
 ### Internal operational folders
@@ -164,7 +168,7 @@ The scan decides which files become candidates.
 
 ### Capture date source of truth
 Photos (priority order):
-0. Film Mode override, if enabled for this ingest (app-only, off by default, declared once per run: month/year, camera required; film stock, ISO, lens, shot-at-ISO, development notes, scanner, creator, and copyright all optional). Always determines capture-date-source and destination-folder placement for every photo in the batch, RAW included. On-disk EXIF/TIFF metadata is only rewritten into the committed copy for JPEG/TIFF/HEIC/PNG — RAW formats (DNG, CR2, CR3, NEF, ARW, GPR, ORF, RW2, ...) keep their original embedded EXIF; this is a known limitation, tracked via `film_mode.exif_applied_count`/`exif_skipped_count` in the summary and surfaced in the launcher UI. Applies only to the committed copy, never the source. Marked `film_mode_override` in the receipt. See I-4 for the two further limitations (no hash after the rewrite, no duplicate match).
+0. Film Mode override, if enabled for this ingest (app-only, off by default, declared once per run: month/year, camera required; film stock, ISO, lens, shot-at-ISO, development notes, scanner, creator, and copyright all optional). Always determines capture-date-source and destination-folder placement for every photo in the batch, RAW included. On-disk EXIF/TIFF metadata is only rewritten into the committed copy for JPEG/TIFF/HEIC/PNG — RAW formats (DNG, CR2, CR3, NEF, ARW, GPR, ORF, RW2, ...) keep their original embedded EXIF; this is a known limitation, tracked via `film_mode.exif_applied_count`/`exif_skipped_count` in the summary and surfaced in the launcher UI. Applies only to the committed copy, never the source. Marked `film_mode_override` in the receipt. See I-4 for the two further limitations (no hash after the rewrite, no duplicate match). When a custom template includes `DD` or `YYYYMMDD`, Film Mode renders day as `01` because Film Mode stores year and month only. The app shows an inline notice on Setup.
 1. EXIF `DateTimeOriginal`
 2. EXIF `CreateDate`
 3. Filesystem `mtime` on source card (marked as fallback in receipt)
@@ -190,6 +194,7 @@ Sidecar transfer rules:
 - Sidecars commit next to the associated media file in the same final library directory.
 - When photo compression split is enabled, photo sidecars follow the associated media destination (`RAW` or `Non-RAW`).
 - No-overwrite, duplicate, conflict-suffix, and receipt invariants apply to sidecars exactly as to media files.
+- Sidecars always inherit the exact resolved final directory of their associated primary media file. They never evaluate template tokens independently.
 
 Timezone policy:
 - If metadata includes timezone/offset, use it.
@@ -366,7 +371,7 @@ The summary is the data of the `SUMMARY` event.
 - totals by media type (Photos, Videos, Audio)
 - totals by outcome: copied, duplicate_not_copied, conflicts_renamed, errors
 - bytes processed
-- applied path scheme as human-readable template string (`path_scheme`)
+- applied path scheme as human-readable template string (`path_scheme`). For the 12 v1 schemes, `path_scheme` keeps the exact legacy string. For custom templates, `path_scheme` uses canonical `<dated_template>/<filename> ; <unsorted_template>/<filename>` with `{token}` identifiers.
 - date range
 - camera inventory summary (per-label distribution with file counts, known/unknown file counts)
 - receipt sink transitions and all receipt paths used (destination and/or local fallback)
@@ -421,6 +426,8 @@ Before starting a session, the engine inspects `<DEST>/_ingest_receipts/*.ndjson
 - A per-run override (`allowPathSchemeChange`) allows the real run and records override fields in `SESSION_STARTED` and `SUMMARY`.
 - Dry runs proceed on mismatch with a warning and record mismatch fields in `SESSION_STARTED` and `SUMMARY`.
 - No scheme marker file or plist is written on the destination drive (`I-9`). See `ADR-010`.
+- When both stored and chosen `path_scheme` values parse as `FolderTemplate`, preflight compares them structurally. Unknown future formats compare by raw string.
+- If the CLI targets an archive created with an app-only custom template, preflight blocks a real run before any write (`I-9`) and directs the user to `Fyluro.app` or `--allow-path-scheme-change`.
 
 #### Dry run
 A dry run does the scan and the plan, and it stops.
@@ -473,6 +480,7 @@ This spec explicitly covers:
 | Dry run | 11 | `scripts/e2e-dry-run-truthfulness-test.sh` |
 | Overlap preflight | 11 | `scripts/e2e-overlap-preflight-test.sh` |
 | Path-scheme preflight | 9, 10, 11 | `Tests/FyluroEngineTests/IngestSimulationTests.swift`, `scripts/e2e-path-scheme-preflight-test.sh` |
+| Custom folder schemes (`ST-20`, `ADR-011`) | 4, 5, 10, 11 | `FolderTemplate` property tests, `Tests/FyluroEngineTests/IngestSimulationTests.swift`, `LauncherAppE2E*` |
 | Symbolic links | 5 | `scripts/e2e-symlink-skip-test.sh` |
 | Unreadable source file | 5 | `scripts/e2e-unreadable-source-test.sh` |
 | Unicode normalization | 7 | `scripts/e2e-unicode-normalization-test.sh` |

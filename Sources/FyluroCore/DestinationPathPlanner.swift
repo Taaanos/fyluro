@@ -87,54 +87,56 @@ public struct DestinationPathPlanner: Sendable {
 
         for file in files {
             let captureDate = captureDate(for: file.candidate)
+            let captureDateTimeZone = captureDateTimeZone(for: file.candidate)
             let cameraLabel = sanitizeCameraLabel(file.cameraLabel)
             let filename = sourceFilename(for: file.candidate)
             let photoCompressionBucket = resolvedPhotoCompressionBucket(for: file)
-            let isAudio = file.candidate.mediaType == .audio
 
-            let finalParentURL: URL
-            let mediaTypeFolder: String?
-            if isAudio {
-                finalParentURL = audioParentDirectory(destRoot: destRoot, captureDate: captureDate)
-                mediaTypeFolder = nil
-            } else {
-                let libraryParentURL = libraryMediaParentDirectory(
-                    destRoot: destRoot,
-                    captureDate: captureDate,
-                    cameraLabel: cameraLabel
-                )
-                finalParentURL = libraryParentURL
-                // The resolved media-type folder for a given (parent, mediaType)
-                // is invariant across files within one plan() call: the
-                // filesystem isn't mutated here, and once a bucket's folder name
-                // is established (canonical, or an existing on-disk casing) every
-                // later file resolves to the same name. Memoize it to avoid a
-                // per-file directory listing plus an O(N) knownFilePaths scan
-                // (O(N^2) over a large card import).
-                let mediaTypeFolderKey = "\(file.candidate.mediaType.rawValue)\u{0}\(libraryParentURL.path)"
-                if let cachedFolder = mediaTypeFolderCache[mediaTypeFolderKey] {
-                    mediaTypeFolder = cachedFolder
-                } else {
-                    let resolvedFolder = mediaTypeDirectoryResolver.directoryName(
-                        for: file.candidate.mediaType,
-                        parentDirectory: libraryParentURL,
-                        knownFilePaths: Array(occupiedByHash.keys)
-                    )
-                    mediaTypeFolderCache[mediaTypeFolderKey] = resolvedFolder
-                    mediaTypeFolder = resolvedFolder
-                }
-            }
-            let compressionDirectoryName = pathScheme.compressionDirectoryName(
+            let renderContext = FolderTemplateRenderContext(
+                captureDate: captureDate,
+                captureDateTimeZone: captureDateTimeZone,
+                cameraLabel: cameraLabel,
                 mediaType: file.candidate.mediaType,
                 photoCompressionBucket: photoCompressionBucket
             )
-
-            var finalDirURL = finalParentURL
-            if let mediaTypeFolder {
-                finalDirURL = finalDirURL.appendingPathComponent(mediaTypeFolder, isDirectory: true)
+            let directoryComponents: [String]
+            if let rendered = try? pathScheme.template.renderDirectoryComponents(
+                context: renderContext,
+                resolveStandaloneMediaType: { parentComponents, mediaType in
+                    let parentURL = parentComponents.reduce(destRoot) { partialURL, component in
+                        partialURL.appendingPathComponent(component, isDirectory: true)
+                    }
+                    // The resolved media-type folder for a given (parent, mediaType)
+                    // is invariant across files within one plan() call: the
+                    // filesystem isn't mutated here, and once a bucket's folder name
+                    // is established (canonical, or an existing on-disk casing) every
+                    // later file resolves to the same name. Memoize it to avoid a
+                    // per-file directory listing plus an O(N) knownFilePaths scan
+                    // (O(N^2) over a large card import).
+                    let mediaTypeFolderKey = "\(mediaType.rawValue)\u{0}\(parentURL.path)"
+                    if let cachedFolder = mediaTypeFolderCache[mediaTypeFolderKey] {
+                        return cachedFolder
+                    }
+                    let resolvedFolder = mediaTypeDirectoryResolver.directoryName(
+                        for: mediaType,
+                        parentDirectory: parentURL,
+                        knownFilePaths: Array(occupiedByHash.keys)
+                    )
+                    mediaTypeFolderCache[mediaTypeFolderKey] = resolvedFolder
+                    return resolvedFolder
+                }
+            ) {
+                directoryComponents = rendered
+            } else {
+                // Defense-in-depth fallback (I-9): never place a file directly at <DEST>/<filename>.
+                directoryComponents = [
+                    "_unsorted",
+                    fallbackLeafDirectoryName(for: file.candidate.mediaType),
+                ]
             }
-            if let compressionDirectoryName {
-                finalDirURL = finalDirURL.appendingPathComponent(compressionDirectoryName, isDirectory: true)
+
+            let finalDirURL = directoryComponents.reduce(destRoot) { partialURL, component in
+                partialURL.appendingPathComponent(component, isDirectory: true)
             }
             let baseFinalPath = finalDirURL.appendingPathComponent(filename, isDirectory: false).path
             let resolved = resolveFinalPath(
@@ -159,19 +161,11 @@ public struct DestinationPathPlanner: Sendable {
                     photoCompressionBucket: photoCompressionBucket
                 ))
             case .commit:
-                var stagingDirURL = isAudio
-                    ? audioStagingParentDirectory(destRoot: destRoot, sessionID: sessionID, captureDate: captureDate)
-                    : stagingMediaParentDirectory(
-                        destRoot: destRoot,
-                        sessionID: sessionID,
-                        captureDate: captureDate,
-                        cameraLabel: cameraLabel
-                    )
-                if let mediaTypeFolder {
-                    stagingDirURL = stagingDirURL.appendingPathComponent(mediaTypeFolder, isDirectory: true)
-                }
-                if let compressionDirectoryName {
-                    stagingDirURL = stagingDirURL.appendingPathComponent(compressionDirectoryName, isDirectory: true)
+                let stagingRoot = destRoot
+                    .appendingPathComponent("_ingest_staging", isDirectory: true)
+                    .appendingPathComponent(sessionID, isDirectory: true)
+                let stagingDirURL = directoryComponents.reduce(stagingRoot) { partialURL, component in
+                    partialURL.appendingPathComponent(component, isDirectory: true)
                 }
                 let stagingPath = stagingDirURL.appendingPathComponent(lastPathComponent(of: resolved.path), isDirectory: false).path
 
@@ -247,51 +241,6 @@ public struct DestinationPathPlanner: Sendable {
         return ResolvedFinalPath(kind: .commit, path: normalizedBasePath, collisionSuffix: nil)
     }
 
-    private func libraryMediaParentDirectory(
-        destRoot: URL,
-        captureDate: Date?,
-        cameraLabel: String
-    ) -> URL {
-        var result = destRoot
-        for component in pathScheme.pathPrefixComponents(captureDate: captureDate, cameraLabel: cameraLabel) {
-            result = result.appendingPathComponent(component, isDirectory: true)
-        }
-        return result
-    }
-
-    private func stagingMediaParentDirectory(
-        destRoot: URL,
-        sessionID: String,
-        captureDate: Date?,
-        cameraLabel: String
-    ) -> URL {
-        var result = destRoot
-            .appendingPathComponent("_ingest_staging", isDirectory: true)
-            .appendingPathComponent(sessionID, isDirectory: true)
-        for component in pathScheme.pathPrefixComponents(captureDate: captureDate, cameraLabel: cameraLabel) {
-            result = result.appendingPathComponent(component, isDirectory: true)
-        }
-        return result
-    }
-
-    private func audioParentDirectory(destRoot: URL, captureDate: Date?) -> URL {
-        var result = destRoot
-        for component in pathScheme.audioPathPrefixComponents(captureDate: captureDate) {
-            result = result.appendingPathComponent(component, isDirectory: true)
-        }
-        return result
-    }
-
-    private func audioStagingParentDirectory(destRoot: URL, sessionID: String, captureDate: Date?) -> URL {
-        var result = destRoot
-            .appendingPathComponent("_ingest_staging", isDirectory: true)
-            .appendingPathComponent(sessionID, isDirectory: true)
-        for component in pathScheme.audioPathPrefixComponents(captureDate: captureDate) {
-            result = result.appendingPathComponent(component, isDirectory: true)
-        }
-        return result
-    }
-
     private func captureDate(for candidate: MediaCandidate) -> Date? {
         switch candidate.mediaType {
         case .photo:
@@ -303,13 +252,35 @@ public struct DestinationPathPlanner: Sendable {
         }
     }
 
+    private func captureDateTimeZone(for candidate: MediaCandidate) -> TimeZone {
+        // FilmModeOverride.captureDate is constructed at YYYY-MM-01 00:00:00 UTC.
+        // Extract date tokens in UTC so negative-UTC timezones never shift day 01 to the prior month.
+        if candidate.mediaType == .photo,
+           candidate.photoMetadata?.captureDateSource == .filmModeOverride,
+           let utc = TimeZone(secondsFromGMT: 0) {
+            return utc
+        }
+        return .autoupdatingCurrent
+    }
+
+    private func fallbackLeafDirectoryName(for mediaType: MediaType) -> String {
+        switch mediaType {
+        case .photo:
+            return "Photos"
+        case .video:
+            return "Videos"
+        case .audio:
+            return CameraLabeler.audioLabel
+        }
+    }
+
     private func sourceFilename(for candidate: MediaCandidate) -> String {
         let filename = lastPathComponent(of: candidate.relativePath)
         return filename.isEmpty ? "unknown-file" : filename
     }
 
     private func resolvedPhotoCompressionBucket(for file: SourceFile) -> PhotoCompressionBucket? {
-        guard pathScheme.splitPhotoCompression, file.candidate.mediaType == .photo else {
+        guard pathScheme.template.usesRawSplit, file.candidate.mediaType == .photo else {
             return nil
         }
 

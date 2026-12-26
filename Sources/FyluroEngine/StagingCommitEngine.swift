@@ -11,10 +11,16 @@ struct StagingCommitEngine {
     struct Configuration {
         let chunkSize: Int
         let maxCollisionSuffix: Int
+        let resolveStandaloneMediaTypeDirectory: Bool
 
-        init(chunkSize: Int = 1_048_576, maxCollisionSuffix: Int = 100_000) {
+        init(
+            chunkSize: Int = 1_048_576,
+            maxCollisionSuffix: Int = 100_000,
+            resolveStandaloneMediaTypeDirectory: Bool = true
+        ) {
             self.chunkSize = chunkSize
             self.maxCollisionSuffix = maxCollisionSuffix
+            self.resolveStandaloneMediaTypeDirectory = resolveStandaloneMediaTypeDirectory
         }
     }
 
@@ -347,6 +353,9 @@ struct StagingCommitEngine {
         cache: inout [String: String]
     ) -> String {
         let normalizedPlannedPath = normalizePath(plannedFinalPath)
+        guard configuration.resolveStandaloneMediaTypeDirectory else {
+            return normalizedPlannedPath
+        }
         // Non-absolute paths are returned unchanged by `resolvePath`; skip the
         // cache and let it handle them so behavior stays identical.
         guard normalizedPlannedPath.hasPrefix("/") else {

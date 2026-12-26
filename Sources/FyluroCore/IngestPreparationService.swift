@@ -165,6 +165,7 @@ public struct IngestPreparationService {
                     creationDate: sidecar.creationDate,
                     photoMetadata: candidate.mediaType == .photo ? candidate.photoMetadata : nil,
                     videoMetadata: candidate.mediaType == .video ? candidate.videoMetadata : nil,
+                    audioMetadata: candidate.mediaType == .audio ? candidate.audioMetadata : nil,
                     sidecars: []
                 )
 
