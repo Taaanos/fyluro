@@ -139,6 +139,23 @@ struct PreCopyDuplicateChecker {
         let verifiedLibraryIdentitiesByPath: [String: VerifiedSkippedDuplicate]
         let bytesCheckedExisting: Int64
         let duplicatesDetected: Int
+        let libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning]
+
+        init(
+            existingFinalFiles: [String: String?],
+            sourceHashesByPath: [String: String],
+            verifiedLibraryIdentitiesByPath: [String: VerifiedSkippedDuplicate],
+            bytesCheckedExisting: Int64,
+            duplicatesDetected: Int,
+            libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning] = []
+        ) {
+            self.existingFinalFiles = existingFinalFiles
+            self.sourceHashesByPath = sourceHashesByPath
+            self.verifiedLibraryIdentitiesByPath = verifiedLibraryIdentitiesByPath
+            self.bytesCheckedExisting = bytesCheckedExisting
+            self.duplicatesDetected = duplicatesDetected
+            self.libraryFileHashChangedWarnings = libraryFileHashChangedWarnings
+        }
     }
 
     private struct LibraryCacheKey: Hashable {
@@ -159,6 +176,7 @@ struct PreCopyDuplicateChecker {
     private let destinationRoot: URL
     private let configuration: Configuration
     private let fileOpener: SafeDestinationFileOpener
+    private let priorReceiptHashLookup: ArchiveReceiptHashLookup?
     private let shouldCancel: () -> Bool
     private let onProgress: ((PlanProgressSnapshot) -> Void)?
 
@@ -167,6 +185,7 @@ struct PreCopyDuplicateChecker {
         configuration: Configuration = Configuration(),
         fileManager: FileManager = .default,
         fileOpenerHooks: SafeDestinationFileOpener.Hooks = .system,
+        priorReceiptHashLookup: ArchiveReceiptHashLookup? = nil,
         shouldCancel: @escaping () -> Bool = { false },
         onProgress: ((PlanProgressSnapshot) -> Void)? = nil
     ) {
@@ -177,6 +196,7 @@ struct PreCopyDuplicateChecker {
             fileManager: fileManager,
             hooks: fileOpenerHooks
         )
+        self.priorReceiptHashLookup = priorReceiptHashLookup
         self.shouldCancel = shouldCancel
         self.onProgress = onProgress
     }
@@ -215,6 +235,8 @@ struct PreCopyDuplicateChecker {
         var sourceHashesByPath: [String: String] = [:]
         var verifiedLibraryIdentitiesByPath: [String: VerifiedSkippedDuplicate] = [:]
         var libraryHashCache: [LibraryCacheKey: CachedLibraryHash] = [:]
+        var libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning] = []
+        var seenChangedLibraryPaths: Set<String> = []
 
         var filesChecked = 0
         var duplicatesFound = 0
@@ -266,6 +288,105 @@ struct PreCopyDuplicateChecker {
                 identity: identity
             )
             duplicatesFound += 1
+        }
+
+        func recordLibraryHashChangeIfNeeded(
+            target: DestinationPathPlanner.BasePathTarget,
+            filename: String,
+            finalPath: String,
+            expectedBytes: Int64,
+            diskHash: String
+        ) throws {
+            guard let priorReceiptHashLookup else {
+                return
+            }
+            let pathKey = Self.pathLookupKey(finalPath)
+            guard !seenChangedLibraryPaths.contains(pathKey) else {
+                return
+            }
+            guard let expected = try priorReceiptHashLookup.expectedHash(
+                directoryComponents: target.directoryComponents,
+                filename: filename
+            ) else {
+                return
+            }
+            guard expected.hashSHA256 != diskHash else {
+                return
+            }
+            seenChangedLibraryPaths.insert(pathKey)
+            libraryFileHashChangedWarnings.append(LibraryFileHashChangedWarning(
+                relativeSourcePath: target.sourceFile.candidate.relativePath,
+                sourcePath: target.sourceFile.candidate.absolutePath,
+                finalPath: finalPath,
+                bytes: expectedBytes,
+                receiptHashSHA256: expected.hashSHA256,
+                diskHashSHA256: diskHash,
+                receiptSessionID: expected.sessionID
+            ))
+        }
+
+        func checkHeadMismatchAgainstPriorReceipt(
+            target: DestinationPathPlanner.BasePathTarget,
+            filename: String,
+            finalPath: String,
+            expectedBytes: Int64,
+            destFD: Int32,
+            destIdentity: DestinationFileIdentity,
+            destHead: Data
+        ) throws {
+            guard let priorReceiptHashLookup else {
+                return
+            }
+            let pathKey = Self.pathLookupKey(finalPath)
+            guard !seenChangedLibraryPaths.contains(pathKey) else {
+                return
+            }
+            // Query prior receipts before reading the library tail so unmatched paths do no extra I/O.
+            guard let expected = try priorReceiptHashLookup.expectedHash(
+                directoryComponents: target.directoryComponents,
+                filename: filename
+            ) else {
+                return
+            }
+
+            let candidate = target.sourceFile.candidate
+            let destResult: (hash: String, bytesRead: Int64)
+            if destHead.count < configuration.headProbeBytes {
+                destResult = (hash: Self.sha256Hex(destHead), bytesRead: Int64(destHead.count))
+            } else {
+                destResult = try streamFileSHA256(
+                    fd: destFD,
+                    initialBytes: destHead,
+                    shouldCancel: shouldCancel,
+                    onBytesRead: { count in
+                        addBytesChecked(count)
+                        emitProgress(currentRelativePath: candidate.relativePath)
+                    }
+                )
+            }
+
+            guard destResult.bytesRead == expectedBytes else {
+                return
+            }
+            libraryHashCache[LibraryCacheKey(identity: destIdentity)] = CachedLibraryHash(
+                identity: destIdentity,
+                hash: destResult.hash
+            )
+            recordOccupied(path: finalPath, hash: destResult.hash)
+
+            guard expected.hashSHA256 != destResult.hash else {
+                return
+            }
+            seenChangedLibraryPaths.insert(pathKey)
+            libraryFileHashChangedWarnings.append(LibraryFileHashChangedWarning(
+                relativeSourcePath: candidate.relativePath,
+                sourcePath: candidate.absolutePath,
+                finalPath: finalPath,
+                bytes: expectedBytes,
+                receiptHashSHA256: expected.hashSHA256,
+                diskHashSHA256: destResult.hash,
+                receiptSessionID: expected.sessionID
+            ))
         }
 
         for directoryKey in orderedKeys {
@@ -357,6 +478,13 @@ struct PreCopyDuplicateChecker {
                                 suffix = configuration.maxCollisionSuffix + 1
                                 continue
                             }
+                            try recordLibraryHashChangeIfNeeded(
+                                target: target,
+                                filename: candidateFilename,
+                                finalPath: candidatePath,
+                                expectedBytes: expectedBytes,
+                                diskHash: cachedLib.hash
+                            )
                             suffix += 1
                             continue
                         }
@@ -425,6 +553,13 @@ struct PreCopyDuplicateChecker {
                                 suffix = configuration.maxCollisionSuffix + 1
                                 continue
                             }
+                            try recordLibraryHashChangeIfNeeded(
+                                target: target,
+                                filename: candidateFilename,
+                                finalPath: candidatePath,
+                                expectedBytes: expectedBytes,
+                                diskHash: cachedLib.hash
+                            )
                             suffix += 1
                             continue
                         }
@@ -442,6 +577,15 @@ struct PreCopyDuplicateChecker {
                             if let cachedHead = sourceHeadSlice,
                                destHead.count != cachedHead.count || destHead != cachedHead
                             {
+                                try checkHeadMismatchAgainstPriorReceipt(
+                                    target: target,
+                                    filename: candidateFilename,
+                                    finalPath: candidatePath,
+                                    expectedBytes: expectedBytes,
+                                    destFD: openedDest.fileDescriptor,
+                                    destIdentity: destIdentity,
+                                    destHead: destHead
+                                )
                                 suffix += 1
                                 continue
                             }
@@ -478,6 +622,13 @@ struct PreCopyDuplicateChecker {
                                 suffix = configuration.maxCollisionSuffix + 1
                                 continue
                             }
+                            try recordLibraryHashChangeIfNeeded(
+                                target: target,
+                                filename: candidateFilename,
+                                finalPath: candidatePath,
+                                expectedBytes: expectedBytes,
+                                diskHash: destResult.hash
+                            )
                             suffix += 1
                             continue
                         }
@@ -493,6 +644,15 @@ struct PreCopyDuplicateChecker {
                                 }
                             )
                             if destHead.count != cachedHead.count || destHead != cachedHead {
+                                try checkHeadMismatchAgainstPriorReceipt(
+                                    target: target,
+                                    filename: candidateFilename,
+                                    finalPath: candidatePath,
+                                    expectedBytes: expectedBytes,
+                                    destFD: openedDest.fileDescriptor,
+                                    destIdentity: destIdentity,
+                                    destHead: destHead
+                                )
                                 suffix += 1
                                 continue
                             }
@@ -587,12 +747,28 @@ struct PreCopyDuplicateChecker {
                                 suffix = configuration.maxCollisionSuffix + 1
                                 continue
                             }
+                            try recordLibraryHashChangeIfNeeded(
+                                target: target,
+                                filename: candidateFilename,
+                                finalPath: candidatePath,
+                                expectedBytes: expectedBytes,
+                                diskHash: destHash
+                            )
                             suffix += 1
                             continue
                         }
 
                         // Never accept a duplicate from head-probe alone (I-5); reject mismatches early.
                         if destHead.count != sourceHead.count || destHead != sourceHead {
+                            try checkHeadMismatchAgainstPriorReceipt(
+                                target: target,
+                                filename: candidateFilename,
+                                finalPath: candidatePath,
+                                expectedBytes: expectedBytes,
+                                destFD: openedDest.fileDescriptor,
+                                destIdentity: destIdentity,
+                                destHead: destHead
+                            )
                             suffix += 1
                             continue
                         }
@@ -631,6 +807,13 @@ struct PreCopyDuplicateChecker {
                             suffix = configuration.maxCollisionSuffix + 1
                             continue
                         }
+                        try recordLibraryHashChangeIfNeeded(
+                            target: target,
+                            filename: candidateFilename,
+                            finalPath: candidatePath,
+                            expectedBytes: expectedBytes,
+                            diskHash: streamed.dest.hash
+                        )
                         suffix += 1
                     }
                 }
@@ -645,7 +828,8 @@ struct PreCopyDuplicateChecker {
             sourceHashesByPath: sourceHashesByPath,
             verifiedLibraryIdentitiesByPath: verifiedLibraryIdentitiesByPath,
             bytesCheckedExisting: currentBytesChecked(),
-            duplicatesDetected: duplicatesFound
+            duplicatesDetected: duplicatesFound,
+            libraryFileHashChangedWarnings: libraryFileHashChangedWarnings
         )
     }
 

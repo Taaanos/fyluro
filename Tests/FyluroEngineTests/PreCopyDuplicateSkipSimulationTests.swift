@@ -351,6 +351,112 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
         return (result: result, events: collector.events)
     }
 
+    func testReceiptGatedLibraryFileHashChangedWarningAcrossHeadTailSmallAndIntactCollision() throws {
+        let largeSize = 100 * 1024
+        let headRotData = makePatternData(size: largeSize, seed: 31)
+        let tailRotData = makePatternData(size: largeSize, seed: 32)
+        let smallRotData = makePatternData(size: 4_096, seed: 33)
+        let collisionOld = makePatternData(size: 8_192, seed: 34)
+        let collisionNew = makePatternData(size: 8_192, seed: 35)
+
+        let headSrc = sourceRoot.appendingPathComponent("DCIM/HEAD.JPG")
+        let tailSrc = sourceRoot.appendingPathComponent("DCIM/TAIL.JPG")
+        let smallSrc = sourceRoot.appendingPathComponent("DCIM/SMALL.JPG")
+        let collisionSrc = sourceRoot.appendingPathComponent("DCIM/COLLIDE.JPG")
+        try headRotData.write(to: headSrc)
+        try tailRotData.write(to: tailSrc)
+        try smallRotData.write(to: smallSrc)
+        try collisionOld.write(to: collisionSrc)
+
+        let first = try runWithOracle(sessionID: "sim-s4-seed")
+        XCTAssertEqual(first.result.finalStatus, "completed")
+        XCTAssertEqual(first.result.counts.committed, 4)
+        XCTAssertTrue(first.result.libraryFileHashChangedWarnings.isEmpty)
+
+        // Corrupt 3 library files in place (preserving exact byte size) and swap collision source file.
+        let leaf = try existingLeafDirectory(forSourceFile: headSrc)
+        var corruptedHead = headRotData
+        corruptedHead[3] ^= 0xFF
+        try corruptedHead.write(to: leaf.appendingPathComponent("HEAD.JPG"))
+
+        var corruptedTail = tailRotData
+        corruptedTail[largeSize - 7] ^= 0x01
+        try corruptedTail.write(to: leaf.appendingPathComponent("TAIL.JPG"))
+
+        var corruptedSmall = smallRotData
+        corruptedSmall[10] ^= 0xAA
+        try corruptedSmall.write(to: leaf.appendingPathComponent("SMALL.JPG"))
+
+        try collisionNew.write(to: collisionSrc)
+
+        // Even though source == receipt for HEAD/TAIL/SMALL, live hash mismatch MUST prevent duplicate skip (I-5).
+        let second = try runWithOracle(sessionID: "sim-s4-check")
+        XCTAssertEqual(second.result.finalStatus, "completed")
+        XCTAssertEqual(second.result.counts.committed, 4)
+        XCTAssertEqual(second.result.counts.duplicateNotCopied, 0)
+        XCTAssertEqual(second.result.counts.conflictsRenamed, 4)
+        XCTAssertEqual(second.result.counts.errors, 0)
+        XCTAssertEqual(second.result.libraryFileHashChangedWarnings.count, 3)
+
+        let warnedNames = Set(second.result.libraryFileHashChangedWarnings.map {
+            ($0.finalPath as NSString).lastPathComponent
+        })
+        XCTAssertEqual(warnedNames, ["HEAD.JPG", "TAIL.JPG", "SMALL.JPG"])
+        for warning in second.result.libraryFileHashChangedWarnings {
+            XCTAssertEqual(warning.receiptSessionID, "sim-s4-seed")
+            XCTAssertNotEqual(warning.receiptHashSHA256, warning.diskHashSHA256)
+        }
+
+        let events = try readReceipt(atPath: second.result.receiptPath)
+        let warnEvents = events.filter { ($0["event_type"] as? String) == "LIBRARY_FILE_HASH_CHANGED" }
+        XCTAssertEqual(warnEvents.count, 3)
+        for event in warnEvents {
+            XCTAssertEqual(event["phase"] as? String, "plan")
+            let data = try XCTUnwrap(event["data"] as? [String: Any])
+            XCTAssertEqual(data["receipt_session_id"] as? String, "sim-s4-seed")
+            XCTAssertNotNil(data["hash_sha256_receipt"] as? String)
+            XCTAssertNotNil(data["hash_sha256_disk"] as? String)
+            XCTAssertNotNil(data["final_path"] as? String)
+        }
+
+        let summary = try XCTUnwrap(events.last { ($0["event_type"] as? String) == "SUMMARY" }?["data"] as? [String: Any])
+        XCTAssertEqual(summary["verified_ok"] as? Bool, true)
+        XCTAssertEqual(summary["library_file_hash_changed_count"] as? Int, 3)
+        XCTAssertEqual((summary["library_file_hash_changed"] as? [[String: Any]])?.count, 3)
+
+        // Dry run also emits LIBRARY_FILE_HASH_CHANGED cleanly.
+        let dryRun = try runWithOracle(sessionID: "sim-s4-dry", dryRun: true)
+        XCTAssertEqual(dryRun.result.finalStatus, "completed")
+        XCTAssertEqual(dryRun.result.libraryFileHashChangedWarnings.count, 3)
+    }
+
+    func testFilmModeWritablePhotoDoesNotEmitFalseLibraryFileHashChangedWarning() throws {
+        let jpgURL = sourceRoot.appendingPathComponent("DCIM/FILM.JPG")
+        try writeTinyJPEG(to: jpgURL)
+
+        let override = FilmModeOverride(
+            year: 1998,
+            month: 7,
+            camera: "Pentax K1000",
+            filmStock: nil,
+            iso: nil,
+            creator: nil,
+            copyright: nil
+        )
+        let first = try runWithOracle(sessionID: "sim-s4-film-1", filmModeOverride: override)
+        XCTAssertEqual(first.result.finalStatus, "completed")
+        XCTAssertEqual(first.result.counts.committed, 1)
+
+        let committedPath = destRoot.appendingPathComponent("1998/199807/pentax-k1000/Photos/FILM.JPG")
+        let committedSize = try Data(contentsOf: committedPath).count
+
+        // Replace source file with different bytes of the exact same size as the Film Mode committed file.
+        try makePatternData(size: committedSize, seed: 99).write(to: jpgURL)
+        let second = try runWithOracle(sessionID: "sim-s4-film-2", filmModeOverride: override)
+        XCTAssertEqual(second.result.finalStatus, "completed")
+        XCTAssertTrue(second.result.libraryFileHashChangedWarnings.isEmpty)
+    }
+
     private func makeRequest(
         sessionID: String,
         dryRun: Bool,

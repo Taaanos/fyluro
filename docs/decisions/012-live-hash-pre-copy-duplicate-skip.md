@@ -74,4 +74,4 @@ Live SHA-256 verification against existing library files removes wasted staging 
   Live progress prevents silent waits.
 - Under `I-3` (`plan`-before-`copy`), a source `EIO` on an old card file aborts in `plan` before copying new files.
   A future story can revisit rescue-first copy waves if needed.
-- An optional follow-up (Slice 4) can emit receipt-gated `LIBRARY_FILE_HASH_CHANGED` warnings on same-size mismatches without using receipts to skip verification.
+- On same-size mismatches, the engine emits receipt-gated `LIBRARY_FILE_HASH_CHANGED` warnings only when `H_receipt != H_disk`, without using receipts to skip verification (`I-5`).

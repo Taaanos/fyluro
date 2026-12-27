@@ -49,6 +49,7 @@ enum ReceiptEventType: String {
     case fileCommitted = "FILE_COMMITTED"
     case duplicateSkipped = "DUPLICATE_SKIPPED"
     case conflictRenamed = "CONFLICT_RENAMED"
+    case libraryFileHashChanged = "LIBRARY_FILE_HASH_CHANGED"
     case videoMetadataFallbackUsed = "VIDEO_METADATA_FALLBACK_USED"
     case receiptPDFWritten = "RECEIPT_PDF_WRITTEN"
     case error = "ERROR"

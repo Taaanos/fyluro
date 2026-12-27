@@ -84,6 +84,7 @@ extension FyluroCLI {
         }
 
         warnIfPathSchemePreflightNoticed(result.pathSchemePreflightNotice)
+        warnIfLibraryFilesChanged(result.libraryFileHashChangedWarnings)
 
         let exitCode = FyluroExitCode.resolve(
             finalStatus: result.finalStatus,
@@ -143,6 +144,23 @@ extension FyluroCLI {
             let message = "warning: cannot verify archive path scheme because _ingest_receipts/ contains unreadable receipt files: \(preview)\(suffix) (dry run continued; a real run requires --allow-path-scheme-change).\n"
             FileHandle.standardError.write(Data(message.utf8))
         }
+    }
+
+    private func warnIfLibraryFilesChanged(_ warnings: [LibraryFileHashChangedWarning]) {
+        guard !warnings.isEmpty else {
+            return
+        }
+
+        var lines: [String] = []
+        for warning in warnings.prefix(10) {
+            let safePath = TerminalTextSanitizer.sanitize(warning.finalPath)
+            let safeSession = TerminalTextSanitizer.sanitize(warning.receiptSessionID)
+            lines.append("warning: existing library file hash changed since prior receipt \(safeSession): \(safePath)")
+        }
+        if warnings.count > 10 {
+            lines.append("warning: and \(warnings.count - 10) more existing library file(s) changed since prior receipts.")
+        }
+        FileHandle.standardError.write(Data((lines.joined(separator: "\n") + "\n").utf8))
     }
 
     private func warnIfCameraCatalogIsUnreadable() {

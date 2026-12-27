@@ -285,4 +285,26 @@ final class LauncherFailureAndWarningPresentationTests: XCTestCase {
         XCTAssertTrue(viewModel.receiptErrors.isEmpty)
         XCTAssertNil(viewModel.dropRejectedMessage)
     }
+
+    func testLibraryFileHashChangedShowsNoticeAndWarningRouteStatus() {
+        let viewModel = makeIsolatedViewModel()
+        viewModel.runState = .succeeded(idempotentRerun: false)
+
+        XCTAssertNil(viewModel.libraryFileHashChangedNoticeText)
+        XCTAssertEqual(viewModel.resultRouteStatus, .complete)
+
+        viewModel.finalizedLibraryFileHashChangedCount = 1
+        XCTAssertEqual(
+            viewModel.libraryFileHashChangedNoticeText,
+            "1 existing library file changed since a prior receipt. The new copy was saved with a conflict suffix — check the receipt."
+        )
+        XCTAssertEqual(viewModel.resultRouteStatus, .completeWithWarnings)
+
+        viewModel.finalizedLibraryFileHashChangedCount = 3
+        XCTAssertEqual(
+            viewModel.libraryFileHashChangedNoticeText,
+            "3 existing library files changed since prior receipts. New copies were saved with a conflict suffix — check the receipt."
+        )
+        XCTAssertEqual(viewModel.resultRouteStatus, .completeWithWarnings)
+    }
 }

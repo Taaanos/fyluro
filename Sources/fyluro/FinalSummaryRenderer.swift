@@ -57,6 +57,9 @@ struct FinalSummaryRenderer {
         case .dryRunUnreadableReceipts(let files):
             lines.append("Path scheme warning: \(files.count) unreadable receipt file(s) in _ingest_receipts/")
         }
+        if !result.libraryFileHashChangedWarnings.isEmpty {
+            lines.append("Library integrity warning: \(result.libraryFileHashChangedWarnings.count) existing file(s) changed since prior receipt (see receipt for details)")
+        }
         lines.append("Exit code: \(exitCode)")
         lines.append("Receipt: \(TerminalTextSanitizer.sanitize(result.receiptPath)) [\(TerminalTextSanitizer.sanitize(result.receiptSink))]")
         if let pdfSummaryPath = result.pdfSummaryPath {
@@ -148,6 +151,21 @@ struct FinalSummaryRenderer {
                 "errors": result.counts.errors,
             ],
         ]
+        if !result.libraryFileHashChangedWarnings.isEmpty {
+            output["library_file_hash_changed_count"] = result.libraryFileHashChangedWarnings.count
+            output["library_file_hash_changed"] = result.libraryFileHashChangedWarnings.prefix(200).map { warning -> [String: Any] in
+                [
+                    "path": warning.relativeSourcePath,
+                    "source_path": warning.sourcePath,
+                    "final_path": warning.finalPath,
+                    "bytes": warning.bytes,
+                    "hash_sha256_receipt": warning.receiptHashSHA256,
+                    "hash_sha256_disk": warning.diskHashSHA256,
+                    "receipt_session_id": warning.receiptSessionID,
+                    "message": warning.message,
+                ]
+            }
+        }
         for (key, value) in result.pathSchemePreflightNotice.receiptPayload {
             output[key] = value
         }

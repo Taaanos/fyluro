@@ -431,6 +431,10 @@ struct LauncherContentView: View {
                     NoticeBanner(tone: .attention, text: noticeText)
                 }
 
+                if let hashChangedNotice = viewModel.libraryFileHashChangedNoticeText {
+                    NoticeBanner(tone: .attention, text: hashChangedNotice)
+                }
+
                 HStack(alignment: .center, spacing: 10) {
                     Text(viewModel.completionReceiptText)
                         .font(.caption)

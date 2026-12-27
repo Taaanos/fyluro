@@ -751,6 +751,16 @@ extension LauncherViewModel {
             : "\(count) files could not be imported"
     }
 
+    var libraryFileHashChangedNoticeText: String? {
+        guard finalizedLibraryFileHashChangedCount > 0 else {
+            return nil
+        }
+        if finalizedLibraryFileHashChangedCount == 1 {
+            return "1 existing library file changed since a prior receipt. The new copy was saved with a conflict suffix — check the receipt."
+        }
+        return "\(finalizedLibraryFileHashChangedCount) existing library files changed since prior receipts. New copies were saved with a conflict suffix — check the receipt."
+    }
+
     var filmModeRawSkipNoticeText: String? {
         guard finalizedFilmModeExifSkippedCount > 0 else {
             return nil
@@ -827,7 +837,7 @@ extension LauncherViewModel {
         case .idle, .ready, .running:
             return .running
         case .success:
-            return hasRecordedErrors ? .completeWithWarnings : .complete
+            return (hasRecordedErrors || finalizedLibraryFileHashChangedCount > 0) ? .completeWithWarnings : .complete
         case .failure:
             return wasStoppedByUser ? .stopped : .failed
         }

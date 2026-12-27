@@ -91,6 +91,7 @@ extension IngestSession {
                 cardAssessment: currentState.cardAssessment,
                 outcomeTotals: currentState.outcomeTotals,
                 bytesCheckedExisting: currentState.bytesCheckedExisting,
+                libraryFileHashChangedWarnings: currentState.libraryFileHashChangedWarnings,
                 touchedPaths: currentState.touchedPaths,
                 commitResultsBySourcePath: currentState.commitResultsBySourcePath,
                 receiptWriter: receiptWriter,
@@ -240,7 +241,8 @@ extension IngestSession {
             filmModeExifApplied: state.filmModeExifApplied,
             filmModeExifSkipped: state.filmModeExifSkipped,
             pathSchemePreflightNotice: context.pathSchemePreflightNotice,
-            bytesCheckedExisting: state.bytesCheckedExisting
+            bytesCheckedExisting: state.bytesCheckedExisting,
+            libraryFileHashChangedWarnings: state.libraryFileHashChangedWarnings
         )
     }
 }

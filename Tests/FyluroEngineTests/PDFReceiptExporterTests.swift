@@ -409,4 +409,72 @@ final class PDFReceiptExporterTests: XCTestCase {
         XCTAssertEqual(scanRenamedMetric?.value, "—")
         XCTAssertEqual(scanRenamedMetric?.subtitle, "not completed")
     }
+
+    func testPDFReportIncludesAndOmitsLibraryFileHashChangedAlertAndNeedsLook() {
+        let builder = PDFReceiptReportBuilder()
+        let scan = ScanSummary(
+            candidates: [],
+            photoCount: 1,
+            videoCount: 0,
+            photoBytes: 4096,
+            videoBytes: 0,
+            filesInTypicalLocations: 1,
+            filesOutsideTypicalLocations: 0,
+            errors: []
+        )
+
+        let cleanReport = builder.build(input: PDFReceiptReportInput(
+            sessionID: "clean-pdf",
+            sourcePath: "/source",
+            destinationPath: "/dest",
+            dryRun: false,
+            receiptPath: "/dest/_ingest_receipts/clean-pdf.ndjson",
+            receiptSinkKind: "destination",
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: [
+                "totals_by_outcome": ["copied": 1, "verified": 1, "committed": 1, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
+                "bytes_processed": 4096,
+                "per_file_outcomes": [],
+            ],
+            scanSummary: scan
+        ))
+        XCTAssertTrue(cleanReport.alerts.isEmpty)
+        XCTAssertTrue(cleanReport.needsLook.isEmpty)
+
+        let warnedReport = builder.build(input: PDFReceiptReportInput(
+            sessionID: "warned-pdf",
+            sourcePath: "/source",
+            destinationPath: "/dest",
+            dryRun: false,
+            receiptPath: "/dest/_ingest_receipts/warned-pdf.ndjson",
+            receiptSinkKind: "destination",
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: [
+                "totals_by_outcome": ["copied": 1, "verified": 1, "committed": 1, "duplicate_not_copied": 0, "conflicts_renamed": 1, "errors": 0],
+                "bytes_processed": 4096,
+                "library_file_hash_changed_count": 1,
+                "library_file_hash_changed": [
+                    [
+                        "path": "DCIM/A.JPG",
+                        "final_path": "/dest/2026/202607/cam/Photos/A.JPG",
+                        "receipt_session_id": "prior-sess",
+                    ],
+                ],
+                "per_file_outcomes": [],
+            ],
+            scanSummary: scan
+        ))
+        XCTAssertEqual(warnedReport.alerts.count, 1)
+        XCTAssertTrue(warnedReport.alerts[0].contains("1 existing library file changed"))
+        XCTAssertEqual(warnedReport.needsLook.count, 1)
+        XCTAssertEqual(warnedReport.needsLook[0].label, "Library file changed")
+        XCTAssertEqual(warnedReport.needsLook[0].path, "2026/202607/cam/Photos/A.JPG")
+        XCTAssertEqual(warnedReport.needsLook[0].note, "hash differs from prior receipt prior-sess")
+    }
 }

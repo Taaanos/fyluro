@@ -333,6 +333,189 @@ final class PreCopyDuplicateCheckerTests: XCTestCase {
         XCTAssertEqual(inputs.map(\.sourceFile.candidate.relativePath), originalOrder)
     }
 
+    func testHeadMismatchWithPriorReceiptWarnsOnlyWhenReceiptDiffersFromDisk() throws {
+        let size = 128 * 1024
+        let sourceBytes = makePatternData(size: size, seedByte: 0x41)
+        var diskBytes = sourceBytes
+        diskBytes[0] ^= 0xFF
+
+        let sourceURL = sourceRoot.appendingPathComponent("HEAD.JPG")
+        try sourceBytes.write(to: sourceURL)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        let destFile = leaf.appendingPathComponent("HEAD.JPG")
+        try diskBytes.write(to: destFile)
+
+        // Prior receipt recorded sourceBytes (differs from diskBytes) -> MUST warn and read full tail.
+        try writePriorReceipt(
+            sessionID: "prior-rot",
+            entries: [(finalPath: destFile.path, hash: sha256Hex(sourceBytes), eventType: "FILE_COMMITTED")]
+        )
+        let baselineFDs = countOpenFileDescriptors()
+        let target = makeTarget(sourceURL: sourceURL, relativePath: "HEAD.JPG", bytes: size)
+        let rotatedResult = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            priorReceiptHashLookup: ArchiveReceiptHashLookup(destinationRoot: destRoot, excludedSessionID: "current")
+        ).probe(targets: [target])
+        XCTAssertEqual(rotatedResult.duplicatesDetected, 0)
+        XCTAssertEqual(rotatedResult.bytesCheckedExisting, Int64(size))
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.count, 1)
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.first?.receiptHashSHA256, sha256Hex(sourceBytes))
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.first?.diskHashSHA256, sha256Hex(diskBytes))
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.first?.receiptSessionID, "prior-rot")
+        XCTAssertEqual(countOpenFileDescriptors(), baselineFDs)
+
+        // Prior receipt recorded diskBytes (matches disk) -> intact same-size collision, NO warning.
+        try writePriorReceipt(
+            sessionID: "prior-intact",
+            timestamp: "2026-07-02T10:00:00Z",
+            entries: [(finalPath: destFile.path, hash: sha256Hex(diskBytes), eventType: "FILE_COMMITTED")]
+        )
+        let intactResult = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            priorReceiptHashLookup: ArchiveReceiptHashLookup(destinationRoot: destRoot, excludedSessionID: "current")
+        ).probe(targets: [target])
+        XCTAssertEqual(intactResult.duplicatesDetected, 0)
+        XCTAssertEqual(intactResult.bytesCheckedExisting, Int64(size))
+        XCTAssertTrue(intactResult.libraryFileHashChangedWarnings.isEmpty)
+    }
+
+    func testTailMismatchWithPriorReceiptWarnsOnlyWhenReceiptDiffersFromDisk() throws {
+        let size = 128 * 1024
+        let sourceBytes = makePatternData(size: size, seedByte: 0x51)
+        var diskBytes = sourceBytes
+        diskBytes[size - 19] ^= 0x01
+
+        let sourceURL = sourceRoot.appendingPathComponent("TAIL.JPG")
+        try sourceBytes.write(to: sourceURL)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        let destFile = leaf.appendingPathComponent("TAIL.JPG")
+        try diskBytes.write(to: destFile)
+
+        try writePriorReceipt(
+            sessionID: "prior-tail-rot",
+            entries: [(finalPath: destFile.path, hash: sha256Hex(sourceBytes), eventType: "FILE_COMMITTED")]
+        )
+        let target = makeTarget(sourceURL: sourceURL, relativePath: "TAIL.JPG", bytes: size)
+        let rotatedResult = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            priorReceiptHashLookup: ArchiveReceiptHashLookup(destinationRoot: destRoot, excludedSessionID: "current")
+        ).probe(targets: [target])
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.count, 1)
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.first?.receiptSessionID, "prior-tail-rot")
+
+        try writePriorReceipt(
+            sessionID: "prior-tail-intact",
+            timestamp: "2026-07-02T10:00:00Z",
+            entries: [(finalPath: destFile.path, hash: sha256Hex(diskBytes), eventType: "FILE_COMMITTED")]
+        )
+        let intactResult = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            priorReceiptHashLookup: ArchiveReceiptHashLookup(destinationRoot: destRoot, excludedSessionID: "current")
+        ).probe(targets: [target])
+        XCTAssertTrue(intactResult.libraryFileHashChangedWarnings.isEmpty)
+    }
+
+    func testPriorReceiptLookupDeduplicatesWarningsAndSkipsBadReceiptEntries() throws {
+        let dirA = sourceRoot.appendingPathComponent("DCIM/100", isDirectory: true)
+        let dirB = sourceRoot.appendingPathComponent("DCIM/101", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+
+        let sourceBytes = Data("original-bytes-payload".utf8)
+        let diskBytes = Data("corrupted-bytes-payloa".utf8)
+        XCTAssertEqual(sourceBytes.count, diskBytes.count)
+
+        let srcA = dirA.appendingPathComponent("DUP.JPG")
+        let srcB = dirB.appendingPathComponent("DUP.JPG")
+        try sourceBytes.write(to: srcA)
+        try sourceBytes.write(to: srcB)
+
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        let destFile = leaf.appendingPathComponent("DUP.JPG")
+        try diskBytes.write(to: destFile)
+
+        let receiptsDir = destRoot.appendingPathComponent("_ingest_receipts", isDirectory: true)
+        try FileManager.default.createDirectory(at: receiptsDir, withIntermediateDirectories: true)
+
+        // AppleDouble, truncated garbage, and symlink must be skipped cleanly without leaking FDs.
+        try Data("garbage".utf8).write(to: receiptsDir.appendingPathComponent("._appledouble.ndjson"))
+        try Data("{truncated".utf8).write(to: receiptsDir.appendingPathComponent("00-bad.ndjson"))
+        let outsideFile = tempRoot.appendingPathComponent("outside.ndjson")
+        try Data("outside".utf8).write(to: outsideFile)
+        try FileManager.default.createSymbolicLink(
+            at: receiptsDir.appendingPathComponent("01-link.ndjson"),
+            withDestinationURL: outsideFile
+        )
+
+        try writePriorReceipt(
+            sessionID: "02-valid",
+            entries: [(finalPath: destFile.path, hash: sha256Hex(sourceBytes), eventType: "FILE_COMMITTED")]
+        )
+
+        let baselineFDs = countOpenFileDescriptors()
+        let t1 = makeTarget(sourceURL: srcA, relativePath: "DCIM/100/DUP.JPG", bytes: sourceBytes.count)
+        let t2 = makeTarget(sourceURL: srcB, relativePath: "DCIM/101/DUP.JPG", bytes: sourceBytes.count)
+        let result = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            priorReceiptHashLookup: ArchiveReceiptHashLookup(destinationRoot: destRoot, excludedSessionID: "current")
+        ).probe(targets: [t1, t2])
+        XCTAssertEqual(result.libraryFileHashChangedWarnings.count, 1)
+        XCTAssertEqual(result.libraryFileHashChangedWarnings.first?.receiptSessionID, "02-valid")
+        XCTAssertEqual(countOpenFileDescriptors(), baselineFDs)
+    }
+
+    private func writePriorReceipt(
+        sessionID: String,
+        timestamp: String = "2026-07-01T10:00:00Z",
+        filmModeUsed: Bool = false,
+        entries: [(finalPath: String, hash: String, eventType: String)]
+    ) throws {
+        let receiptsDir = destRoot.appendingPathComponent("_ingest_receipts", isDirectory: true)
+        try FileManager.default.createDirectory(at: receiptsDir, withIntermediateDirectories: true)
+
+        var lines: [Data] = []
+        lines.append(try JSONSerialization.data(withJSONObject: [
+            "session_id": sessionID,
+            "event_index": 1,
+            "event_type": "SESSION_STARTED",
+            "phase": "scan",
+            "timestamp": timestamp,
+            "data": [
+                "destination": destRoot.path,
+                "dry_run": false,
+                "film_mode": ["used": filmModeUsed],
+            ],
+        ], options: [.sortedKeys]))
+
+        for (offset, entry) in entries.enumerated() {
+            let phase = entry.eventType == "FILE_COMMITTED" ? "commit" : "plan"
+            var data: [String: Any] = [
+                "final_path": entry.finalPath,
+                "hash_sha256_source": entry.hash,
+            ]
+            if entry.eventType == "FILE_COMMITTED" {
+                data["executed"] = true
+                data["outcome"] = "committed"
+            } else {
+                data["duplicate_of_path"] = entry.finalPath
+            }
+            lines.append(try JSONSerialization.data(withJSONObject: [
+                "session_id": sessionID,
+                "event_index": offset + 2,
+                "event_type": entry.eventType,
+                "phase": phase,
+                "timestamp": timestamp,
+                "data": data,
+            ], options: [.sortedKeys]))
+        }
+
+        let payload = lines.map { $0 + Data([0x0A]) }.reduce(Data(), +)
+        try payload.write(to: receiptsDir.appendingPathComponent("\(sessionID).ndjson"))
+    }
+
     private func makeTarget(
         sourceURL: URL,
         relativePath: String,

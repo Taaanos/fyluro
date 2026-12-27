@@ -96,6 +96,7 @@ public struct IngestSessionResult: Sendable {
     public let filmModeExifSkipped: Int
     public let pathSchemePreflightNotice: PathSchemePreflightNotice
     public let bytesCheckedExisting: Int64
+    public let libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning]
 
     public init(
         sessionID: String,
@@ -114,7 +115,8 @@ public struct IngestSessionResult: Sendable {
         filmModeExifApplied: Int = 0,
         filmModeExifSkipped: Int = 0,
         pathSchemePreflightNotice: PathSchemePreflightNotice = .none,
-        bytesCheckedExisting: Int64 = 0
+        bytesCheckedExisting: Int64 = 0,
+        libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning] = []
     ) {
         self.sessionID = sessionID
         self.finalStatus = finalStatus
@@ -133,6 +135,7 @@ public struct IngestSessionResult: Sendable {
         self.filmModeExifSkipped = filmModeExifSkipped
         self.pathSchemePreflightNotice = pathSchemePreflightNotice
         self.bytesCheckedExisting = bytesCheckedExisting
+        self.libraryFileHashChangedWarnings = libraryFileHashChangedWarnings
     }
 }
 

@@ -273,6 +273,15 @@ public struct PDFReceiptReportBuilder {
             let errorPhrase = errorCount == 1 ? "1 recorded error" : "\(errorCount) recorded errors"
             alerts.append("Import completed with \(errorPhrase). Review the detailed event log before archiving.")
         }
+        let hashChangedEntries = input.summary["library_file_hash_changed"] as? [[String: Any]] ?? []
+        let hashChangedCount = max(intValue(input.summary["library_file_hash_changed_count"]), hashChangedEntries.count)
+        if hashChangedCount > 0 {
+            if hashChangedCount == 1 {
+                alerts.append("1 existing library file changed since it was recorded in a prior receipt. The incoming copy was saved with a conflict suffix; review the receipt log.")
+            } else {
+                alerts.append("\(hashChangedCount) existing library files changed since they were recorded in prior receipts. Incoming copies were saved with a conflict suffix; review the receipt log.")
+            }
+        }
         var notices: [String] = []
         if input.dryRun {
             notices.append("Dry run: no file was copied or committed. The counts show what would happen.")
@@ -294,7 +303,11 @@ public struct PDFReceiptReportBuilder {
                 isSidecar: isSidecar(entry)
             )
         }
-        let appendix = appendixGroups(input: input, outcomes: allOutcomes)
+        let appendix = appendixGroups(
+            input: input,
+            outcomes: allOutcomes,
+            hashChangedEntries: hashChangedEntries
+        )
 
         let metrics = metrics(
             input: input,
@@ -345,7 +358,11 @@ public struct PDFReceiptReportBuilder {
         let alreadyInLibraryCount: Int
     }
 
-    private func appendixGroups(input: PDFReceiptReportInput, outcomes: [PlannedFile]) -> AppendixGroups {
+    private func appendixGroups(
+        input: PDFReceiptReportInput,
+        outcomes: [PlannedFile],
+        hashChangedEntries: [[String: Any]]
+    ) -> AppendixGroups {
         let root = input.destinationPath.hasSuffix("/") ? input.destinationPath : input.destinationPath + "/"
         func libraryRelative(_ path: String) -> String {
             path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path
@@ -353,6 +370,15 @@ public struct PDFReceiptReportBuilder {
 
         var lookItems: [PDFReceiptReport.NeedsLookItem] = input.scanSummary.errors.map { error in
             PDFReceiptReport.NeedsLookItem(label: "Scan error", path: error.path, note: error.message)
+        }
+        for entry in hashChangedEntries {
+            let finalPath = stringValue(entry["final_path"])
+            let receiptSessionID = stringValue(entry["receipt_session_id"])
+            lookItems.append(PDFReceiptReport.NeedsLookItem(
+                label: "Library file changed",
+                path: libraryRelative(finalPath),
+                note: "hash differs from prior receipt \(receiptSessionID)"
+            ))
         }
         if !input.dryRun {
             for file in outcomes where file.outcome != "committed" && file.outcome != "duplicate_not_copied" {

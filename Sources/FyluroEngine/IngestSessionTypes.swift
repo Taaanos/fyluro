@@ -94,6 +94,7 @@ struct IngestSessionState {
     var touchedPaths = ReceiptTouchedPaths()
     var outcomeTotals = ReceiptOutcomeTotals()
     var bytesCheckedExisting: Int64 = 0
+    var libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning] = []
     var pdfSummaryPath: String?
     var commitStageCompleted = false
     var filmModeExifApplied = 0

@@ -24,7 +24,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after `ADR-003`) | [Below](#st-14-receipt-write-batching-for-post-phase-bursts) |
 | ST-23 | Interactive app UI automation and gated dev hooks | `done` | No | [Below](#completed-stories) |
 | ST-24 | Path-scheme mismatch preflight guard and local per-folder cache | `done` | No | [path-scheme-mismatch-guard.md](stories/path-scheme-mismatch-guard.md) |
-| ST-25 | Live-hash pre-copy duplicate skip (incremental ingest) | `in-progress` | No (Q1 to Q4 confirmed; Slice 3 done) | [live-hash-pre-copy-duplicate-skip.md](stories/live-hash-pre-copy-duplicate-skip.md) |
+| ST-25 | Live-hash pre-copy duplicate skip (incremental ingest) | `done` | No | [live-hash-pre-copy-duplicate-skip.md](stories/live-hash-pre-copy-duplicate-skip.md) |
 | ST-26 | Standalone read-only archive verification (scrub from receipts) | `parked` | Yes (CLI vs app surface) | [Below](#st-26-standalone-read-only-archive-verification-scrub-from-receipts) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No | [Below](#completed-stories) |
 | ST-17 | GitHub Actions CI and E2E test pipeline | `parked` | No (solo dev; revisit for PRs) | [Below](#st-17-github-actions-ci-and-e2e-test-pipeline) |
@@ -113,8 +113,8 @@ Benchmark a 5,000-file ingest after `ADR-003` and decide whether burst `write()`
 
 ### ST-25. Live-hash pre-copy duplicate skip (incremental ingest)
 
-- **Status:** `in-progress` (Slices 1, 1.5, 2, and 3 done on 2026-12-27; optional Slice 4 pending)
-- **Type:** Behavior and performance change (`ADR-012` and `ROL-6` updated in Slice 1)
+- **Status:** `done` (2026-12-27; Slices 1, 1.5, 2, 3, and 4 complete)
+- **Type:** Behavior and performance change (`ADR-012` and `ROL-6` updated in Slices 1 and 4)
 - **Spec / Invariants:** I-1 to I-10, ROL-6 Sections 1, 3, 5, 7, 8, 9, 10, 11, and 12, `ADR-001`, `ADR-005`, `ADR-008`, `ADR-009`, `ADR-010`, `ADR-012`
 - **Detail file:** [live-hash-pre-copy-duplicate-skip.md](stories/live-hash-pre-copy-duplicate-skip.md)
 
@@ -123,7 +123,7 @@ Skip staging and verifying files that already exist in the destination library w
 This removes wasted staging writes and lowers required free space on incremental card offloads without weakening `I-1` to `I-10`.
 
 **Next step:**
-Decide whether to start optional Slice 4 (receipt-gated library change warning) or close `ST-25`.
+Align sibling `fyluro-site` (`content/docs/`) docs when ready. Standalone archive scrubbing remains tracked in `ST-26`.
 
 ---
 

@@ -245,6 +245,15 @@ extension IngestSession {
         let planReceiptThrottle = PlanProgressThrottle(minInterval: 0.5, minBytes: 32 * 1_048_576)
         let planProgressWriteError = ThreadSafeErrorBox()
 
+        let priorReceiptHashLookup = ArchiveReceiptHashLookup(
+            destinationRoot: context.destinationURL,
+            excludedSessionID: context.sessionID,
+            fileOpenerHooks: destinationFileOpenerHooks,
+            shouldCancel: { [weak self] in
+                self?.isCancelled ?? false
+            }
+        )
+
         let duplicateChecker = PreCopyDuplicateChecker(
             destinationRoot: context.destinationURL,
             configuration: PreCopyDuplicateChecker.Configuration(
@@ -252,6 +261,7 @@ extension IngestSession {
                 physicalDiskRelation: physicalDiskRelation
             ),
             fileOpenerHooks: destinationFileOpenerHooks,
+            priorReceiptHashLookup: priorReceiptHashLookup,
             shouldCancel: { [weak self] in
                 self?.isCancelled ?? false
             },
@@ -295,6 +305,35 @@ extension IngestSession {
             throw writeError
         }
         state.bytesCheckedExisting = probeResult.bytesCheckedExisting
+        state.libraryFileHashChangedWarnings = probeResult.libraryFileHashChangedWarnings
+
+        for warning in probeResult.libraryFileHashChangedWarnings {
+            logger.warn("library_file_hash_changed", metadata: [
+                "session_id": context.sessionID,
+                "path": warning.relativeSourcePath,
+                "final_path": warning.finalPath,
+                "bytes": String(warning.bytes),
+                "hash_sha256_receipt": warning.receiptHashSHA256,
+                "hash_sha256_disk": warning.diskHashSHA256,
+                "receipt_session_id": warning.receiptSessionID,
+            ])
+
+            try receiptWriter.append(
+                eventType: .libraryFileHashChanged,
+                phase: .plan,
+                data: [
+                    "path": warning.relativeSourcePath,
+                    "source_path": warning.sourcePath,
+                    "final_path": warning.finalPath,
+                    "bytes": warning.bytes,
+                    "hash_sha256_receipt": warning.receiptHashSHA256,
+                    "hash_sha256_disk": warning.diskHashSHA256,
+                    "receipt_session_id": warning.receiptSessionID,
+                    "message": warning.message,
+                ],
+                flushPolicy: .deferred
+            )
+        }
 
         let preparation = preparationService.plan(
             preparation: scannedPreparation,

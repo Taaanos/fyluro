@@ -11,6 +11,7 @@ extension IngestSession {
         cardAssessment: CameraCardAssessment?,
         outcomeTotals: ReceiptOutcomeTotals,
         bytesCheckedExisting: Int64 = 0,
+        libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning] = [],
         touchedPaths: ReceiptTouchedPaths,
         commitResultsBySourcePath: [String: StagingCommitEngine.FileResult] = [:],
         receiptWriter: ReceiptWriter,
@@ -147,6 +148,21 @@ extension IngestSession {
                 skipped: filmModeExifSkipped
             ),
         ]
+        if !libraryFileHashChangedWarnings.isEmpty {
+            summary["library_file_hash_changed_count"] = libraryFileHashChangedWarnings.count
+            summary["library_file_hash_changed"] = libraryFileHashChangedWarnings.prefix(200).map { warning -> [String: Any] in
+                [
+                    "path": warning.relativeSourcePath,
+                    "source_path": warning.sourcePath,
+                    "final_path": warning.finalPath,
+                    "bytes": warning.bytes,
+                    "hash_sha256_receipt": warning.receiptHashSHA256,
+                    "hash_sha256_disk": warning.diskHashSHA256,
+                    "receipt_session_id": warning.receiptSessionID,
+                    "message": warning.message,
+                ]
+            }
+        }
         for (key, value) in pathSchemePreflightNotice.receiptPayload {
             summary[key] = value
         }

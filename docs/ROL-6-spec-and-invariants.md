@@ -260,6 +260,7 @@ Rules for the plan step (`ADR-012`):
 - The engine probes each candidate's untruncated base path (after media-type folder casing resolution) and its `-1`, `-2`, ... chain up to 100,000 names. It stops at the first missing slot.
 - The probe uses `O_NOFOLLOW` containment and `SF_DATALESS` checks before reading.
 - When path and byte size match, the engine computes live SHA-256 on both the source file and the existing library file (`F_NOCACHE` on the library read when `hardwareVerification` is `true`). A 64 KiB head-probe may reject non-matches early. Accepting a duplicate always requires full-file byte count and SHA-256 equality (`I-5`).
+- On a same-size mismatch, the engine checks prior `_ingest_receipts/*.ndjson` records for that final path (excluding writable Film Mode photo commits from sessions with `film_mode.used == true`). If the live disk hash differs from the recorded receipt hash (`H_receipt != H_disk`), the engine emits `LIBRARY_FILE_HASH_CHANGED` during `plan`. Receipts never let the engine accept a duplicate or skip verification (`I-5`).
 - Plan-time duplicates match already-existing library files only, never uncommitted files from the same batch.
 - Writable Film Mode photos (JPEG, TIFF, HEIC, or PNG) skip duplicate matching in both plan and commit (`I-4`). Unmodified RAW photos and photo sidecars deduplicate normally.
 - Before finalize, the engine re-checks each plan-skipped library file with `fstatat` (`st_dev`, `st_ino`, `st_size`, `st_mtimespec`). It aborts if a skipped file disappeared or changed during the run.
@@ -371,8 +372,9 @@ Receipt is append-only NDJSON. Each event writes immediately and flushes per the
 - `SUMMARY`
 - `SESSION_FINISHED`
 
-The engine also writes these events: `SCAN_PROGRESS`, `PLAN_PROGRESS`, `SCAN_WARNING`, `SCAN_FILE_LIST`, `VIDEO_METADATA_FALLBACK_USED` and `RECEIPT_PDF_WRITTEN`. A reader must ignore event types it does not know.
+The engine also writes these events: `SCAN_PROGRESS`, `PLAN_PROGRESS`, `SCAN_WARNING`, `SCAN_FILE_LIST`, `LIBRARY_FILE_HASH_CHANGED`, `VIDEO_METADATA_FALLBACK_USED` and `RECEIPT_PDF_WRITTEN`. A reader must ignore event types it does not know.
 Plan-time `DUPLICATE_SKIPPED` events record `hash_sha256_source` and `duplicate_of_path`. The engine does not emit `FILE_COMMITTED` during `plan`.
+When `LIBRARY_FILE_HASH_CHANGED` warnings occur, `SUMMARY` adds optional fields `library_file_hash_changed_count` and `library_file_hash_changed`.
 
 `SESSION_STARTED` records `max_parallel_copies`, `destination_medium_type` (`rotational_hdd`, `solid_state`, or `unknown`), and `hardware_verification` (`true` or `false`).
 
@@ -501,7 +503,7 @@ This spec explicitly covers:
 | Overlap preflight | 11 | `scripts/e2e-overlap-preflight-test.sh` |
 | Path-scheme preflight | 9, 10, 11 | `Tests/FyluroEngineTests/IngestSimulationTests.swift`, `scripts/e2e-path-scheme-preflight-test.sh` |
 | Custom folder schemes (`ST-20`, `ADR-011`) | 4, 5, 10, 11 | `FolderTemplate` property tests, `Tests/FyluroEngineTests/IngestSimulationTests.swift`, `LauncherAppE2E*` |
-| Live-hash pre-copy duplicate skip (`ST-25`, `ADR-012`) | 3, 7, 8, 9, 10, 11 | `Tests/FyluroEngineTests/IngestSimulationTests.swift`, E2E scripts (Slice 2) |
+| Live-hash pre-copy duplicate skip (`ST-25`, `ADR-012`) | 3, 7, 8, 9, 10, 11 | `Tests/fyluroTests/LibraryReceiptHashEvidenceTests.swift`, `Tests/FyluroEngineTests/PreCopyDuplicateCheckerTests.swift`, `Tests/FyluroEngineTests/PreCopyDuplicateSkipSimulationTests.swift`, E2E scripts |
 | Symbolic links | 5 | `scripts/e2e-symlink-skip-test.sh` |
 | Unreadable source file | 5 | `scripts/e2e-unreadable-source-test.sh` |
 | Unicode normalization | 7 | `scripts/e2e-unicode-normalization-test.sh` |
