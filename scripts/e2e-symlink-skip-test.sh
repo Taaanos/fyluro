@@ -131,4 +131,26 @@ diff -u "$temp_root/external-before.tsv" "$temp_root/external-after.tsv" >/dev/n
 [[ -L "$source_path/DCIM/escape.JPG" ]] || release_die "source symlink escape.JPG was mutated"
 [[ -L "$source_path/DCIM/linkdir" ]] || release_die "source symlink linkdir was mutated"
 
+# Destination symlink rejection (ADR-012): pre-copy plan probe rejects symlink target with exit code 4 and no staging folder.
+dest_symlink_source="$temp_root/dest-symlink-source"
+dest_symlink_target="$temp_root/dest-symlink-dest"
+mkdir -p "$dest_symlink_source/DCIM" "$dest_symlink_target"
+print -n "dest-symlink-payload" > "$dest_symlink_source/DCIM/LINK.JPG"
+seed_output="$("$binary" --source "$dest_symlink_source" --dest "$dest_symlink_target" --json)"
+seeded_final_path="$(print -r -- "$seed_output" | jq -s '.[-1]' | jq -r '.receipt.path')"
+committed_path="$(jq -r 'select(.event_type == "FILE_COMMITTED" and .data.status == "committed") | .data.final_path' "$seeded_final_path" | head -n 1)"
+[[ -n "$committed_path" && -f "$committed_path" ]] || release_die "failed to find committed file for destination symlink check"
+rm -f "$committed_path"
+ln -s "$external_root/secret.JPG" "$committed_path"
+
+set +e
+symlink_dest_output="$("$binary" --source "$dest_symlink_source" --dest "$dest_symlink_target" --json)"
+symlink_dest_exit=$?
+set -e
+[[ "$symlink_dest_exit" == "4" ]] || release_die "expected exit code 4 (plan failure) for destination symlink, got $symlink_dest_exit: $symlink_dest_output"
+symlink_dest_json="$(print -r -- "$symlink_dest_output" | jq -s '.[-1]')"
+[[ "$(print -r -- "$symlink_dest_json" | jq -r '.failure.phase')" == "plan" ]] || release_die "expected failure.phase=plan for destination symlink"
+symlink_staging_path="$(print -r -- "$symlink_dest_json" | jq -r '.staging_session_path')"
+[[ ! -e "$symlink_staging_path" ]] || release_die "destination symlink plan failure must not create staging folder: $symlink_staging_path"
+
 release_note "Deterministic symlink skip-and-warn E2E check passed."

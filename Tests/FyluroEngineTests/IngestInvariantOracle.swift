@@ -585,6 +585,43 @@ enum IngestInvariantOracle {
                     line: line
                 )
             }
+
+            let destRootPath = ctx.destinationRoot.resolvingSymlinksInPath().path
+            for event in receipts where event.eventType == "DUPLICATE_SKIPPED" && event.phase == "plan" {
+                guard let sourcePath = event.data["source_path"] as? String,
+                      let duplicateOfPath = event.data["duplicate_of_path"] as? String,
+                      let hashSource = event.data["hash_sha256_source"] as? String,
+                      !hashSource.isEmpty else {
+                    XCTFail("\(tag) I-5 violated: plan DUPLICATE_SKIPPED missing source_path, duplicate_of_path, or hash_sha256_source", file: file, line: line)
+                    continue
+                }
+                let sourceRel = TreeSnapshot.relative(URL(fileURLWithPath: sourcePath).resolvingSymlinksInPath().path, under: sourceRootPath)
+                let destRel = TreeSnapshot.relative(URL(fileURLWithPath: duplicateOfPath).resolvingSymlinksInPath().path, under: destRootPath)
+                guard let sourceEntry = ctx.sourceAfter.files[sourceRel],
+                      case let .file(_, actualSourceHash?, true) = sourceEntry.kind else {
+                    XCTFail("\(tag) I-5 violated: cannot locate source file \(sourceRel) for plan DUPLICATE_SKIPPED check", file: file, line: line)
+                    continue
+                }
+                guard let destEntry = ctx.destAfter.files[destRel],
+                      case let .file(_, actualDestHash?, true) = destEntry.kind else {
+                    XCTFail("\(tag) I-5 violated: cannot locate library duplicate file \(destRel) for plan DUPLICATE_SKIPPED check", file: file, line: line)
+                    continue
+                }
+                XCTAssertEqual(
+                    hashSource,
+                    actualSourceHash,
+                    "\(tag) I-5 violated: plan DUPLICATE_SKIPPED hash mismatch with source for \(sourceRel)",
+                    file: file,
+                    line: line
+                )
+                XCTAssertEqual(
+                    hashSource,
+                    actualDestHash,
+                    "\(tag) I-5 violated: plan DUPLICATE_SKIPPED hash mismatch with library file for \(destRel)",
+                    file: file,
+                    line: line
+                )
+            }
         }
     }
 

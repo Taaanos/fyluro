@@ -52,4 +52,92 @@ final class DestinationMediumDetectorTests: XCTestCase {
         let detected = detector.detectMediumType(at: missingChild)
         XCTAssertEqual(detected, detector.detectMediumType(at: tempRoot))
     }
+
+    func testWholeDiskBSDNameParsesPartitionsAndSlices() {
+        XCTAssertEqual(IOKitDestinationMediumDetector.wholeDiskBSDName(from: "/dev/disk3s1s1"), "disk3")
+        XCTAssertEqual(IOKitDestinationMediumDetector.wholeDiskBSDName(from: "/dev/disk12s4"), "disk12")
+        XCTAssertEqual(IOKitDestinationMediumDetector.wholeDiskBSDName(from: "/dev/rdisk2s1"), "disk2")
+        XCTAssertEqual(IOKitDestinationMediumDetector.wholeDiskBSDName(from: "disk0"), "disk0")
+        XCTAssertNil(IOKitDestinationMediumDetector.wholeDiskBSDName(from: "//server/share"))
+        XCTAssertNil(IOKitDestinationMediumDetector.wholeDiskBSDName(from: ""))
+    }
+
+    func testClassifyPhysicalDiskRelationCoversDevicesWholeDiskAndMounts() {
+        XCTAssertEqual(
+            IOKitDestinationMediumDetector.classifyPhysicalDiskRelation(
+                sourceMountFrom: "/dev/disk2s1",
+                destMountFrom: "/dev/disk3s1",
+                sourceDeviceIDs: [10],
+                destDeviceIDs: [20]
+            ),
+            .separatePhysicalDisks
+        )
+        XCTAssertEqual(
+            IOKitDestinationMediumDetector.classifyPhysicalDiskRelation(
+                sourceMountFrom: "/dev/disk2s1",
+                destMountFrom: "/dev/disk3s1",
+                sourceDeviceIDs: [10, 42],
+                destDeviceIDs: [42, 99]
+            ),
+            .samePhysicalDisk
+        )
+        XCTAssertEqual(
+            IOKitDestinationMediumDetector.classifyPhysicalDiskRelation(
+                sourceMountFrom: "/dev/disk3s1",
+                destMountFrom: "/dev/disk3s5",
+                sourceDeviceIDs: [],
+                destDeviceIDs: []
+            ),
+            .samePhysicalDisk
+        )
+        XCTAssertEqual(
+            IOKitDestinationMediumDetector.classifyPhysicalDiskRelation(
+                sourceMountFrom: "/dev/disk2s1",
+                destMountFrom: "/dev/disk3s1",
+                sourceDeviceIDs: [],
+                destDeviceIDs: []
+            ),
+            .separatePhysicalDisks
+        )
+        XCTAssertEqual(
+            IOKitDestinationMediumDetector.classifyPhysicalDiskRelation(
+                sourceMountFrom: "/dev/disk2s1",
+                destMountFrom: "//nas.local/photos",
+                sourceDeviceIDs: [10],
+                destDeviceIDs: []
+            ),
+            .separatePhysicalDisks
+        )
+        XCTAssertEqual(
+            IOKitDestinationMediumDetector.classifyPhysicalDiskRelation(
+                sourceMountFrom: "//nas.local/photos",
+                destMountFrom: "//nas.local/photos",
+                sourceDeviceIDs: [],
+                destDeviceIDs: []
+            ),
+            .samePhysicalDisk
+        )
+        XCTAssertEqual(
+            IOKitDestinationMediumDetector.classifyPhysicalDiskRelation(
+                sourceMountFrom: nil,
+                destMountFrom: nil,
+                sourceDeviceIDs: [],
+                destDeviceIDs: []
+            ),
+            .samePhysicalDisk
+        )
+    }
+
+    func testPhysicalDiskRelationSameVolumeIsSamePhysicalDisk() throws {
+        let dirA = tempRoot.appendingPathComponent("a", isDirectory: true)
+        let dirB = tempRoot.appendingPathComponent("b", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+
+        let detector = IOKitDestinationMediumDetector()
+        XCTAssertEqual(
+            detector.physicalDiskRelation(sourceURL: dirA, destinationURL: dirB),
+            .samePhysicalDisk
+        )
+    }
 }

@@ -6,7 +6,7 @@ struct FyluroCLI: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "fyluro",
         abstract: "Safely ingest media from a source path into a destination library.",
-        discussion: "Each run scans the source, copies files to a staging folder, verifies them by read-back hash, and commits them to final library paths. A receipt is always written."
+        discussion: "Each run scans the source, verifies existing library files by live SHA-256 to skip confirmed duplicates, copies new files to a staging folder, verifies them by read-back hash, and commits them to final library paths. A receipt is always written."
     )
 
     @Option(name: .long, help: "Source media path. If omitted, fyluro auto-detects a likely card mount under /Volumes.")
@@ -15,7 +15,7 @@ struct FyluroCLI: ParsableCommand {
     @Option(name: .long, help: "Destination library path. If omitted, fyluro reuses the last remembered mounted destination when available.")
     var dest: String?
 
-    @Flag(name: .long, help: "Run planning only; do not write files.")
+    @Flag(name: .long, help: "Run scan and plan without copying files. Verifies existing library files by live SHA-256 hash to detect duplicates; runtime scales with matched file sizes.")
     var dryRun = false
 
     @Flag(name: .long, help: "Print verbose diagnostic logs.")

@@ -39,7 +39,16 @@ extension FyluroCLI {
             allowPathSchemeChange: allowPathSchemeChange
         )
 
-        let session = IngestSession(request: request, logger: logger)
+        let dryRunProgressReporter = dryRun ? CLIDryRunProgressReporter() : nil
+        let session = IngestSession(
+            request: request,
+            logger: logger,
+            eventObserver: dryRunProgressReporter.map { reporter in
+                { event in
+                    reporter.handle(event)
+                }
+            }
+        )
         let signalCoordinator = CLISignalCoordinator(
             onFirstSignal: { sig in
                 let name = CLISignalCoordinator.signalName(sig)
@@ -164,5 +173,45 @@ extension FyluroCLI {
             includeCameraFolder: !pathNoCamera,
             splitPhotoCompression: pathSplitRaw
         )
+    }
+}
+
+// Guarded by NSLock so progress emitted from ingest threads writes serialized lines to stderr.
+private final class CLIDryRunProgressReporter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let minInterval: TimeInterval = 0.5
+    private var lastEmitAt = Date.distantPast
+    private var emittedFinal = false
+
+    func handle(_ event: IngestEvent) {
+        guard case let .planProgress(filesChecked, totalFiles, duplicatesFound, bytesCheckedExisting, currentPath) = event else {
+            return
+        }
+
+        lock.lock()
+        let now = Date()
+        let isFinal = totalFiles > 0 && filesChecked >= totalFiles
+        if isFinal {
+            if emittedFinal {
+                lock.unlock()
+                return
+            }
+            emittedFinal = true
+        } else if now.timeIntervalSince(lastEmitAt) < minInterval {
+            lock.unlock()
+            return
+        }
+        lastEmitAt = now
+        lock.unlock()
+
+        let formattedBytes = ByteCountFormatter.string(fromByteCount: bytesCheckedExisting, countStyle: .file)
+        let suffix: String
+        if let currentPath, !currentPath.isEmpty {
+            suffix = " (\(TerminalTextSanitizer.sanitize(currentPath)))"
+        } else {
+            suffix = ""
+        }
+        let line = "[dry-run] checking existing files: \(filesChecked)/\(totalFiles), duplicates: \(duplicatesFound), checked: \(formattedBytes)\(suffix)\n"
+        FileHandle.standardError.write(Data(line.utf8))
     }
 }

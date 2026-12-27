@@ -93,6 +93,7 @@ struct IngestSessionState {
     var cardAssessment: CameraCardAssessment?
     var touchedPaths = ReceiptTouchedPaths()
     var outcomeTotals = ReceiptOutcomeTotals()
+    var bytesCheckedExisting: Int64 = 0
     var pdfSummaryPath: String?
     var commitStageCompleted = false
     var filmModeExifApplied = 0
@@ -116,4 +117,5 @@ struct IngestScanPlanOutput {
     let copyJobs: [StagingCopyEngine.FileJob]
     let sourceDatesByPath: [String: (modificationDate: Date, creationDate: Date?)]
     let plannedBySourcePath: [String: DestinationPathPlanner.PlannedFile]
+    let planSkippedLibraryFiles: [VerifiedSkippedDuplicate]
 }

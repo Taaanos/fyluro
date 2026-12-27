@@ -119,6 +119,9 @@ extension LauncherViewModel {
                 scanAudioBytes: audioBytes
             ))
 
+        case .planProgress:
+            markProgressEvent()
+
         case let .planCompleted(plannedStageAndCommit, duplicatesSkipped, _, bytesToCopy, directoriesToCreate):
             self.bytesToCopy = bytesToCopy
             createdDirectories = directoriesToCreate

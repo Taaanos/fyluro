@@ -16,6 +16,13 @@ public enum IngestEvent: Sendable {
         currentPath: String?
     )
     case scanCompleted(candidates: Int, photos: Int, photoBytes: Int64, videos: Int, videoBytes: Int64, audios: Int, audioBytes: Int64)
+    case planProgress(
+        filesChecked: Int,
+        totalFiles: Int,
+        duplicatesFound: Int,
+        bytesCheckedExisting: Int64,
+        currentPath: String?
+    )
     case planCompleted(
         plannedStageAndCommit: Int,
         duplicatesSkipped: Int,

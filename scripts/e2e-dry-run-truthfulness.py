@@ -217,6 +217,77 @@ def execute_source(binary: Path, source: Path, scenario_root: Path) -> None:
     )
 
 
+def run_fyluro_dry_run_with_stderr(binary: Path, source: Path, dest: Path) -> tuple[dict, str]:
+    args = [str(binary), "--source", str(source), "--dest", str(dest), "--dry-run", "--json"]
+    result = subprocess.run(args, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise AssertionError(
+            f"fyluro dry-run failed with exit code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+    if "[dry-run]" in result.stdout:
+        raise AssertionError(f"dry-run progress leaked onto stdout:\n{result.stdout}")
+    parsed = parse_final_json(result.stdout, result.stderr)
+    return parsed, result.stderr
+
+
+def run_fyluro_real(binary: Path, source: Path, dest: Path) -> dict:
+    args = [str(binary), "--source", str(source), "--dest", str(dest), "--json"]
+    result = subprocess.run(args, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise AssertionError(
+            f"fyluro real ingest failed with exit code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+    return parse_final_json(result.stdout, result.stderr)
+
+
+def execute_preseeded_dry_run(binary: Path, source: Path, scenario_root: Path) -> None:
+    dest = scenario_root / "dest"
+    dest.mkdir(parents=True, exist_ok=True)
+    seed_summary = run_fyluro_real(binary=binary, source=source, dest=dest)
+    seeded_count = seed_summary["counts"]["committed"]
+    if seeded_count <= 0:
+        raise AssertionError(f"seed ingest committed 0 files for {source.name}")
+
+    library_before = {
+        k: v for k, v in file_manifest(dest).items()
+        if not k.startswith("_ingest_receipts/") and not k.startswith("_ingest_staging/")
+    }
+    source_before = file_manifest(source)
+
+    dry_json, stderr = run_fyluro_dry_run_with_stderr(binary=binary, source=source, dest=dest)
+    if dry_json.get("status") != "completed":
+        raise AssertionError(f"preseeded dry-run status != completed: {dry_json}")
+    if dry_json.get("counts", {}).get("duplicate_not_copied") != seeded_count:
+        raise AssertionError(
+            f"preseeded dry-run expected {seeded_count} duplicates, got {dry_json.get('counts')}"
+        )
+    if dry_json.get("bytes_checked_existing", 0) <= 0:
+        raise AssertionError(f"preseeded dry-run expected bytes_checked_existing > 0, got {dry_json}")
+    if "[dry-run] checking existing files:" not in stderr:
+        raise AssertionError(f"preseeded dry-run missing stderr progress line. stderr:\n{stderr}")
+
+    library_after = {
+        k: v for k, v in file_manifest(dest).items()
+        if not k.startswith("_ingest_receipts/") and not k.startswith("_ingest_staging/")
+    }
+    if library_before != library_after:
+        raise AssertionError(f"preseeded dry-run modified destination library for {source.name}")
+    if file_manifest(source) != source_before:
+        raise AssertionError(f"source fixture changed during preseeded dry-run for {source.name}")
+
+    receipt_path = Path(dry_json["receipt"]["path"])
+    events = parse_receipt_events(receipt_path)
+    if not any(event["event_type"] == "PLAN_PROGRESS" for event in events):
+        raise AssertionError("preseeded dry-run receipt missing PLAN_PROGRESS event")
+    receipt_summary = summary_event(events)
+    if receipt_summary.get("verified_ok") is not False:
+        raise AssertionError("preseeded dry-run receipt SUMMARY verified_ok must be false")
+    print(
+        f"[pass] {source.name} (preseeded): duplicates={dry_json['counts']['duplicate_not_copied']}, "
+        f"bytes_checked_existing={dry_json['bytes_checked_existing']}"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run dry-run truthfulness E2E checks.")
     parser.add_argument("--binary", required=True, help="Path to the fyluro binary.")
@@ -239,6 +310,7 @@ def main() -> int:
         work_root = Path(workdir)
         for source in sources:
             execute_source(binary=binary, source=source, scenario_root=work_root / source.name.lower())
+        execute_preseeded_dry_run(binary=binary, source=sources[0], scenario_root=work_root / "preseeded")
 
     print("Dry-run truthfulness E2E checks passed.")
     return 0

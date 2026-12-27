@@ -95,6 +95,7 @@ public struct IngestSessionResult: Sendable {
     public let filmModeExifApplied: Int
     public let filmModeExifSkipped: Int
     public let pathSchemePreflightNotice: PathSchemePreflightNotice
+    public let bytesCheckedExisting: Int64
 
     public init(
         sessionID: String,
@@ -112,7 +113,8 @@ public struct IngestSessionResult: Sendable {
         idempotency: IngestIdempotency,
         filmModeExifApplied: Int = 0,
         filmModeExifSkipped: Int = 0,
-        pathSchemePreflightNotice: PathSchemePreflightNotice = .none
+        pathSchemePreflightNotice: PathSchemePreflightNotice = .none,
+        bytesCheckedExisting: Int64 = 0
     ) {
         self.sessionID = sessionID
         self.finalStatus = finalStatus
@@ -130,6 +132,7 @@ public struct IngestSessionResult: Sendable {
         self.filmModeExifApplied = filmModeExifApplied
         self.filmModeExifSkipped = filmModeExifSkipped
         self.pathSchemePreflightNotice = pathSchemePreflightNotice
+        self.bytesCheckedExisting = bytesCheckedExisting
     }
 }
 

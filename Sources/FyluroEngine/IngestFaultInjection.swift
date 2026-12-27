@@ -14,6 +14,7 @@ public struct IngestFaultInjection: Sendable {
     public var forceMissingCaptureDateRelativePaths: Set<String>
     public var receiptFailDestinationAppendAtEventIndex: Int?
     public var forceInsufficientDiskSpace: Bool
+    public var simulatedDestinationAvailableBytes: Int64?
 
     public init(
         failCopyOnNthFile: Int? = nil,
@@ -24,7 +25,8 @@ public struct IngestFaultInjection: Sendable {
         sleepBeforeCommitSeconds: Int? = nil,
         forceMissingCaptureDateRelativePaths: Set<String> = [],
         receiptFailDestinationAppendAtEventIndex: Int? = nil,
-        forceInsufficientDiskSpace: Bool = false
+        forceInsufficientDiskSpace: Bool = false,
+        simulatedDestinationAvailableBytes: Int64? = nil
     ) {
         self.failCopyOnNthFile = failCopyOnNthFile
         self.failCopyMessage = failCopyMessage
@@ -35,6 +37,7 @@ public struct IngestFaultInjection: Sendable {
         self.forceMissingCaptureDateRelativePaths = forceMissingCaptureDateRelativePaths
         self.receiptFailDestinationAppendAtEventIndex = receiptFailDestinationAppendAtEventIndex
         self.forceInsufficientDiskSpace = forceInsufficientDiskSpace
+        self.simulatedDestinationAvailableBytes = simulatedDestinationAvailableBytes
     }
 
     public static let none = IngestFaultInjection()

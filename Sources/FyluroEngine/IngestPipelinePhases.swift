@@ -132,10 +132,8 @@ extension IngestSession {
         state.phaseTimings.begin(.scan)
         let scanProgressWriteError = ThreadSafeErrorBox()
 
-        let preparation = try preparationService.prepare(
+        let scannedPreparation = try preparationService.scan(
             sourceRoot: context.sourceURL,
-            destRoot: context.destinationURL,
-            sessionID: context.sessionID,
             metadataCache: previewMetadataCache,
             progress: { snapshot in
                 var data: [String: Any] = [
@@ -182,14 +180,13 @@ extension IngestSession {
                     audioBytes: snapshot.audioBytes,
                     currentPath: snapshot.currentRelativePath
                 ))
-            },
-            filmModeOverride: context.filmModeOverride
+            }
         )
         if let writeError = scanProgressWriteError.value {
             throw writeError
         }
 
-        let summary = preparation.scanSummary
+        let summary = scannedPreparation.scanSummary
         state.scanSummary = summary
 
         for errorRecord in summary.errors {
@@ -234,11 +231,100 @@ extension IngestSession {
         try throwIfCancelled(phase: .plan)
         emit(.phaseChanged(.plan))
         state.phaseTimings.begin(.plan)
+
+        let baseTargets = preparationService.basePathTargets(
+            preparation: scannedPreparation,
+            destRoot: context.destinationURL,
+            filmModeOverride: context.filmModeOverride
+        )
+        let physicalDiskRelation = destinationMediumDetector.physicalDiskRelation(
+            sourceURL: context.sourceURL,
+            destinationURL: context.destinationURL
+        )
+        let planEventThrottle = PlanProgressThrottle(minInterval: 0.1, minBytes: 8 * 1_048_576)
+        let planReceiptThrottle = PlanProgressThrottle(minInterval: 0.5, minBytes: 32 * 1_048_576)
+        let planProgressWriteError = ThreadSafeErrorBox()
+
+        let duplicateChecker = PreCopyDuplicateChecker(
+            destinationRoot: context.destinationURL,
+            configuration: PreCopyDuplicateChecker.Configuration(
+                hardwareVerification: context.hardwareVerification,
+                physicalDiskRelation: physicalDiskRelation
+            ),
+            fileOpenerHooks: destinationFileOpenerHooks,
+            shouldCancel: { [weak self] in
+                self?.isCancelled ?? false
+            },
+            onProgress: { snapshot in
+                if planReceiptThrottle.shouldEmit(snapshot: snapshot) {
+                    var data: [String: Any] = [
+                        "files_checked": snapshot.filesChecked,
+                        "total_files": snapshot.totalFiles,
+                        "duplicates_found": snapshot.duplicatesFound,
+                        "bytes_checked_existing": snapshot.bytesCheckedExisting,
+                    ]
+                    if let currentPath = snapshot.currentRelativePath, !currentPath.isEmpty {
+                        data["path"] = currentPath
+                    }
+                    do {
+                        try receiptWriter.append(
+                            eventType: .planProgress,
+                            phase: .plan,
+                            data: data,
+                            flushPolicy: .periodic
+                        )
+                    } catch {
+                        planProgressWriteError.recordIfNeeded(error)
+                    }
+                }
+
+                if planEventThrottle.shouldEmit(snapshot: snapshot) {
+                    self.emit(.planProgress(
+                        filesChecked: snapshot.filesChecked,
+                        totalFiles: snapshot.totalFiles,
+                        duplicatesFound: snapshot.duplicatesFound,
+                        bytesCheckedExisting: snapshot.bytesCheckedExisting,
+                        currentPath: snapshot.currentRelativePath
+                    ))
+                }
+            }
+        )
+
+        let probeResult = try duplicateChecker.probe(targets: baseTargets)
+        if let writeError = planProgressWriteError.value {
+            throw writeError
+        }
+        state.bytesCheckedExisting = probeResult.bytesCheckedExisting
+
+        let preparation = preparationService.plan(
+            preparation: scannedPreparation,
+            destRoot: context.destinationURL,
+            sessionID: context.sessionID,
+            existingFinalFiles: probeResult.existingFinalFiles,
+            sourceHashesByPath: probeResult.sourceHashesByPath,
+            filmModeOverride: context.filmModeOverride
+        )
         let cameraInferenceByPath = preparation.cameraInferenceByPath
         guard let plan = preparation.plan else {
             throw IngestRuntimeError(phase: .plan, message: "Shared ingest preparation did not produce a destination plan")
         }
         state.destinationPlan = plan
+
+        var planSkippedLibraryFiles: [VerifiedSkippedDuplicate] = []
+        var seenSkippedFinalPaths: Set<String> = []
+        for planned in plan.files where planned.disposition == .duplicateNotCopied {
+            let duplicatePath = planned.duplicateOfPath ?? planned.finalPath
+            let key = PreCopyDuplicateChecker.pathLookupKey(duplicatePath)
+            guard let verifiedIdentity = probeResult.verifiedLibraryIdentitiesByPath[key] else {
+                throw IngestRuntimeError(
+                    phase: .plan,
+                    message: "Missing verified library file identity for plan-skipped duplicate: \(duplicatePath)"
+                )
+            }
+            if seenSkippedFinalPaths.insert(key).inserted {
+                planSkippedLibraryFiles.append(verifiedIdentity)
+            }
+        }
 
         let assessment = preparation.cameraAssessment
         state.cardAssessment = assessment
@@ -290,6 +376,7 @@ extension IngestSession {
             "directories_to_create_count": plan.directoriesToCreate.count,
             "duplicate_not_copied_count": plan.duplicatesSkipped,
             "conflicts_renamed_count": plan.conflictsRenamed,
+            "bytes_checked_existing": state.bytesCheckedExisting,
             "path_scheme": context.pathSchemeString,
             "files": plannedFilesForReceipt,
         ])
@@ -393,6 +480,7 @@ extension IngestSession {
             "directories_to_create_count": String(plan.directoriesToCreate.count),
             "duplicate_not_copied_count": String(plan.duplicatesSkipped),
             "conflicts_renamed_count": String(plan.conflictsRenamed),
+            "bytes_checked_existing": String(state.bytesCheckedExisting),
         ])
 
         if context.dryRun {
@@ -413,7 +501,8 @@ extension IngestSession {
             plan: plan,
             copyJobs: copyJobs,
             sourceDatesByPath: sourceDatesByPath,
-            plannedBySourcePath: plannedBySourcePath
+            plannedBySourcePath: plannedBySourcePath,
+            planSkippedLibraryFiles: planSkippedLibraryFiles
         )
     }
 
@@ -431,9 +520,20 @@ extension IngestSession {
         try throwIfCancelled(phase: .copy)
 
         let bytesToCopy = scanPlan.copyJobs.reduce(Int64(0)) { $0 + $1.expectedBytes }
-        let spaceCheck: DestinationSpaceChecker.CheckOutcome = faultInjection.forceInsufficientDiskSpace
-            ? .insufficient(.init(availableBytes: 0, requiredBytes: bytesToCopy))
-            : DestinationSpaceChecker.check(destinationURL: context.destinationURL, bytesToCopy: bytesToCopy)
+        let spaceCheck: DestinationSpaceChecker.CheckOutcome
+        if faultInjection.forceInsufficientDiskSpace {
+            spaceCheck = .insufficient(.init(availableBytes: 0, requiredBytes: bytesToCopy))
+        } else if let simulatedAvailable = faultInjection.simulatedDestinationAvailableBytes {
+            let headroomBytes = Int64((Double(bytesToCopy) * DestinationSpaceChecker.headroomFraction).rounded(.up))
+            let requiredBytes = bytesToCopy + headroomBytes
+            if simulatedAvailable >= requiredBytes {
+                spaceCheck = .sufficient(availableBytes: simulatedAvailable)
+            } else {
+                spaceCheck = .insufficient(.init(availableBytes: simulatedAvailable, requiredBytes: requiredBytes))
+            }
+        } else {
+            spaceCheck = DestinationSpaceChecker.check(destinationURL: context.destinationURL, bytesToCopy: bytesToCopy)
+        }
 
         switch spaceCheck {
         case .sufficient:
@@ -732,6 +832,7 @@ extension IngestSession {
                 resolveStandaloneMediaTypeDirectory: context.resolveStandaloneMediaTypeDirectory,
                 hardwareVerification: context.hardwareVerification
             ),
+            fileOpenerHooks: destinationFileOpenerHooks,
             onBeforeMove: { [weak self] job, _ in
                 if self?.isCancelled == true {
                     throw IngestRuntimeError(phase: .commit, message: "Ingest cancelled by user")
@@ -827,6 +928,18 @@ extension IngestSession {
             touchedPaths: &state.touchedPaths,
             outcomeTotals: &state.outcomeTotals
         )
+
+        if !scanPlan.planSkippedLibraryFiles.isEmpty {
+            let identityVerifier = PreCopyDuplicateChecker(
+                destinationRoot: context.destinationURL,
+                configuration: PreCopyDuplicateChecker.Configuration(
+                    hardwareVerification: context.hardwareVerification
+                ),
+                fileOpenerHooks: destinationFileOpenerHooks
+            )
+            try identityVerifier.verifySkippedIdentities(scanPlan.planSkippedLibraryFiles)
+        }
+
         state.phaseTimings.finish(.commit)
         state.commitStageCompleted = true
         state.filmModeExifApplied = filmModeExifAppliedCount

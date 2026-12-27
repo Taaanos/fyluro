@@ -68,6 +68,31 @@ public struct DestinationPathPlanner: Sendable {
         }
     }
 
+    public struct BasePathTarget: Sendable {
+        public let sourceFile: SourceFile
+        public let cameraLabel: String
+        public let directoryComponents: [String]
+        public let finalDirectoryPath: String
+        public let baseFinalPath: String
+        public let photoCompressionBucket: PhotoCompressionBucket?
+    }
+
+    public func resolveBasePaths(
+        destRoot: URL,
+        files: [SourceFile],
+        knownExistingLibraryPaths: [String] = []
+    ) -> [BasePathTarget] {
+        var mediaTypeFolderCache: [String: String] = [:]
+        return files.map { file in
+            resolveBasePathTarget(
+                destRoot: destRoot,
+                file: file,
+                knownExistingLibraryPaths: knownExistingLibraryPaths,
+                mediaTypeFolderCache: &mediaTypeFolderCache
+            )
+        }
+    }
+
     public func plan(
         destRoot: URL,
         sessionID: String,
@@ -82,7 +107,12 @@ public struct DestinationPathPlanner: Sendable {
             let hash = existingFinalFiles[path] ?? nil
             let normalizedPath = normalizePath(path)
             let lookupKey = pathLookupKey(normalizedPath)
-            if existingLibraryPathByLookupKey[lookupKey] == nil {
+            if let existingPath = existingLibraryPathByLookupKey[lookupKey] {
+                if existingLibraryHashByPath[existingPath] == nil || (existingLibraryHashByPath[existingPath] ?? nil) == nil,
+                   let hash {
+                    existingLibraryHashByPath[existingPath] = hash
+                }
+            } else {
                 existingLibraryHashByPath[normalizedPath] = hash
                 existingLibraryPathByLookupKey[lookupKey] = normalizedPath
             }
@@ -94,61 +124,14 @@ public struct DestinationPathPlanner: Sendable {
         var mediaTypeFolderCache: [String: String] = [:]
 
         for file in files {
-            let captureDate = captureDate(for: file.candidate)
-            let captureDateTimeZone = captureDateTimeZone(for: file.candidate)
-            let cameraLabel = sanitizeCameraLabel(file.cameraLabel)
-            let filename = sourceFilename(for: file.candidate)
-            let photoCompressionBucket = resolvedPhotoCompressionBucket(for: file)
-
-            let renderContext = FolderTemplateRenderContext(
-                captureDate: captureDate,
-                captureDateTimeZone: captureDateTimeZone,
-                cameraLabel: cameraLabel,
-                mediaType: file.candidate.mediaType,
-                photoCompressionBucket: photoCompressionBucket
+            let target = resolveBasePathTarget(
+                destRoot: destRoot,
+                file: file,
+                knownExistingLibraryPaths: knownExistingLibraryPaths,
+                mediaTypeFolderCache: &mediaTypeFolderCache
             )
-            let directoryComponents: [String]
-            if let rendered = try? pathScheme.template.renderDirectoryComponents(
-                context: renderContext,
-                resolveStandaloneMediaType: { parentComponents, mediaType in
-                    let parentURL = parentComponents.reduce(destRoot) { partialURL, component in
-                        partialURL.appendingPathComponent(component, isDirectory: true)
-                    }
-                    // The resolved media-type folder for a given (parent, mediaType)
-                    // is invariant across files within one plan() call: the
-                    // filesystem isn't mutated here, and once a bucket's folder name
-                    // is established (canonical, or an existing on-disk casing) every
-                    // later file resolves to the same name. Memoize it to avoid a
-                    // per-file directory listing plus an O(N) knownFilePaths scan
-                    // (O(N^2) over a large card import).
-                    let mediaTypeFolderKey = "\(mediaType.rawValue)\u{0}\(parentURL.path)"
-                    if let cachedFolder = mediaTypeFolderCache[mediaTypeFolderKey] {
-                        return cachedFolder
-                    }
-                    let resolvedFolder = mediaTypeDirectoryResolver.directoryName(
-                        for: mediaType,
-                        parentDirectory: parentURL,
-                        knownFilePaths: knownExistingLibraryPaths
-                    )
-                    mediaTypeFolderCache[mediaTypeFolderKey] = resolvedFolder
-                    return resolvedFolder
-                }
-            ) {
-                directoryComponents = rendered
-            } else {
-                // Defense-in-depth fallback (I-9): never place a file directly at <DEST>/<filename>.
-                directoryComponents = [
-                    "_unsorted",
-                    fallbackLeafDirectoryName(for: file.candidate.mediaType),
-                ]
-            }
-
-            let finalDirURL = directoryComponents.reduce(destRoot) { partialURL, component in
-                partialURL.appendingPathComponent(component, isDirectory: true)
-            }
-            let baseFinalPath = finalDirURL.appendingPathComponent(filename, isDirectory: false).path
             let resolved = resolveFinalPath(
-                basePath: baseFinalPath,
+                basePath: target.baseFinalPath,
                 sourceHash: file.sourceHash,
                 skipDuplicateCheck: file.skipDuplicateCheck,
                 existingLibraryHashByPath: existingLibraryHashByPath,
@@ -160,7 +143,7 @@ public struct DestinationPathPlanner: Sendable {
             case .duplicate:
                 planned.append(PlannedFile(
                     candidate: file.candidate,
-                    cameraLabel: cameraLabel,
+                    cameraLabel: target.cameraLabel,
                     sourceHash: file.sourceHash,
                     finalPath: resolved.path,
                     stagingPath: nil,
@@ -168,24 +151,24 @@ public struct DestinationPathPlanner: Sendable {
                     collisionResolved: false,
                     collisionSuffix: nil,
                     duplicateOfPath: resolved.path,
-                    photoCompressionBucket: photoCompressionBucket
+                    photoCompressionBucket: target.photoCompressionBucket
                 ))
             case .commit:
                 let stagingRoot = destRoot
                     .appendingPathComponent("_ingest_staging", isDirectory: true)
                     .appendingPathComponent(sessionID, isDirectory: true)
-                let stagingDirURL = directoryComponents.reduce(stagingRoot) { partialURL, component in
+                let stagingDirURL = target.directoryComponents.reduce(stagingRoot) { partialURL, component in
                     partialURL.appendingPathComponent(component, isDirectory: true)
                 }
                 let stagingPath = stagingDirURL.appendingPathComponent(lastPathComponent(of: resolved.path), isDirectory: false).path
 
                 inBatchPathByLookupKey[pathLookupKey(resolved.path)] = normalizePath(resolved.path)
-                directories.insert(normalizePath(finalDirURL.path))
+                directories.insert(normalizePath(target.finalDirectoryPath))
                 directories.insert(normalizePath(stagingDirURL.path))
 
                 planned.append(PlannedFile(
                     candidate: file.candidate,
-                    cameraLabel: cameraLabel,
+                    cameraLabel: target.cameraLabel,
                     sourceHash: file.sourceHash,
                     finalPath: resolved.path,
                     stagingPath: stagingPath,
@@ -193,7 +176,7 @@ public struct DestinationPathPlanner: Sendable {
                     collisionResolved: resolved.collisionSuffix != nil,
                     collisionSuffix: resolved.collisionSuffix,
                     duplicateOfPath: nil,
-                    photoCompressionBucket: photoCompressionBucket
+                    photoCompressionBucket: target.photoCompressionBucket
                 ))
             }
         }
@@ -201,6 +184,77 @@ public struct DestinationPathPlanner: Sendable {
         return Plan(
             files: planned,
             directoriesToCreate: directories.sorted()
+        )
+    }
+
+    private func resolveBasePathTarget(
+        destRoot: URL,
+        file: SourceFile,
+        knownExistingLibraryPaths: [String],
+        mediaTypeFolderCache: inout [String: String]
+    ) -> BasePathTarget {
+        let captureDate = captureDate(for: file.candidate)
+        let captureDateTimeZone = captureDateTimeZone(for: file.candidate)
+        let cameraLabel = sanitizeCameraLabel(file.cameraLabel)
+        let filename = sourceFilename(for: file.candidate)
+        let photoCompressionBucket = resolvedPhotoCompressionBucket(for: file)
+
+        let renderContext = FolderTemplateRenderContext(
+            captureDate: captureDate,
+            captureDateTimeZone: captureDateTimeZone,
+            cameraLabel: cameraLabel,
+            mediaType: file.candidate.mediaType,
+            photoCompressionBucket: photoCompressionBucket
+        )
+        let directoryComponents: [String]
+        var localMediaTypeFolderCache = mediaTypeFolderCache
+        if let rendered = try? pathScheme.template.renderDirectoryComponents(
+            context: renderContext,
+            resolveStandaloneMediaType: { parentComponents, mediaType in
+                let parentURL = parentComponents.reduce(destRoot) { partialURL, component in
+                    partialURL.appendingPathComponent(component, isDirectory: true)
+                }
+                // The resolved media-type folder for a given (parent, mediaType)
+                // is invariant across files within one plan() call: the
+                // filesystem isn't mutated here, and once a bucket's folder name
+                // is established (canonical, or an existing on-disk casing) every
+                // later file resolves to the same name. Memoize it to avoid a
+                // per-file directory listing plus an O(N) knownFilePaths scan
+                // (O(N^2) over a large card import).
+                let mediaTypeFolderKey = "\(mediaType.rawValue)\u{0}\(parentURL.path)"
+                if let cachedFolder = localMediaTypeFolderCache[mediaTypeFolderKey] {
+                    return cachedFolder
+                }
+                let resolvedFolder = mediaTypeDirectoryResolver.directoryName(
+                    for: mediaType,
+                    parentDirectory: parentURL,
+                    knownFilePaths: knownExistingLibraryPaths
+                )
+                localMediaTypeFolderCache[mediaTypeFolderKey] = resolvedFolder
+                return resolvedFolder
+            }
+        ) {
+            directoryComponents = rendered
+        } else {
+            // Defense-in-depth fallback (I-9): never place a file directly at <DEST>/<filename>.
+            directoryComponents = [
+                "_unsorted",
+                fallbackLeafDirectoryName(for: file.candidate.mediaType),
+            ]
+        }
+        mediaTypeFolderCache = localMediaTypeFolderCache
+
+        let finalDirURL = directoryComponents.reduce(destRoot) { partialURL, component in
+            partialURL.appendingPathComponent(component, isDirectory: true)
+        }
+        let baseFinalPath = finalDirURL.appendingPathComponent(filename, isDirectory: false).path
+        return BasePathTarget(
+            sourceFile: file,
+            cameraLabel: cameraLabel,
+            directoryComponents: directoryComponents,
+            finalDirectoryPath: normalizePath(finalDirURL.path),
+            baseFinalPath: normalizePath(baseFinalPath),
+            photoCompressionBucket: photoCompressionBucket
         )
     }
 
@@ -359,6 +413,8 @@ public struct DestinationPathPlanner: Sendable {
     }
 
     private func pathLookupKey(_ path: String) -> String {
-        normalizePath(path).folding(options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        normalizePath(path)
+            .precomposedStringWithCanonicalMapping
+            .folding(options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }
 }

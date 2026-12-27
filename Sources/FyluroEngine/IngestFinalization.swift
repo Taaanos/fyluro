@@ -90,6 +90,7 @@ extension IngestSession {
                 destinationPlan: currentState.destinationPlan,
                 cardAssessment: currentState.cardAssessment,
                 outcomeTotals: currentState.outcomeTotals,
+                bytesCheckedExisting: currentState.bytesCheckedExisting,
                 touchedPaths: currentState.touchedPaths,
                 commitResultsBySourcePath: currentState.commitResultsBySourcePath,
                 receiptWriter: receiptWriter,
@@ -238,7 +239,8 @@ extension IngestSession {
             idempotency: IngestIdempotency(finalStatus: state.outcome.statusString, dryRun: context.dryRun, counts: counts),
             filmModeExifApplied: state.filmModeExifApplied,
             filmModeExifSkipped: state.filmModeExifSkipped,
-            pathSchemePreflightNotice: context.pathSchemePreflightNotice
+            pathSchemePreflightNotice: context.pathSchemePreflightNotice,
+            bytesCheckedExisting: state.bytesCheckedExisting
         )
     }
 }

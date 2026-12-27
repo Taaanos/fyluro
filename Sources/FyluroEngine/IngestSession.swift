@@ -42,6 +42,46 @@ final class CopyProgressThrottle: @unchecked Sendable {
     }
 }
 
+// Guarded by NSLock so concurrent reader threads in PreCopyDuplicateChecker can safely check throttle state.
+final class PlanProgressThrottle: @unchecked Sendable {
+    private let lock = NSLock()
+    private let minInterval: TimeInterval
+    private let minBytes: Int64
+    private var lastEmitAt = Date.distantPast
+    private var lastBytesChecked: Int64 = 0
+    private var emittedFinal = false
+
+    init(minInterval: TimeInterval, minBytes: Int64) {
+        self.minInterval = minInterval
+        self.minBytes = minBytes
+    }
+
+    func shouldEmit(snapshot: PlanProgressSnapshot) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let now = Date()
+        if snapshot.totalFiles > 0, snapshot.filesChecked >= snapshot.totalFiles {
+            if emittedFinal {
+                return false
+            }
+            emittedFinal = true
+            lastBytesChecked = snapshot.bytesCheckedExisting
+            lastEmitAt = now
+            return true
+        }
+
+        if now.timeIntervalSince(lastEmitAt) >= minInterval
+            || snapshot.bytesCheckedExisting - lastBytesChecked >= minBytes
+        {
+            lastBytesChecked = snapshot.bytesCheckedExisting
+            lastEmitAt = now
+            return true
+        }
+        return false
+    }
+}
+
 public enum IngestPreflightError: LocalizedError, Equatable, Sendable {
     case overlappingPaths(source: String, destination: String, relation: DirectoryPathRelation)
     case pathSchemeMismatch(
@@ -104,6 +144,7 @@ public final class IngestSession: @unchecked Sendable {
     let pathSchemeInspector: any ArchivePathSchemeInspecting
 
     var eventObserver: (@Sendable (IngestEvent) -> Void)?
+    var destinationFileOpenerHooks: SafeDestinationFileOpener.Hooks = .system
 
     var idleSleepAssertionManager: any IdleSleepAssertionManaging = SystemIdleSleepAssertionManager()
 
@@ -115,7 +156,8 @@ public final class IngestSession: @unchecked Sendable {
         faultInjection: IngestFaultInjection = .fromEnvironment(),
         previewMetadataCache: (any SourceScanMetadataCaching)? = nil,
         destinationMediumDetector: any DestinationMediumDetecting = IOKitDestinationMediumDetector(),
-        pathSchemeInspector: any ArchivePathSchemeInspecting = ArchivePathSchemeInspector()
+        pathSchemeInspector: any ArchivePathSchemeInspecting = ArchivePathSchemeInspector(),
+        eventObserver: (@Sendable (IngestEvent) -> Void)? = nil
     ) {
         self.request = request
         self.logger = logger
@@ -123,6 +165,7 @@ public final class IngestSession: @unchecked Sendable {
         self.previewMetadataCache = previewMetadataCache
         self.destinationMediumDetector = destinationMediumDetector
         self.pathSchemeInspector = pathSchemeInspector
+        self.eventObserver = eventObserver
     }
 
     public func cancel() {

@@ -1,0 +1,386 @@
+import CommonCrypto
+import Darwin
+import Foundation
+import FyluroCore
+import XCTest
+@testable import FyluroEngine
+
+final class PreCopyDuplicateCheckerTests: XCTestCase {
+    private var tempRoot: URL!
+    private var sourceRoot: URL!
+    private var destRoot: URL!
+
+    override func setUpWithError() throws {
+        tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("fyluro-precopy-checker-\(UUID().uuidString.lowercased())", isDirectory: true)
+        sourceRoot = tempRoot.appendingPathComponent("source", isDirectory: true)
+        destRoot = tempRoot.appendingPathComponent("dest", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let tempRoot {
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+    }
+
+    func testDirectoryFDLRUCacheEvictsAndClosesAllDescriptors() throws {
+        let opener = SafeDestinationFileOpener(destinationRoot: destRoot)
+        let cache = DirectoryFDLRUCache(capacity: 2)
+        let baselineFDs = countOpenFileDescriptors()
+
+        for index in 0..<5 {
+            let dir = destRoot.appendingPathComponent("d\(index)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let fd = try cache.openDirectory(at: ["d\(index)"], using: opener)
+            XCTAssertNotNil(fd)
+            XCTAssertLessThanOrEqual(cache.openDescriptorCount, 2)
+        }
+        XCTAssertEqual(cache.openDescriptorCount, 2)
+        XCTAssertNil(try cache.openDirectory(at: ["missing"], using: opener))
+
+        cache.closeAll()
+        XCTAssertEqual(cache.openDescriptorCount, 0)
+        XCTAssertEqual(countOpenFileDescriptors(), baselineFDs)
+    }
+
+    func testHeadProbeRejectsDifferentHeadWithoutReadingTail() throws {
+        let size = 128 * 1024
+        let sourceBytes = makePatternData(size: size, seedByte: 0x11)
+        var destBytes = sourceBytes
+        destBytes[0] ^= 0xFF
+
+        let sourceURL = sourceRoot.appendingPathComponent("A.JPG")
+        try sourceBytes.write(to: sourceURL)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        try destBytes.write(to: leaf.appendingPathComponent("A.JPG"))
+
+        let target = makeTarget(sourceURL: sourceURL, relativePath: "A.JPG", bytes: size)
+        let checker = PreCopyDuplicateChecker(destinationRoot: destRoot)
+        let result = try checker.probe(targets: [target])
+
+        XCTAssertEqual(result.duplicatesDetected, 0)
+        XCTAssertEqual(result.bytesCheckedExisting, 65_536)
+        XCTAssertTrue(result.verifiedLibraryIdentitiesByPath.isEmpty)
+        XCTAssertEqual(result.existingFinalFiles[target.baseFinalPath] ?? nil, nil)
+    }
+
+    func testHeadProbeNeverAcceptsDuplicateWhenTailDiffers() throws {
+        let size = 128 * 1024
+        let sourceBytes = makePatternData(size: size, seedByte: 0x22)
+        var destBytes = sourceBytes
+        destBytes[size - 17] ^= 0x01
+
+        let sourceURL = sourceRoot.appendingPathComponent("B.JPG")
+        try sourceBytes.write(to: sourceURL)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        try destBytes.write(to: leaf.appendingPathComponent("B.JPG"))
+
+        let target = makeTarget(sourceURL: sourceURL, relativePath: "B.JPG", bytes: size)
+        for relation in [PhysicalDiskRelation.samePhysicalDisk, .separatePhysicalDisks] {
+            let checker = PreCopyDuplicateChecker(
+                destinationRoot: destRoot,
+                configuration: .init(physicalDiskRelation: relation)
+            )
+            let result = try checker.probe(targets: [target])
+            XCTAssertEqual(result.duplicatesDetected, 0, "relation=\(relation.rawValue)")
+            XCTAssertEqual(result.bytesCheckedExisting, Int64(size), "relation=\(relation.rawValue)")
+            XCTAssertEqual(result.sourceHashesByPath[sourceURL.path], sha256Hex(sourceBytes))
+            XCTAssertEqual(result.existingFinalFiles[target.baseFinalPath] ?? nil, sha256Hex(destBytes))
+        }
+    }
+
+    func testSeparateAndSameDiskStreamingMatchExactFullFileHash() throws {
+        let size = 200 * 1024
+        let bytes = makePatternData(size: size, seedByte: 0x33)
+        let sourceURL = sourceRoot.appendingPathComponent("C.MOV")
+        try bytes.write(to: sourceURL)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        let destFileURL = leaf.appendingPathComponent("C.MOV")
+        try bytes.write(to: destFileURL)
+
+        let baselineFDs = countOpenFileDescriptors()
+        let target = makeTarget(sourceURL: sourceURL, relativePath: "C.MOV", bytes: size)
+        for relation in [PhysicalDiskRelation.samePhysicalDisk, .separatePhysicalDisks] {
+            let checker = PreCopyDuplicateChecker(
+                destinationRoot: destRoot,
+                configuration: .init(streamBufferBytes: 16 * 1024, physicalDiskRelation: relation)
+            )
+            let result = try checker.probe(targets: [target])
+            XCTAssertEqual(result.duplicatesDetected, 1, "relation=\(relation.rawValue)")
+            XCTAssertEqual(result.bytesCheckedExisting, Int64(size), "relation=\(relation.rawValue)")
+            XCTAssertEqual(result.sourceHashesByPath[sourceURL.path], sha256Hex(bytes))
+        }
+        XCTAssertEqual(countOpenFileDescriptors(), baselineFDs)
+    }
+
+    func testDisableOSCacheHookFollowsHardwareVerificationFlag() throws {
+        let bytes = Data("cache-hook-test".utf8)
+        let sourceURL = sourceRoot.appendingPathComponent("D.JPG")
+        try bytes.write(to: sourceURL)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        try bytes.write(to: leaf.appendingPathComponent("D.JPG"))
+
+        let target = makeTarget(sourceURL: sourceURL, relativePath: "D.JPG", bytes: bytes.count)
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var count = 0
+            func inc() { lock.lock(); count += 1; lock.unlock() }
+        }
+
+        let enabledCounter = Counter()
+        let enabledHooks = SafeDestinationFileOpener.Hooks(
+            isDataless: { _ in false },
+            disableOSCache: { _ in enabledCounter.inc(); return 0 }
+        )
+        _ = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            configuration: .init(hardwareVerification: true),
+            fileOpenerHooks: enabledHooks
+        ).probe(targets: [target])
+        XCTAssertEqual(enabledCounter.count, 1)
+
+        let disabledCounter = Counter()
+        let disabledHooks = SafeDestinationFileOpener.Hooks(
+            isDataless: { _ in false },
+            disableOSCache: { _ in disabledCounter.inc(); return 0 }
+        )
+        _ = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            configuration: .init(hardwareVerification: false),
+            fileOpenerHooks: disabledHooks
+        ).probe(targets: [target])
+        XCTAssertEqual(disabledCounter.count, 0)
+    }
+
+    func testDatalessDestinationFailsFastInPlanWithoutOpening() throws {
+        let bytes = Data("cloud-placeholder".utf8)
+        let sourceURL = sourceRoot.appendingPathComponent("E.JPG")
+        try bytes.write(to: sourceURL)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        try bytes.write(to: leaf.appendingPathComponent("E.JPG"))
+
+        let hooks = SafeDestinationFileOpener.Hooks(
+            isDataless: { _ in true },
+            disableOSCache: { _ in XCTFail("disableOSCache must not run for SF_DATALESS"); return 0 }
+        )
+        let target = makeTarget(sourceURL: sourceURL, relativePath: "E.JPG", bytes: bytes.count)
+        let checker = PreCopyDuplicateChecker(destinationRoot: destRoot, fileOpenerHooks: hooks)
+
+        do {
+            _ = try checker.probe(targets: [target])
+            XCTFail("Expected SF_DATALESS error in plan")
+        } catch let error as IngestRuntimeError {
+            XCTAssertEqual(error.phase, .plan)
+            XCTAssertTrue(error.message.contains("SF_DATALESS"))
+        }
+    }
+
+    func testSourceSymlinkAndSizeChangeAndDestSymlinkFailInPlan() throws {
+        let bytes = Data("payload-data".utf8)
+        let realSource = tempRoot.appendingPathComponent("real.JPG")
+        try bytes.write(to: realSource)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        try bytes.write(to: leaf.appendingPathComponent("F.JPG"))
+
+        let symlinkSource = sourceRoot.appendingPathComponent("F.JPG")
+        try FileManager.default.createSymbolicLink(at: symlinkSource, withDestinationURL: realSource)
+        let symlinkTarget = makeTarget(sourceURL: symlinkSource, relativePath: "F.JPG", bytes: bytes.count)
+        do {
+            _ = try PreCopyDuplicateChecker(destinationRoot: destRoot).probe(targets: [symlinkTarget])
+            XCTFail("Expected source symlink error")
+        } catch let error as IngestRuntimeError {
+            XCTAssertEqual(error.phase, .plan)
+            XCTAssertTrue(error.message.contains("symlink_not_allowed"))
+        }
+
+        try FileManager.default.removeItem(at: symlinkSource)
+        try bytes.write(to: symlinkSource)
+        let staleSizeTarget = makeTarget(sourceURL: symlinkSource, relativePath: "F.JPG", bytes: bytes.count + 10)
+        try Data(repeating: 0xAA, count: bytes.count + 10).write(to: leaf.appendingPathComponent("F.JPG"))
+        do {
+            _ = try PreCopyDuplicateChecker(destinationRoot: destRoot).probe(targets: [staleSizeTarget])
+            XCTFail("Expected source size change error")
+        } catch let error as IngestRuntimeError {
+            XCTAssertEqual(error.phase, .plan)
+            XCTAssertTrue(error.message.contains("size changed"))
+        }
+
+        let destSymlink = leaf.appendingPathComponent("G.JPG")
+        try FileManager.default.createSymbolicLink(at: destSymlink, withDestinationURL: realSource)
+        let sourceG = sourceRoot.appendingPathComponent("G.JPG")
+        try bytes.write(to: sourceG)
+        let destSymlinkTarget = makeTarget(sourceURL: sourceG, relativePath: "G.JPG", bytes: bytes.count)
+        do {
+            _ = try PreCopyDuplicateChecker(destinationRoot: destRoot).probe(targets: [destSymlinkTarget])
+            XCTFail("Expected destination symlink error")
+        } catch let error as IngestRuntimeError {
+            XCTAssertEqual(error.phase, .plan)
+            XCTAssertTrue(error.message.contains("symbolic link"))
+        }
+    }
+
+    func testCancelDuringReadBufferAbortsInPlan() throws {
+        let size = 128 * 1024
+        let bytes = makePatternData(size: size, seedByte: 0x44)
+        let sourceURL = sourceRoot.appendingPathComponent("H.JPG")
+        try bytes.write(to: sourceURL)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        try bytes.write(to: leaf.appendingPathComponent("H.JPG"))
+
+        final class CancelAfterFirstCheck: @unchecked Sendable {
+            private let lock = NSLock()
+            private var checks = 0
+            func shouldCancel() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                checks += 1
+                return checks >= 6
+            }
+        }
+        let trigger = CancelAfterFirstCheck()
+        let target = makeTarget(sourceURL: sourceURL, relativePath: "H.JPG", bytes: size)
+        let checker = PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            configuration: .init(streamBufferBytes: 8 * 1024),
+            shouldCancel: { trigger.shouldCancel() }
+        )
+
+        do {
+            _ = try checker.probe(targets: [target])
+            XCTFail("Expected cancellation error")
+        } catch let error as IngestRuntimeError {
+            XCTAssertEqual(error.phase, .plan)
+            XCTAssertTrue(error.message.lowercased().contains("cancelled"))
+        }
+    }
+
+    func testPerPlanLibraryHashCacheReusesHashForIdenticalInode() throws {
+        let size = 100 * 1024
+        let bytes = makePatternData(size: size, seedByte: 0x55)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        let libFile = leaf.appendingPathComponent("SAME.JPG")
+        try bytes.write(to: libFile)
+
+        let source1 = sourceRoot.appendingPathComponent("dir1/SAME.JPG")
+        let source2 = sourceRoot.appendingPathComponent("dir2/SAME.JPG")
+        try FileManager.default.createDirectory(at: source1.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: source2.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try bytes.write(to: source1)
+        try bytes.write(to: source2)
+
+        let targets = [
+            makeTarget(sourceURL: source1, relativePath: "dir1/SAME.JPG", bytes: size),
+            makeTarget(sourceURL: source2, relativePath: "dir2/SAME.JPG", bytes: size),
+        ]
+        let result = try PreCopyDuplicateChecker(destinationRoot: destRoot).probe(targets: targets)
+        XCTAssertEqual(result.duplicatesDetected, 2)
+        // Second identical source hashes the library file from cache without re-reading it.
+        XCTAssertEqual(result.bytesCheckedExisting, Int64(size))
+    }
+
+    func testVerifySkippedIdentitiesDetectsMissingOrModifiedFile() throws {
+        let bytes = Data("verify-toctou".utf8)
+        let sourceURL = sourceRoot.appendingPathComponent("T.JPG")
+        try bytes.write(to: sourceURL)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        let destFile = leaf.appendingPathComponent("T.JPG")
+        try bytes.write(to: destFile)
+
+        let target = makeTarget(sourceURL: sourceURL, relativePath: "T.JPG", bytes: bytes.count)
+        let checker = PreCopyDuplicateChecker(destinationRoot: destRoot)
+        let result = try checker.probe(targets: [target])
+        let skipped = Array(result.verifiedLibraryIdentitiesByPath.values)
+        XCTAssertEqual(skipped.count, 1)
+
+        try checker.verifySkippedIdentities(skipped)
+
+        try Data("verify-toctou!".utf8).write(to: destFile)
+        XCTAssertThrowsError(try checker.verifySkippedIdentities(skipped))
+
+        try FileManager.default.removeItem(at: destFile)
+        XCTAssertThrowsError(try checker.verifySkippedIdentities(skipped))
+    }
+
+    func testLeafDirectoryGroupingPreservesDeterministicPlannerOrder() throws {
+        let dirA = sourceRoot.appendingPathComponent("DCIM/100", isDirectory: true)
+        let dirB = sourceRoot.appendingPathComponent("DCIM/101", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let bytes = Data("same".utf8)
+        let src1 = dirA.appendingPathComponent("DUP.JPG")
+        let src2 = dirB.appendingPathComponent("DUP.JPG")
+        try bytes.write(to: src1)
+        try bytes.write(to: src2)
+
+        let target1 = makeTarget(sourceURL: src1, relativePath: "DCIM/100/DUP.JPG", bytes: bytes.count, camera: "cam-z")
+        let target2 = makeTarget(sourceURL: src2, relativePath: "DCIM/101/DUP.JPG", bytes: bytes.count, camera: "cam-a")
+        let inputs = [target1, target2]
+        let originalOrder = inputs.map(\.sourceFile.candidate.relativePath)
+
+        _ = try PreCopyDuplicateChecker(destinationRoot: destRoot).probe(targets: inputs)
+        XCTAssertEqual(inputs.map(\.sourceFile.candidate.relativePath), originalOrder)
+    }
+
+    private func makeTarget(
+        sourceURL: URL,
+        relativePath: String,
+        bytes: Int,
+        camera: String = "cam"
+    ) -> DestinationPathPlanner.BasePathTarget {
+        let mtime = Date(timeIntervalSince1970: 1_708_516_800)
+        let candidate = MediaCandidate(
+            absolutePath: sourceURL.path,
+            relativePath: relativePath,
+            mediaType: .photo,
+            sizeBytes: Int64(bytes),
+            mtime: mtime,
+            photoMetadata: PhotoMetadata(
+                captureDateTime: mtime,
+                captureDateSource: .dateTimeOriginal,
+                cameraMake: nil,
+                cameraModel: camera,
+                cameraSerial: nil
+            )
+        )
+        let sourceFile = DestinationPathPlanner.SourceFile(candidate: candidate, cameraLabel: camera)
+        return DestinationPathPlanner().resolveBasePaths(destRoot: destRoot, files: [sourceFile])[0]
+    }
+
+    private func makePatternData(size: Int, seedByte: UInt8) -> Data {
+        var bytes = [UInt8](repeating: 0, count: size)
+        for index in 0..<size {
+            bytes[index] = seedByte &+ UInt8((index * 31 + 7) & 0xFF)
+        }
+        return Data(bytes)
+    }
+
+    private func sha256Hex(_ data: Data) -> String {
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        data.withUnsafeBytes { rawBuffer in
+            _ = CC_SHA256(rawBuffer.baseAddress, CC_LONG(rawBuffer.count), &digest)
+        }
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func countOpenFileDescriptors() -> Int {
+        var count = 0
+        for fd in Int32(0)..<Int32(1024) {
+            if fcntl(fd, F_GETFD) != -1 {
+                count += 1
+            }
+        }
+        return count
+    }
+}

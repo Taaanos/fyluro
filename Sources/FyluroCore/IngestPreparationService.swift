@@ -139,6 +139,22 @@ public struct IngestPreparationService {
         )
     }
 
+    public func basePathTargets(
+        preparation: IngestPreparation,
+        destRoot: URL,
+        filmModeOverride: FilmModeOverride? = nil
+    ) -> [DestinationPathPlanner.BasePathTarget] {
+        let built = buildPlannerInputs(
+            preparation: preparation,
+            sourceHashesByPath: [:],
+            filmModeOverride: filmModeOverride
+        )
+        return destinationPathPlanner.resolveBasePaths(
+            destRoot: destRoot,
+            files: built.plannerInputs
+        )
+    }
+
     public func plan(
         preparation: IngestPreparation,
         destRoot: URL,
@@ -147,6 +163,37 @@ public struct IngestPreparationService {
         sourceHashesByPath: [String: String] = [:],
         filmModeOverride: FilmModeOverride? = nil
     ) -> IngestPreparation {
+        let built = buildPlannerInputs(
+            preparation: preparation,
+            sourceHashesByPath: sourceHashesByPath,
+            filmModeOverride: filmModeOverride
+        )
+
+        let plan = destinationPathPlanner.plan(
+            destRoot: destRoot,
+            sessionID: sessionID,
+            files: built.plannerInputs,
+            existingFinalFiles: existingFinalFiles
+        )
+
+        return IngestPreparation(
+            scanSummary: built.scanned.scanSummary,
+            cameraInferenceByPath: built.cameraInferenceByPath,
+            plan: plan,
+            cameraEvidenceByPath: built.cameraEvidenceByPath
+        )
+    }
+
+    private func buildPlannerInputs(
+        preparation: IngestPreparation,
+        sourceHashesByPath: [String: String],
+        filmModeOverride: FilmModeOverride?
+    ) -> (
+        scanned: IngestPreparation,
+        plannerInputs: [DestinationPathPlanner.SourceFile],
+        cameraInferenceByPath: [String: CameraInference],
+        cameraEvidenceByPath: [String: CameraIdentityEvidence]
+    ) {
         let scanned: IngestPreparation
         if let filmModeOverride {
             scanned = applyingFilmModeOverride(filmModeOverride, to: preparation)
@@ -224,17 +271,10 @@ public struct IngestPreparationService {
             return lhs.candidate.absolutePath < rhs.candidate.absolutePath
         }
 
-        let plan = destinationPathPlanner.plan(
-            destRoot: destRoot,
-            sessionID: sessionID,
-            files: plannerInputs,
-            existingFinalFiles: existingFinalFiles
-        )
-
-        return IngestPreparation(
-            scanSummary: scanned.scanSummary,
+        return (
+            scanned: scanned,
+            plannerInputs: plannerInputs,
             cameraInferenceByPath: cameraInferenceByPath,
-            plan: plan,
             cameraEvidenceByPath: cameraEvidenceByPath
         )
     }

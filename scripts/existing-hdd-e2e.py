@@ -808,7 +808,7 @@ def execute_scenario(
     expected_duplicates = len(plan_mapping) if scenario.seed_all_duplicates and not scenario.rerun else len(scenario.duplicate_sources)
     expected_conflicts = len(scenario.conflict_sources)
     expected_committed = len(plan_mapping) - expected_duplicates
-    expected_copied_and_verified = len(plan_mapping)
+    expected_copied_and_verified = expected_committed
 
     first_run_renamed_paths = {
         str(path_with_suffix(Path(plan_mapping[source_relative]), 1))
@@ -832,7 +832,7 @@ def execute_scenario(
             expected_duplicates = len(plan_mapping)
             expected_conflicts = 0
             expected_committed = 0
-            expected_copied_and_verified = len(plan_mapping)
+            expected_copied_and_verified = 0
 
         counts = summary["counts"]
         if summary["status"] != "completed":

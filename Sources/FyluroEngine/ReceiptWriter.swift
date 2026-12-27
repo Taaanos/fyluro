@@ -38,6 +38,7 @@ enum ReceiptEventType: String {
     case scanWarning = "SCAN_WARNING"
     case scanFileList = "SCAN_FILE_LIST"
     case cameraLabelDetected = "CAMERA_LABEL_DETECTED"
+    case planProgress = "PLAN_PROGRESS"
     case planComputed = "PLAN_COMPUTED"
     case dirCreated = "DIR_CREATED"
     case fileCopyStarted = "FILE_COPY_STARTED"

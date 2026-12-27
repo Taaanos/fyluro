@@ -119,6 +119,7 @@ struct FinalSummaryRenderer {
             ],
             "pdf_summary_path": result.pdfSummaryPath ?? "not_written",
             "staging_session_path": result.stagingSessionPath,
+            "bytes_checked_existing": result.bytesCheckedExisting,
             "failure": [
                 "phase": result.failurePhase?.rawValue ?? "none",
                 "reason": result.failureReason ?? "none",
