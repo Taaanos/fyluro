@@ -348,6 +348,21 @@ extension LauncherViewModel {
         return totals.max()
     }
 
+    var transferTotalCount: Int? {
+        planOutcome?.stageAndCommitCount ?? importTotalCount
+    }
+
+    var planTotalCount: Int? {
+        planTotalFilesCount > 0 ? planTotalFilesCount : importTotalCount
+    }
+
+    var planProgressFraction: Double? {
+        guard let total = planTotalCount, total > 0 else {
+            return nil
+        }
+        return Double(planFilesCheckedCount) / Double(total)
+    }
+
     var windowSubtitle: String {
         switch uiState {
         case .idle, .ready:
@@ -376,30 +391,55 @@ extension LauncherViewModel {
     }
 
     var importingProgressText: String {
-        if latestCorePhase == .verify {
-            let verifyTotal = plannedStageAndCommitCount > 0 ? plannedStageAndCommitCount : importTotalCount
-            if let total = verifyTotal, total > 0 {
+        switch latestCorePhase {
+        case .plan:
+            if let total = planTotalCount, total > 0, planFilesCheckedCount > 0 {
+                return "\(min(planFilesCheckedCount, total)) of \(total) items checked"
+            }
+            if planFilesCheckedCount > 0 {
+                let noun = planFilesCheckedCount == 1 ? "item" : "items"
+                return "\(planFilesCheckedCount) \(noun) checked"
+            }
+            return "Checking existing files…"
+
+        case .verify:
+            if let total = transferTotalCount, total > 0 {
                 return "\(min(verifiedCount, total)) of \(total) items verified"
             }
-
             if verifiedCount > 0 {
                 let noun = verifiedCount == 1 ? "item" : "items"
                 return "\(verifiedCount) \(noun) verified"
             }
-
             return "Verifying copied items…"
-        }
 
-        if let total = importTotalCount, total > 0 {
-            return "\(min(copiedCount, total)) of \(total) items copied"
-        }
+        case .commit:
+            if let total = transferTotalCount, total > 0 {
+                return "\(min(committedCount, total)) of \(total) items added to library"
+            }
+            if committedCount > 0 {
+                let noun = committedCount == 1 ? "item" : "items"
+                return "\(committedCount) \(noun) added to library"
+            }
+            return "Adding files to library…"
 
-        if copiedCount > 0 {
-            let noun = copiedCount == 1 ? "item" : "items"
-            return "\(copiedCount) \(noun) copied"
-        }
+        case .finalize, .finished:
+            if let outcome = planOutcome, outcome.stageAndCommitCount == 0, outcome.duplicateCount > 0 {
+                return outcome.duplicateCount == 1
+                    ? "1 item already in library (hash-verified)"
+                    : "All \(outcome.duplicateCount) items already in library (hash-verified)"
+            }
+            return "Writing receipt…"
 
-        return "Preparing items to copy…"
+        case .idle, .scan, .copy:
+            if let total = transferTotalCount, total > 0 {
+                return "\(min(copiedCount, total)) of \(total) items copied"
+            }
+            if copiedCount > 0 {
+                let noun = copiedCount == 1 ? "item" : "items"
+                return "\(copiedCount) \(noun) copied"
+            }
+            return "Preparing items to copy…"
+        }
     }
 
     var isImportScanPhase: Bool {
@@ -423,7 +463,10 @@ extension LauncherViewModel {
     }
 
     var importingPhaseDescription: String {
-        LauncherImportPresentation.phaseDescription(for: latestCorePhase)
+        if latestCorePhase == .plan && planDuplicatesFoundCount > 0 {
+            return "\(planDuplicatesFoundCount) already in library (hash-verified)"
+        }
+        return LauncherImportPresentation.phaseDescription(for: latestCorePhase)
     }
 
     var copyByteFraction: Double? {
@@ -450,31 +493,61 @@ extension LauncherViewModel {
     }
 
     var importingProgressFraction: Double {
-        LauncherImportPresentation.progressFraction(
+        let effectiveBytesToCopy: Int64?
+        if let outcome = planOutcome {
+            effectiveBytesToCopy = outcome.bytesToCopy
+        } else if bytesToCopy > 0 {
+            effectiveBytesToCopy = bytesToCopy
+        } else {
+            effectiveBytesToCopy = nil
+        }
+
+        return LauncherImportPresentation.progressFraction(
             phase: latestCorePhase,
-            totalCount: importTotalCount,
+            totalCount: transferTotalCount,
             copiedCount: copiedCount,
             verifiedCount: verifiedCount,
             committedCount: committedCount,
             isSuccess: uiState == .success,
             copyByteFraction: copyByteFraction,
             verifyByteFraction: verifyByteFraction,
-            scanFraction: scanProgressFraction
+            scanFraction: scanProgressFraction,
+            planFraction: planProgressFraction,
+            bytesCheckedExisting: planBytesCheckedExisting,
+            scannedTotalBytes: scannedTotalBytes,
+            bytesToCopy: effectiveBytesToCopy,
+            planHighWaterFraction: planHighWaterProgressFraction > 0 ? planHighWaterProgressFraction : nil
         )
     }
 
     var importingETA: String {
-        LauncherImportPresentation.estimatedRemainingText(
+        let transferBandStart: Double?
+        if let outcome = planOutcome {
+            transferBandStart = LauncherImportPresentation.transferBandStart(
+                bytesCheckedExisting: planBytesCheckedExisting,
+                bytesToCopy: outcome.bytesToCopy,
+                planHighWaterFraction: planHighWaterProgressFraction > 0 ? planHighWaterProgressFraction : nil
+            )
+        } else {
+            transferBandStart = nil
+        }
+
+        return LauncherImportPresentation.estimatedRemainingText(
             now: Date(),
             runStartedAt: runStartedAt,
             phase: latestCorePhase,
             copiedCount: copiedCount,
-            progressFraction: importingProgressFraction
+            progressFraction: importingProgressFraction,
+            planStartedAt: planPhaseStartedAt,
+            planFraction: planProgressFraction,
+            planFilesChecked: planFilesCheckedCount,
+            transferStartedAt: transferPhaseStartedAt,
+            transferBandStart: transferBandStart
         )
     }
 
     var importingLiveBytesPerSecond: Double? {
-        guard latestCorePhase == .copy || latestCorePhase == .verify else {
+        guard latestCorePhase == .plan || latestCorePhase == .copy || latestCorePhase == .verify else {
             return nil
         }
         return throughputTracker.liveBytesPerSecond(at: Date())
@@ -500,11 +573,20 @@ extension LauncherViewModel {
 
     var shouldShowImportingThroughputToggle: Bool {
         switch latestCorePhase {
+        case .plan:
+            return throughputTracker.hasTelemetryData
         case .copy, .verify, .commit, .finalize, .finished:
             return true
-        case .idle, .scan, .plan:
+        case .idle, .scan:
             return false
         }
+    }
+
+    var formattedTotalCheckedBytes: String {
+        guard throughputTracker.totalCheckedBytes > 0 else {
+            return "0 B"
+        }
+        return formattedBytes(throughputTracker.totalCheckedBytes)
     }
 
     var formattedTotalCopiedBytes: String {
@@ -597,8 +679,8 @@ extension LauncherViewModel {
             if isIdempotentRerun {
                 let duplicates = duplicateNotCopiedOutcomeCount
                 let dupSentence = duplicates == 1
-                    ? "1 file already exists in your library."
-                    : "\(duplicates) files already exist in your library."
+                    ? "1 file is already in your library (hash-verified)."
+                    : "\(duplicates) files are already in your library (hash-verified)."
                 return "No new files added. \(dupSentence) \(errorSentence)"
             }
 
@@ -609,10 +691,7 @@ extension LauncherViewModel {
                     : "\(imported) files are verified in your library."
                 if duplicateNotCopiedOutcomeCount > 0 {
                     let duplicates = duplicateNotCopiedOutcomeCount
-                    let dupSentence = duplicates == 1
-                        ? "1 duplicate skipped safely."
-                        : "\(duplicates) duplicates skipped safely."
-                    return "\(importedSentence) \(dupSentence) \(errorSentence)"
+                    return "\(importedSentence) \(duplicates) already in library (hash-verified). \(errorSentence)"
                 }
                 return "\(importedSentence) \(errorSentence)"
             }
@@ -623,9 +702,9 @@ extension LauncherViewModel {
         if isIdempotentRerun {
             let duplicates = duplicateNotCopiedOutcomeCount
             if duplicates == 1 {
-                return "No new files added. 1 file already exists in your library."
+                return "No new files added. 1 file is already in your library (hash-verified)."
             }
-            return "No new files added. All \(duplicates) files already exist in your library."
+            return "No new files added. All \(duplicates) files are already in your library (hash-verified)."
         }
 
         let imported = committedOutcomeCount
@@ -634,10 +713,7 @@ extension LauncherViewModel {
             let importedText = imported == 1
                 ? "1 file is verified in your library."
                 : "\(imported) files are verified in your library."
-            let duplicateText = duplicates == 1
-                ? "1 duplicate skipped safely."
-                : "\(duplicates) duplicates skipped safely."
-            return "\(importedText) \(duplicateText)"
+            return "\(importedText) \(duplicates) already in library (hash-verified)."
         }
 
         if imported == 1 {

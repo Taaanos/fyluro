@@ -8,7 +8,7 @@ struct LauncherImportPresentation {
         case .scan:
             return "Scanning source media…"
         case .plan:
-            return "Planning folder layout…"
+            return "Checking existing files…"
         case .copy:
             return "Copying files…"
         case .verify:
@@ -20,17 +20,34 @@ struct LauncherImportPresentation {
         }
     }
 
-    // Progress-bar band layout. Copy and verify run as two sequential passes in
-    // the engine (Pass 1 copies all files to staging, Pass 2 verifies all staged
-    // files from physical media), so they get equal 34% bands driven by
-    // byte-accurate progress.
-    private static let scanBandTop = 0.15
-    private static let planBand = 0.17
-    private static let copyBandStart = 0.18
-    private static let copyBandTop = 0.52
-    private static let verifyBandStart = 0.52
-    private static let verifyBandTop = 0.86
+    // Progress-bar band layout. Plan checks existing library files with live SHA-256
+    // before Pass 1 (copy) and Pass 2 (verify) begin. Once bytesToCopy is known, the
+    // copy/verify band rescales smoothly around bytesCheckedExisting vs. 2 * bytesToCopy
+    // without ever jumping backwards.
+    private static let scanBandTop = 0.10
+    private static let basePlanBandSpan = 0.06
+    private static let maxPlanBandWithWork = 0.86
+    private static let transferBandTop = 0.94
     private static let commitBandTop = 0.98
+
+    static func transferBandStart(
+        bytesCheckedExisting: Int64,
+        bytesToCopy: Int64?,
+        planHighWaterFraction: Double? = nil
+    ) -> Double {
+        if let bytesToCopy, bytesToCopy == 0 {
+            return transferBandTop
+        }
+        let checked = Double(max(bytesCheckedExisting, 0))
+        let toCopy = Double(max(bytesToCopy ?? 0, 0))
+        let totalWork = checked + 2.0 * toCopy
+        let naturalPlanShare = totalWork > 0 ? checked / totalWork : 0.0
+        let naturalPlanEnd = min(
+            maxPlanBandWithWork,
+            scanBandTop + max(basePlanBandSpan, naturalPlanShare * (transferBandTop - scanBandTop))
+        )
+        return min(maxPlanBandWithWork, max(naturalPlanEnd, planHighWaterFraction ?? 0.0))
+    }
 
     static func progressFraction(
         phase: LauncherPhase,
@@ -41,53 +58,79 @@ struct LauncherImportPresentation {
         isSuccess: Bool,
         copyByteFraction: Double? = nil,
         verifyByteFraction: Double? = nil,
-        scanFraction: Double? = nil
+        scanFraction: Double? = nil,
+        planFraction: Double? = nil,
+        bytesCheckedExisting: Int64 = 0,
+        scannedTotalBytes: Int64 = 0,
+        bytesToCopy: Int64? = nil,
+        planHighWaterFraction: Double? = nil
     ) -> Double {
         if isSuccess {
             return 1.0
         }
 
         let clampedScan = scanFraction.map { min(max($0, 0), 1) }
-
-        guard let totalCount, totalCount > 0 else {
-            switch phase {
-            case .idle:
-                return 0.0
-            case .scan:
-                return (clampedScan.map { $0 * scanBandTop }) ?? 0.05
-            case .plan:
-                return planBand
-            case .copy:
-                return 0.35
-            case .verify:
-                return 0.69
-            case .commit:
-                return 0.9
-            case .finalize, .finished:
-                return 0.97
-            }
-        }
-
-        let total = Double(totalCount)
-        let copied = min(max(Double(copiedCount), 0), total)
-        let verified = min(max(Double(verifiedCount), 0), total)
-        let committed = min(max(Double(committedCount), 0), total)
+        let clampedPlan = planFraction.map { min(max($0, 0), 1) } ?? 0.0
+        let planEnd = transferBandStart(
+            bytesCheckedExisting: bytesCheckedExisting,
+            bytesToCopy: bytesToCopy,
+            planHighWaterFraction: planHighWaterFraction
+        )
+        let halfTransferSpan = max(transferBandTop - planEnd, 0.0) * 0.5
 
         switch phase {
         case .idle:
             return 0.0
         case .scan:
+            guard let totalCount, totalCount > 0 else {
+                return (clampedScan.map { $0 * scanBandTop }) ?? 0.05
+            }
             return (clampedScan ?? 0.5) * scanBandTop
         case .plan:
-            return planBand
+            let baseProgress = scanBandTop + clampedPlan * basePlanBandSpan
+            if scannedTotalBytes > 0 && bytesCheckedExisting > 0 {
+                let checkedRatio = min(Double(bytesCheckedExisting) / Double(scannedTotalBytes), 1.0)
+                let workFraction = checkedRatio / (2.0 - checkedRatio)
+                let rawByteProgress = scanBandTop + workFraction * (transferBandTop - scanBandTop)
+                let cap = (clampedPlan >= 1.0 && bytesToCopy == 0) ? transferBandTop : maxPlanBandWithWork
+                return max(baseProgress, min(rawByteProgress, cap))
+            }
+            if clampedPlan >= 1.0 && bytesToCopy == 0 {
+                return transferBandTop
+            }
+            return baseProgress
         case .copy:
-            let copyProgress = copyByteFraction.map { min(max($0, 0), 1) } ?? (copied / total)
-            return copyBandStart + copyProgress * (copyBandTop - copyBandStart)
+            let copyProgress: Double
+            if let copyByteFraction {
+                copyProgress = min(max(copyByteFraction, 0), 1)
+            } else if let totalCount, totalCount > 0 {
+                let total = Double(totalCount)
+                copyProgress = min(max(Double(copiedCount), 0), total) / total
+            } else {
+                copyProgress = 0.5
+            }
+            return planEnd + copyProgress * halfTransferSpan
         case .verify:
-            let verifyProgress = verifyByteFraction.map { min(max($0, 0), 1) } ?? (verified / total)
-            return verifyBandStart + verifyProgress * (verifyBandTop - verifyBandStart)
+            let verifyProgress: Double
+            if let verifyByteFraction {
+                verifyProgress = min(max(verifyByteFraction, 0), 1)
+            } else if let totalCount, totalCount > 0 {
+                let total = Double(totalCount)
+                verifyProgress = min(max(Double(verifiedCount), 0), total) / total
+            } else {
+                verifyProgress = 0.5
+            }
+            return planEnd + halfTransferSpan + verifyProgress * halfTransferSpan
         case .commit:
-            return verifyBandTop + (committed / total) * (commitBandTop - verifyBandTop)
+            if let bytesToCopy, bytesToCopy == 0 {
+                return commitBandTop
+            }
+            guard let totalCount, totalCount > 0 else {
+                return transferBandTop + 0.5 * (commitBandTop - transferBandTop)
+            }
+            let total = Double(totalCount)
+            let committed = min(max(Double(committedCount), 0), total)
+            return transferBandTop + (committed / total) * (commitBandTop - transferBandTop)
         case .finalize, .finished:
             return commitBandTop
         }
@@ -98,13 +141,45 @@ struct LauncherImportPresentation {
         runStartedAt: Date?,
         phase: LauncherPhase,
         copiedCount: Int,
-        progressFraction: Double
+        progressFraction: Double,
+        planStartedAt: Date? = nil,
+        planFraction: Double? = nil,
+        planFilesChecked: Int = 0,
+        transferStartedAt: Date? = nil,
+        transferBandStart: Double? = nil
     ) -> String {
-        guard let runStartedAt else {
-            return "Estimating time remaining…"
+        if phase == .plan {
+            guard let start = planStartedAt ?? runStartedAt,
+                  planFilesChecked > 0,
+                  let pf = planFraction,
+                  pf > 0.02, pf < 0.995 else {
+                return "Estimating time remaining…"
+            }
+            let elapsed = now.timeIntervalSince(start)
+            guard elapsed >= 1.0 else {
+                return "Estimating time remaining…"
+            }
+            let remainingSeconds = elapsed * ((1 - pf) / pf)
+            return "About \(durationText(seconds: remainingSeconds)) remaining"
         }
 
         guard copiedCount > 0, phase != .scan else {
+            return "Estimating time remaining…"
+        }
+
+        if let transferStartedAt,
+           let bandStart = transferBandStart,
+           bandStart < 0.995 {
+            let postPlanElapsed = now.timeIntervalSince(transferStartedAt)
+            let postPlanProgress = (progressFraction - bandStart) / (1.0 - bandStart)
+            guard postPlanElapsed > 0, postPlanProgress > 0.02, postPlanProgress < 0.995 else {
+                return "Estimating time remaining…"
+            }
+            let remainingSeconds = postPlanElapsed * ((1.0 - postPlanProgress) / postPlanProgress)
+            return "About \(durationText(seconds: remainingSeconds)) remaining"
+        }
+
+        guard let runStartedAt else {
             return "Estimating time remaining…"
         }
 
@@ -174,4 +249,3 @@ struct LauncherImportPresentation {
         return "\(minutes)m \(leftoverSeconds)s"
     }
 }
-

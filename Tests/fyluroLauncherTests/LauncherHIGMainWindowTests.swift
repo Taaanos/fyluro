@@ -754,7 +754,7 @@ final class LauncherHIGMainWindowTests: XCTestCase {
                 id: "dir:2026",
                 name: "2026",
                 depth: 0,
-                kind: .folder(fileCount: 20, totalBytes: 100_000, renamedCount: 2, duplicateCount: 1)
+                kind: .folder(fileCount: 20, totalBytes: 100_000, renamedCount: 2, existingMatchCount: 1)
             ),
         ] + (1...18).map { index in
             LauncherPlannedFolderTreeRow(
@@ -764,7 +764,7 @@ final class LauncherHIGMainWindowTests: XCTestCase {
                 kind: .file(
                     symbolName: "photo",
                     sizeBytes: 5_000,
-                    outcome: index == 1 ? .renamed(suffix: 1) : (index == 2 ? .duplicate : .new)
+                    outcome: index == 1 ? .renamed(suffix: 1) : (index == 2 ? .existingFile : .new)
                 )
             )
         }
@@ -773,7 +773,7 @@ final class LauncherHIGMainWindowTests: XCTestCase {
             totalBytes: 100_000,
             stageAndCommitCount: 19,
             renamedCount: 2,
-            duplicateCount: 1,
+            existingMatchCount: 1,
             rows: largeRows
         ))
         viewModel.togglePlannedFolderTree()

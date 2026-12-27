@@ -202,7 +202,7 @@ final class LauncherPlannedFolderTreeTests: XCTestCase {
         XCTAssertEqual(tree.totalBytes, 635)
         XCTAssertEqual(tree.stageAndCommitCount, 6)
         XCTAssertEqual(tree.renamedCount, 0)
-        XCTAssertEqual(tree.duplicateCount, 0)
+        XCTAssertEqual(tree.existingMatchCount, 0)
 
         let paths = Set(relativeFilePaths(in: tree))
         XCTAssertTrue(paths.contains("2026/2026-05-28/ilce-7m4/Photos/RAW/DSC0001.ARW"))
@@ -312,14 +312,32 @@ final class LauncherPlannedFolderTreeTests: XCTestCase {
             filmModeOverride: nil
         )
 
-        XCTAssertEqual(tree.duplicateCount, 1)
-        XCTAssertEqual(tree.renamedCount, 2)
-        XCTAssertEqual(tree.stageAndCommitCount, 2)
+        // Preview inspects stat() only (no hashing): same-size files show as .existingFile even if bytes differ,
+        // while different-size collisions walk the suffix chain to -1/-2 renames.
+        XCTAssertEqual(tree.existingMatchCount, 2)
+        XCTAssertEqual(tree.renamedCount, 1)
+        XCTAssertEqual(tree.stageAndCommitCount, 1)
 
         XCTAssertNil(LauncherPlannedFolderTreeRow.FileOutcome.new.badgeText)
         XCTAssertEqual(LauncherPlannedFolderTreeRow.FileOutcome.renamed(suffix: 1).badgeText, "-1 rename")
         XCTAssertEqual(LauncherPlannedFolderTreeRow.FileOutcome.renamed(suffix: 2).badgeText, "-2 rename")
-        XCTAssertEqual(LauncherPlannedFolderTreeRow.FileOutcome.duplicate.badgeText, "Duplicate")
+        XCTAssertEqual(LauncherPlannedFolderTreeRow.FileOutcome.existingFile.badgeText, "Existing")
+
+        let dupRow = tree.rows.first(where: { $0.name == "DUP.JPG" })
+        if case .file(_, _, let outcome)? = dupRow?.kind {
+            XCTAssertEqual(outcome, .existingFile)
+            XCTAssertEqual(outcome.badgeText, "Existing")
+        } else {
+            XCTFail("Expected DUP.JPG file row with .existingFile outcome")
+        }
+
+        let sameSizeRow = tree.rows.first(where: { $0.name == "SAMESIZE.JPG" })
+        if case .file(_, _, let outcome)? = sameSizeRow?.kind {
+            XCTAssertEqual(outcome, .existingFile)
+            XCTAssertEqual(outcome.badgeText, "Existing")
+        } else {
+            XCTFail("Expected SAMESIZE.JPG file row with .existingFile outcome (stat-only preview)")
+        }
 
         let conflictRow = tree.rows.first(where: { $0.name == "CONFLICT-2.JPG" })
         XCTAssertNotNil(conflictRow)
@@ -334,7 +352,7 @@ final class LauncherPlannedFolderTreeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: destRoot.appendingPathComponent("_ingest_staging").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: destRoot.appendingPathComponent("_ingest_receipts").path))
 
-        // Confirm Film Mode never classifies matching bytes as a duplicate (I-4).
+        // Confirm Film Mode writable JPEGs never match as existing files (I-4).
         let filmOverride = FilmModeOverride(
             year: 2026,
             month: 5,
@@ -354,7 +372,7 @@ final class LauncherPlannedFolderTreeTests: XCTestCase {
             useCameraCatalog: false,
             filmModeOverride: filmOverride
         )
-        XCTAssertEqual(filmTree.duplicateCount, 0)
+        XCTAssertEqual(filmTree.existingMatchCount, 0)
         XCTAssertEqual(filmTree.renamedCount, 1)
         let filmPaths = Set(relativeFilePaths(in: filmTree))
         XCTAssertTrue(filmPaths.contains("2026/2026-05-01/leica-m6/Photos/DUP-1.JPG"))

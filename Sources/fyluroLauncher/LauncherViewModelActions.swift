@@ -457,7 +457,11 @@ extension LauncherViewModel {
         }
         lastDestinationSpaceCheckedPath = trimmedDestinationPath
 
-        let bytesToCheck = expectedBytesToCopy ?? 0
+        let preparation = expectedBytesToCopy != nil ? lastPreviewPreparation : nil
+        let pathScheme = effectiveSetupPathScheme
+        let useCameraCatalog = cameraLabelsPreference.isEnabled
+        let filmModeOverride = filmModeState.configuration
+        let fallbackBytesToCheck = expectedBytesToCopy ?? 0
         let destinationURL = URL(fileURLWithPath: trimmedDestinationPath, isDirectory: true)
 
         destinationSpaceCheckTask = Task { [weak self] in
@@ -466,7 +470,21 @@ extension LauncherViewModel {
             }
 
             let outcome = await Task.detached(priority: .utility) {
-                DestinationSpaceChecker.check(destinationURL: destinationURL, bytesToCopy: bytesToCheck)
+                let bytesToCheck: Int64
+                if let preparation {
+                    // Non-blocking stat-only estimate on Setup; engine remains authoritative after hashing (I-5).
+                    let inspection = DestinationPreviewInspector.inspect(
+                        preparation: preparation,
+                        destinationURL: destinationURL,
+                        pathScheme: pathScheme,
+                        useCameraCatalog: useCameraCatalog,
+                        filmModeOverride: filmModeOverride
+                    )
+                    bytesToCheck = inspection.estimatedNewBytes
+                } else {
+                    bytesToCheck = fallbackBytesToCheck
+                }
+                return DestinationSpaceChecker.check(destinationURL: destinationURL, bytesToCopy: bytesToCheck)
             }.value
 
             let currentExpectedBytesToCopy: Int64?
@@ -478,7 +496,9 @@ extension LauncherViewModel {
 
             guard !Task.isCancelled,
                   self.destinationPath.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedDestinationPath,
-                  currentExpectedBytesToCopy == expectedBytesToCopy else {
+                  currentExpectedBytesToCopy == expectedBytesToCopy,
+                  self.effectiveSetupPathScheme == pathScheme,
+                  self.filmModeState.configuration == filmModeOverride else {
                 return
             }
 

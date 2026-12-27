@@ -233,7 +233,8 @@ public struct PDFReceiptReportBuilder {
         let committedCount = intValue(totalsByOutcome["committed"])
         let duplicateCount = intValue(totalsByOutcome["duplicate_not_copied"])
         let conflictCount = intValue(totalsByOutcome["conflicts_renamed"])
-        let bytesProcessed = intValue(input.summary["bytes_processed"])
+        let bytesProcessed = int64Value(input.summary["bytes_processed"])
+        let bytesCheckedExisting = int64Value(input.summary["bytes_checked_existing"])
         let perFileOutcomeEntries = input.summary["per_file_outcomes"] as? [[String: Any]] ?? []
         let hasUnsortedFiles = perFileOutcomeEntries.contains { entry in
             stringValue(entry["final_path"]).contains("/_unsorted/")
@@ -303,7 +304,8 @@ public struct PDFReceiptReportBuilder {
             duplicateCount: duplicateCount,
             conflictCount: conflictCount,
             errorCount: errorCount,
-            bytesProcessed: bytesProcessed
+            bytesProcessed: bytesProcessed,
+            bytesCheckedExisting: bytesCheckedExisting
         )
 
         return PDFReceiptReport(
@@ -418,7 +420,8 @@ public struct PDFReceiptReportBuilder {
         duplicateCount: Int,
         conflictCount: Int,
         errorCount: Int,
-        bytesProcessed: Int
+        bytesProcessed: Int64,
+        bytesCheckedExisting: Int64
     ) -> [PDFReceiptReport.Metric] {
         let completed = input.finalStatus != "aborted" && !input.dryRun
         let foundCount = outcomes.isEmpty ? input.scanSummary.candidates.count : outcomes.count
@@ -439,7 +442,12 @@ public struct PDFReceiptReportBuilder {
             let renamedCount = outcomes.filter(\.collisionRenamed).count
             tiles.append(.init(label: "Verified", value: "Not run", tone: .neutral))
             tiles.append(.init(label: "Would add", value: count(foundCount - alreadyCount), tone: .neutral))
-            tiles.append(.init(label: "Already in library", value: count(alreadyCount), tone: .neutral))
+            tiles.append(.init(
+                label: "Already in library",
+                value: count(alreadyCount),
+                tone: .neutral,
+                subtitle: alreadyCount > 0 ? "hash-verified" : nil
+            ))
             tiles.append(.init(
                 label: "Would rename",
                 value: count(renamedCount),
@@ -449,7 +457,12 @@ public struct PDFReceiptReportBuilder {
         } else if completed {
             tiles.append(.init(label: "Verified", value: count(verifiedCount), tone: verifiedCount > 0 ? .success : .neutral))
             tiles.append(.init(label: "Added to library", value: count(committedCount), tone: committedCount > 0 ? .success : .neutral))
-            tiles.append(.init(label: "Already in library", value: count(duplicateCount), tone: .neutral))
+            tiles.append(.init(
+                label: "Already in library",
+                value: count(duplicateCount),
+                tone: .neutral,
+                subtitle: duplicateCount > 0 ? "hash-verified" : nil
+            ))
             tiles.append(.init(
                 label: "Renamed",
                 value: count(conflictCount),
@@ -457,6 +470,10 @@ public struct PDFReceiptReportBuilder {
                 subtitle: conflictCount > 0 ? renamedNote : nil
             ))
         } else {
+            let abortedDuplicateCount = max(
+                duplicateCount,
+                outcomes.filter { $0.outcome == "duplicate_not_copied" }.count
+            )
             tiles.append(.init(label: "Verified", value: count(verifiedCount), tone: .neutral))
             tiles.append(.init(
                 label: "Added to library",
@@ -464,15 +481,44 @@ public struct PDFReceiptReportBuilder {
                 tone: .neutral,
                 subtitle: "run did not finish"
             ))
-            tiles.append(.init(label: "Already in library", value: "—", tone: .neutral, subtitle: "not completed"))
-            tiles.append(.init(label: "Renamed", value: "—", tone: .neutral, subtitle: "not completed"))
+            if abortedDuplicateCount > 0 {
+                tiles.append(.init(
+                    label: "Already in library",
+                    value: count(abortedDuplicateCount),
+                    tone: .neutral,
+                    subtitle: "hash-verified"
+                ))
+            } else if let phase = input.failurePhase, phase != "scan", phase != "plan" {
+                tiles.append(.init(
+                    label: "Already in library",
+                    value: "0",
+                    tone: .neutral,
+                    subtitle: "run did not finish"
+                ))
+            } else {
+                tiles.append(.init(label: "Already in library", value: "—", tone: .neutral, subtitle: "not completed"))
+            }
+            if conflictCount > 0 {
+                tiles.append(.init(
+                    label: "Renamed",
+                    value: count(conflictCount),
+                    tone: .neutral,
+                    subtitle: renamedNote
+                ))
+            } else {
+                tiles.append(.init(label: "Renamed", value: "—", tone: .neutral, subtitle: "not completed"))
+            }
         }
 
         tiles.append(.init(label: "Errors", value: count(errorCount), tone: errorCount > 0 ? .danger : .success))
+        let dataSubtitle = bytesCheckedExisting > 0
+            ? "\(byteFormatter.string(fromByteCount: bytesCheckedExisting)) checked in library"
+            : nil
         tiles.append(.init(
             label: "Data",
-            value: byteFormatter.string(fromByteCount: Int64(max(bytesProcessed, 0))),
-            tone: .neutral
+            value: byteFormatter.string(fromByteCount: max(bytesProcessed, 0)),
+            tone: .neutral,
+            subtitle: dataSubtitle
         ))
         return tiles
     }
@@ -628,6 +674,19 @@ public struct PDFReceiptReportBuilder {
         }
         if let number = value as? NSNumber {
             return number.intValue
+        }
+        return 0
+    }
+
+    private func int64Value(_ value: Any?) -> Int64 {
+        if let integer = value as? Int64 {
+            return integer
+        }
+        if let integer = value as? Int {
+            return Int64(integer)
+        }
+        if let number = value as? NSNumber {
+            return number.int64Value
         }
         return 0
     }

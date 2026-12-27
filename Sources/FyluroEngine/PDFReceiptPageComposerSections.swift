@@ -400,7 +400,7 @@ extension PDFReceiptPageComposer {
         let count = report.alreadyInLibraryCount
         let noun = count == 1 ? "file was" : "files were"
         drawWrappedParagraph(
-            "Already in library: \(count) \(noun) not copied again. They are listed one by one in the .ndjson receipt.",
+            "Already in library (hash-verified): \(count) \(noun) not copied again. They are listed one by one in the .ndjson receipt.",
             style: sectionBodyStyle,
             gapAfter: 10
         )

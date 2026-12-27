@@ -317,7 +317,8 @@ struct LauncherContentView: View {
                     isCompleted: isCompleted,
                     liveBytesPerSecond: liveBytesPerSecond,
                     formattedTotalCopied: viewModel.formattedTotalCopiedBytes,
-                    formattedTotalVerified: viewModel.formattedTotalVerifiedBytes
+                    formattedTotalVerified: viewModel.formattedTotalVerifiedBytes,
+                    formattedTotalChecked: viewModel.formattedTotalCheckedBytes
                 )
             }
         }

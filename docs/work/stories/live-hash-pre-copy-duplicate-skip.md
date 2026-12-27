@@ -1,6 +1,6 @@
 # ST-25: Live-hash pre-copy duplicate skip (incremental ingest)
 
-**Status:** `in-progress` (Slices 1, 1.5, and 2 complete on 2026-12-27; ready for Slice 3)
+**Status:** `in-progress` (Slices 1, 1.5, 2, and 3 complete on 2026-12-27; optional Slice 4 pending)
 **Updated:** 2026-12-27 (decisions confirmed, `ADR-012` and `ROL-6` updated, Plan Handshake approved)
 **Raised:** 2026-12-27 · **Type:** Behavior and performance change
 **Related:** `I-1` to `I-10`, [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 1, 3, 5, 7, 8, 9, 10, 11, 12), [001-no-verification-opt-out.md](../../decisions/001-no-verification-opt-out.md), [005-hardware-verification-cache-bypass.md](../../decisions/005-hardware-verification-cache-bypass.md), [008-single-parallel-copy-stream-in-app.md](../../decisions/008-single-parallel-copy-stream-in-app.md), [009-functional-core-ratchet-compliance.md](../../decisions/009-functional-core-ratchet-compliance.md), [010-path-scheme-mismatch-preflight-and-cache.md](../../decisions/010-path-scheme-mismatch-preflight-and-cache.md), [012-live-hash-pre-copy-duplicate-skip.md](../../decisions/012-live-hash-pre-copy-duplicate-skip.md), [bugs.md](../bugs.md) (`KI-10`, `KI-12`, `KI-16`), [incremental-speed-and-integrity-options.md](incremental-speed-and-integrity-options.md) (`ST-19`), `ST-26`.
@@ -183,13 +183,13 @@ This design preserves `I-1` to `I-10` with zero loss of integrity (`ADR-012`).
 - [x] Record matched SHA-256 and `duplicate_of_path` on `DUPLICATE_SKIPPED`, and `bytes_checked_existing` in `SUMMARY`.
 - [x] Add `IngestSimulationTests` and E2E tests for all listed scenarios.
 
-### Slice 3 — App UI progress, Setup space estimate, and preview cleanup (`fyluroLauncher`, `FyluroCore`)
-- [ ] Show live "Checking existing files" progress, throughput, and ETA in `Fyluro.app`.
-- [ ] Fix `importTotalCount` denominators and rescale progress bar bands when `bytesToCopy` is known.
-- [ ] Add non-blocking `stat()` space estimate on Setup.
-- [ ] Remove unsafe live hashing from `LauncherPlannedFolderTreeBuilder.swift`.
-- [ ] Show verified duplicate counts on aborted PDF receipts.
-- [ ] Label skipped duplicates as **already in library (hash-verified)** in UI, CLI output, and PDF receipts.
+### Slice 3 — App UI progress, Setup space estimate, and preview cleanup (`fyluroLauncher`, `FyluroCore`) (done 2026-12-27)
+- [x] Show live "Checking existing files" progress, throughput, and ETA in `Fyluro.app`.
+- [x] Fix `importTotalCount` denominators and rescale progress bar bands when `bytesToCopy` is known.
+- [x] Add non-blocking `stat()` space estimate on Setup.
+- [x] Remove unsafe live hashing from `LauncherPlannedFolderTreeBuilder.swift`.
+- [x] Show verified duplicate counts on aborted PDF receipts.
+- [x] Label skipped duplicates as **already in library (hash-verified)** in UI, CLI output, and PDF receipts.
 
 ### Slice 4 (optional follow-up) — Receipt-gated library change warning
 - [ ] On a same-size mismatch, compute `H_disk` and query prior `_ingest_receipts/*.ndjson` for `finalPath`.
@@ -198,4 +198,4 @@ This design preserves `I-1` to `I-10` with zero loss of integrity (`ADR-012`).
 
 ## Next step
 
-Start **Slice 3** in a fresh implementation session.
+Decide whether to start optional **Slice 4** or close `ST-25`.

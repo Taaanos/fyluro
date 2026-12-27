@@ -6,6 +6,7 @@ struct LauncherThroughputGraphView: View {
     let liveBytesPerSecond: Double?
     let formattedTotalCopied: String
     let formattedTotalVerified: String
+    var formattedTotalChecked: String = "0 B"
 
     @State private var hoveredBucket: LauncherThroughputBucket?
     @State private var hoveredLocationX: CGFloat?
@@ -126,10 +127,29 @@ struct LauncherThroughputGraphView: View {
         tracker.samples.map(\.bytesPerSecond).max() ?? 0
     }
 
+    private var shouldShowCheckLegend: Bool {
+        tracker.totalCheckedBytes > 0
+            || tracker.activePhase == .check
+            || tracker.samples.contains(where: { $0.phase == .check })
+    }
+
     @ViewBuilder
     private var headerRow: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
+                if shouldShowCheckLegend {
+                    legendRow(
+                        phase: .check,
+                        valueText: isCompleted
+                            ? completedPhaseValue(
+                                averageRate: tracker.averageCheckBytesPerSecond,
+                                totalText: formattedTotalChecked
+                            )
+                            : runningPhaseValue(phase: .check, totalText: formattedTotalChecked),
+                        isEmphasized: !isCompleted && tracker.activePhase == .check
+                    )
+                }
+
                 legendRow(
                     phase: .copy,
                     valueText: isCompleted
@@ -219,6 +239,8 @@ struct LauncherThroughputGraphView: View {
 
     private func phaseColor(for phase: LauncherThroughputPhase) -> Color {
         switch phase {
+        case .check:
+            return LauncherTone.attention.color
         case .copy:
             return LauncherTone.info.color
         case .verify:

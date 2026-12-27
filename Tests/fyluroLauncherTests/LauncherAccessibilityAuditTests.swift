@@ -251,13 +251,13 @@ final class LauncherAccessibilityAuditTests: XCTestCase {
             totalBytes: 1_024,
             stageAndCommitCount: 1,
             renamedCount: 0,
-            duplicateCount: 0,
+            existingMatchCount: 0,
             rows: [
                 LauncherPlannedFolderTreeRow(
                     id: "dir:2026",
                     name: "2026",
                     depth: 0,
-                    kind: .folder(fileCount: 1, totalBytes: 1_024, renamedCount: 0, duplicateCount: 0)
+                    kind: .folder(fileCount: 1, totalBytes: 1_024, renamedCount: 0, existingMatchCount: 0)
                 ),
             ]
         ))

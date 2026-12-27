@@ -5,6 +5,12 @@ import FyluroCore
 import FyluroEngine
 import SwiftUI
 
+struct LauncherPlanOutcome: Equatable {
+    let stageAndCommitCount: Int
+    let duplicateCount: Int
+    let bytesToCopy: Int64
+}
+
 @MainActor
 final class LauncherViewModel: ObservableObject {
     @Published var sourcePath = "" {
@@ -64,6 +70,11 @@ final class LauncherViewModel: ObservableObject {
     @Published var scannedTotalBytes: Int64 = 0
     @Published var scannedFilesCheckedCount = 0
     @Published var scannedCheckedBytes: Int64 = 0
+    @Published var planFilesCheckedCount = 0
+    @Published var planTotalFilesCount = 0
+    @Published var planDuplicatesFoundCount = 0
+    @Published var planBytesCheckedExisting: Int64 = 0
+    @Published var planOutcome: LauncherPlanOutcome?
     @Published var receiptErrors: [ReceiptErrorItem] = []
     @Published var touchedPaths: [String] = []
     @Published var createdDirectories: [String] = []
@@ -98,6 +109,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var destinationPathSchemeState: LauncherDestinationPathSchemeState = .unchecked {
         didSet {
             guard oldValue != destinationPathSchemeState else { return }
+            scheduleDestinationSpaceCheckIfNeeded()
             schedulePlannedFolderTreeIfNeeded()
         }
     }
@@ -112,6 +124,7 @@ final class LauncherViewModel: ObservableObject {
                     "state": Self.devLogLabel(for: filmModeState),
                 ]
             )
+            scheduleDestinationSpaceCheckIfNeeded()
             schedulePlannedFolderTreeIfNeeded()
         }
     }
@@ -229,6 +242,9 @@ final class LauncherViewModel: ObservableObject {
     var totalVerifiedBytes: Int64 = 0
     var throughputTickTask: Task<Void, Never>?
     var runStartedAt: Date?
+    var planPhaseStartedAt: Date?
+    var transferPhaseStartedAt: Date?
+    var planHighWaterProgressFraction: Double = 0
     var lastProgressEventAt: Date?
     var sawFinishedEvent = false
     var sourceScanTask: Task<Void, Never>?
@@ -294,6 +310,7 @@ final class LauncherViewModel: ObservableObject {
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.objectWillChange.send()
+                    self?.scheduleDestinationSpaceCheckIfNeeded()
                     self?.scheduleDestinationPathSchemeCheckIfNeeded()
                     self?.schedulePlannedFolderTreeIfNeeded()
                 }

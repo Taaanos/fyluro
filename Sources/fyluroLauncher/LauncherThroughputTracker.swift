@@ -1,11 +1,14 @@
 import Foundation
 
 enum LauncherThroughputPhase: Equatable, Sendable {
+    case check
     case copy
     case verify
 
     var displayName: String {
         switch self {
+        case .check:
+            return "Check"
         case .copy:
             return "Copy"
         case .verify:
@@ -55,29 +58,41 @@ struct LauncherThroughputTracker: Equatable {
     }()
 
     private(set) var samples: [LauncherThroughputSample] = []
+    private(set) var totalCheckedBytes: Int64 = 0
     private(set) var totalCopiedBytes: Int64 = 0
     private(set) var totalVerifiedBytes: Int64 = 0
     private(set) var activePhase: LauncherThroughputPhase?
 
     private var timelineStartedAt: Date?
+    private var checkPhaseStartedAt: Date?
+    private var checkPhaseEndedAt: Date?
     private var copyPhaseStartedAt: Date?
     private var copyPhaseEndedAt: Date?
     private var verifyPhaseStartedAt: Date?
     private var verifyPhaseEndedAt: Date?
     private var lastSampleAt: Date?
+    private var lastSampledCheckedBytes: Int64 = 0
     private var lastSampledCopiedBytes: Int64 = 0
     private var lastSampledVerifiedBytes: Int64 = 0
     private var lastProgressByteEventAt: Date?
     private var smoothedWindowSamples: [WindowSample] = []
+    private var finalizedCheckDurationMs: Int?
     private var finalizedCopyDurationMs: Int?
     private var finalizedVerifyDurationMs: Int?
 
     var hasTelemetryData: Bool {
-        !samples.isEmpty || totalCopiedBytes > 0 || totalVerifiedBytes > 0
+        !samples.isEmpty || totalCheckedBytes > 0 || totalCopiedBytes > 0 || totalVerifiedBytes > 0
     }
 
     var timelineDurationSeconds: TimeInterval {
         max(samples.last?.elapsedSeconds ?? 0, 0)
+    }
+
+    var averageCheckBytesPerSecond: Double? {
+        guard totalCheckedBytes > 0, let seconds = checkDurationSeconds, seconds > 0 else {
+            return nil
+        }
+        return Double(totalCheckedBytes) / seconds
     }
 
     var averageCopyBytesPerSecond: Double? {
@@ -102,6 +117,11 @@ struct LauncherThroughputTracker: Equatable {
         switch phase {
         case .copy:
             guard activePhase != .copy else { return }
+            let wasChecking = activePhase == .check
+            if wasChecking {
+                flushSample(for: .check, at: now, minimumInterval: 0.05)
+                checkPhaseEndedAt = checkPhaseEndedAt ?? now
+            }
             if timelineStartedAt == nil {
                 timelineStartedAt = now
             }
@@ -109,14 +129,14 @@ struct LauncherThroughputTracker: Equatable {
                 copyPhaseStartedAt = now
             }
             activePhase = .copy
-            lastSampleAt = lastSampleAt ?? now
+            lastSampleAt = wasChecking ? now : (lastSampleAt ?? now)
             smoothedWindowSamples = [WindowSample(timestamp: now, totalBytes: totalCopiedBytes, phase: .copy)]
 
         case .verify:
             guard activePhase != .verify else { return }
-            if activePhase == .copy {
-                flushSample(for: .copy, at: now, minimumInterval: 0.05)
-                copyPhaseEndedAt = copyPhaseEndedAt ?? now
+            if let current = activePhase, current == .copy || current == .check {
+                flushSample(for: current, at: now, minimumInterval: 0.05)
+                closePhase(current, at: now)
             }
             if timelineStartedAt == nil {
                 timelineStartedAt = now
@@ -139,6 +159,31 @@ struct LauncherThroughputTracker: Equatable {
         case .idle, .scan, .plan:
             break
         }
+    }
+
+    mutating func recordCheckedBytes(_ totalBytes: Int64, at now: Date) {
+        // Ignore zero-byte check updates so fresh cards do not start the timeline early.
+        guard totalBytes > 0 else {
+            return
+        }
+        if activePhase != .check {
+            guard activePhase == nil else { return }
+            if timelineStartedAt == nil {
+                timelineStartedAt = now
+            }
+            if checkPhaseStartedAt == nil {
+                checkPhaseStartedAt = now
+            }
+            activePhase = .check
+            lastSampleAt = lastSampleAt ?? now
+            smoothedWindowSamples = [WindowSample(timestamp: now, totalBytes: totalCheckedBytes, phase: .check)]
+        }
+        let clamped = max(totalCheckedBytes, totalBytes)
+        if clamped > totalCheckedBytes {
+            lastProgressByteEventAt = now
+        }
+        totalCheckedBytes = clamped
+        appendSmoothedSample(totalBytes: clamped, phase: .check, at: now)
     }
 
     mutating func recordCopiedBytes(_ totalBytes: Int64, at now: Date) {
@@ -174,6 +219,7 @@ struct LauncherThroughputTracker: Equatable {
 
     mutating func finalize(
         at now: Date,
+        planDurationMs: Int? = nil,
         copyDurationMs: Int? = nil,
         verifyDurationMs: Int? = nil
     ) {
@@ -183,6 +229,9 @@ struct LauncherThroughputTracker: Equatable {
         }
         activePhase = nil
         smoothedWindowSamples = []
+        if let planDurationMs, planDurationMs > 0 {
+            finalizedCheckDurationMs = planDurationMs
+        }
         if let copyDurationMs, copyDurationMs > 0 {
             finalizedCopyDurationMs = copyDurationMs
         }
@@ -202,6 +251,9 @@ struct LauncherThroughputTracker: Equatable {
         let phaseStart: Date?
         let totalBytes: Int64
         switch phase {
+        case .check:
+            phaseStart = checkPhaseStartedAt
+            totalBytes = totalCheckedBytes
         case .copy:
             phaseStart = copyPhaseStartedAt
             totalBytes = totalCopiedBytes
@@ -325,6 +377,16 @@ struct LauncherThroughputTracker: Equatable {
         return "\(secs)s"
     }
 
+    private var checkDurationSeconds: TimeInterval? {
+        if let ms = finalizedCheckDurationMs, ms > 0 {
+            return Double(ms) / 1_000.0
+        }
+        guard let start = checkPhaseStartedAt else { return nil }
+        let end = checkPhaseEndedAt ?? lastSampleAt ?? start
+        let duration = end.timeIntervalSince(start)
+        return duration > 0 ? duration : nil
+    }
+
     private var copyDurationSeconds: TimeInterval? {
         if let ms = finalizedCopyDurationMs, ms > 0 {
             return Double(ms) / 1_000.0
@@ -347,6 +409,8 @@ struct LauncherThroughputTracker: Equatable {
 
     private mutating func closePhase(_ phase: LauncherThroughputPhase, at now: Date) {
         switch phase {
+        case .check:
+            checkPhaseEndedAt = checkPhaseEndedAt ?? now
         case .copy:
             copyPhaseEndedAt = copyPhaseEndedAt ?? now
         case .verify:
@@ -370,6 +434,9 @@ struct LauncherThroughputTracker: Equatable {
 
         let deltaBytes: Int64
         switch phase {
+        case .check:
+            deltaBytes = max(0, totalCheckedBytes - lastSampledCheckedBytes)
+            lastSampledCheckedBytes = totalCheckedBytes
         case .copy:
             deltaBytes = max(0, totalCopiedBytes - lastSampledCopiedBytes)
             lastSampledCopiedBytes = totalCopiedBytes

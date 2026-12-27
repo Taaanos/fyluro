@@ -74,7 +74,11 @@ struct FinalSummaryRenderer {
         lines.append("Counts")
         lines.append("- candidates: \(result.counts.candidates) (photos: \(result.counts.photos), videos: \(result.counts.videos), audio: \(result.counts.audios))")
         lines.append("- copied: \(result.counts.copied), verified: \(result.counts.verified), committed: \(result.counts.committed)")
-        lines.append("- duplicate_not_copied: \(result.counts.duplicateNotCopied), conflicts_renamed: \(result.counts.conflictsRenamed)")
+        lines.append("- already in library (hash-verified): \(result.counts.duplicateNotCopied), conflicts_renamed: \(result.counts.conflictsRenamed)")
+        if result.bytesCheckedExisting > 0 {
+            let formatted = ByteCountFormatter.string(fromByteCount: result.bytesCheckedExisting, countStyle: .file)
+            lines.append("- bytes_checked_existing: \(formatted)")
+        }
         lines.append("- errors: \(result.counts.errors)")
 
         if result.finalStatus == "aborted" {

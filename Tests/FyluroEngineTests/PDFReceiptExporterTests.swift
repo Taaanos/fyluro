@@ -190,7 +190,7 @@ final class PDFReceiptExporterTests: XCTestCase {
         XCTAssertTrue(text.contains("and 30 more — see the .ndjson receipt"), "needs-a-look cap line missing")
         XCTAssertTrue(text.contains("and 100 more — see the .ndjson receipt"), "renamed cap line missing")
         XCTAssertTrue(text.contains("and 340 more folders"), "landed folders cap line missing")
-        XCTAssertTrue(text.contains("Already in library: 400 files were not copied again"))
+        XCTAssertTrue(text.contains("Already in library (hash-verified): 400 files were not copied again"))
         XCTAssertFalse(text.contains("IMG_1999.JPG"), "a duplicate or late file must not be listed one by one")
         for index in 0..<document.pageCount {
             XCTAssertTrue((document.page(at: index)?.string ?? "").contains("Page \(index + 1)"))
@@ -312,5 +312,101 @@ final class PDFReceiptExporterTests: XCTestCase {
         XCTAssertEqual(rects[4].width, rects[5].width, accuracy: 0.01)
         XCTAssertEqual(rects[5].width, rects[6].width, accuracy: 0.01)
         XCTAssertEqual(rects[4].maxY + gap, rects[0].minY, accuracy: 0.01)
+    }
+
+    func testAbortedPDFShowsVerifiedDuplicatesAndBytesCheckedExisting() {
+        let builder = PDFReceiptReportBuilder()
+        let scan = ScanSummary(
+            candidates: [],
+            photoCount: 10,
+            videoCount: 0,
+            photoBytes: 10_000_000,
+            videoBytes: 0,
+            filesInTypicalLocations: 10,
+            filesOutsideTypicalLocations: 0,
+            errors: []
+        )
+
+        let copyFailedSummary: [String: Any] = [
+            "totals_by_outcome": [
+                "copied": 1,
+                "verified": 0,
+                "committed": 0,
+                "duplicate_not_copied": 7,
+                "conflicts_renamed": 1,
+                "errors": 1,
+            ],
+            "bytes_processed": 10_000_000,
+            "bytes_checked_existing": 7_000_000,
+            "per_file_outcomes": [
+                [
+                    "path": "DCIM/DUP.JPG",
+                    "media_type": "photo",
+                    "outcome": "duplicate_not_copied",
+                    "executed": true,
+                    "final_path": "/dest/2026/DUP.JPG",
+                ],
+            ],
+        ]
+        let copyFailedReport = builder.build(input: PDFReceiptReportInput(
+            sessionID: "aborted-copy",
+            sourcePath: "/source",
+            destinationPath: "/dest",
+            dryRun: false,
+            receiptPath: "/dest/_ingest_receipts/aborted-copy.ndjson",
+            receiptSinkKind: "destination",
+            generatedAt: Date(),
+            finalStatus: "aborted",
+            failurePhase: "copy",
+            failureReason: "Disk full",
+            summary: copyFailedSummary,
+            scanSummary: scan
+        ))
+
+        let alreadyMetric = copyFailedReport.metrics.first { $0.label == "Already in library" }
+        XCTAssertEqual(alreadyMetric?.value, "7")
+        XCTAssertEqual(alreadyMetric?.subtitle, "hash-verified")
+
+        let renamedMetric = copyFailedReport.metrics.first { $0.label == "Renamed" }
+        XCTAssertEqual(renamedMetric?.value, "1")
+        XCTAssertEqual(renamedMetric?.subtitle, "same name, different content — kept both")
+
+        let dataMetric = copyFailedReport.metrics.first { $0.label == "Data" }
+        XCTAssertTrue(dataMetric?.subtitle?.contains("checked in library") ?? false)
+
+        let scanFailedSummary: [String: Any] = [
+            "totals_by_outcome": [
+                "copied": 0,
+                "verified": 0,
+                "committed": 0,
+                "duplicate_not_copied": 0,
+                "conflicts_renamed": 0,
+                "errors": 1,
+            ],
+            "bytes_processed": 0,
+            "per_file_outcomes": [],
+        ]
+        let scanFailedReport = builder.build(input: PDFReceiptReportInput(
+            sessionID: "aborted-scan",
+            sourcePath: "/source",
+            destinationPath: "/dest",
+            dryRun: false,
+            receiptPath: "/dest/_ingest_receipts/aborted-scan.ndjson",
+            receiptSinkKind: "destination",
+            generatedAt: Date(),
+            finalStatus: "aborted",
+            failurePhase: "scan",
+            failureReason: "Unreadable card",
+            summary: scanFailedSummary,
+            scanSummary: scan
+        ))
+
+        let scanAlreadyMetric = scanFailedReport.metrics.first { $0.label == "Already in library" }
+        XCTAssertEqual(scanAlreadyMetric?.value, "—")
+        XCTAssertEqual(scanAlreadyMetric?.subtitle, "not completed")
+
+        let scanRenamedMetric = scanFailedReport.metrics.first { $0.label == "Renamed" }
+        XCTAssertEqual(scanRenamedMetric?.value, "—")
+        XCTAssertEqual(scanRenamedMetric?.subtitle, "not completed")
     }
 }

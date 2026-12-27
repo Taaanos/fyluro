@@ -123,4 +123,56 @@ final class LauncherThroughputTrackerTests: XCTestCase {
         XCTAssertEqual(LauncherThroughputTracker.niceAxisCeiling(for: 143_600_000), 200_000_000, accuracy: 1)
         XCTAssertEqual(LauncherThroughputTracker.niceAxisCeiling(for: 420_000_000), 500_000_000, accuracy: 1)
     }
+
+    func testCheckPhaseIgnoresZeroBytesTracksRateAndTransitionsCleanly() {
+        var tracker = LauncherThroughputTracker()
+        let start = Date(timeIntervalSince1970: 4_000)
+
+        tracker.recordCheckedBytes(0, at: start)
+        XCTAssertNil(tracker.activePhase)
+        XCTAssertFalse(tracker.hasTelemetryData)
+        XCTAssertTrue(tracker.samples.isEmpty)
+
+        tracker.recordCheckedBytes(50_000_000, at: start)
+        XCTAssertEqual(tracker.activePhase, .check)
+        XCTAssertTrue(tracker.hasTelemetryData)
+        XCTAssertNil(tracker.liveBytesPerSecond(at: start.addingTimeInterval(0.5)))
+
+        tracker.recordCheckedBytes(150_000_000, at: start.addingTimeInterval(1.0))
+        tracker.recordTick(at: start.addingTimeInterval(1.0))
+        let liveCheckRate = tracker.liveBytesPerSecond(at: start.addingTimeInterval(1.0))
+        XCTAssertEqual(liveCheckRate ?? 0, 150_000_000, accuracy: 1_000)
+
+        tracker.enterPhase(.copy, at: start.addingTimeInterval(2.0))
+        tracker.recordCopiedBytes(80_000_000, at: start.addingTimeInterval(2.5))
+        tracker.recordTick(at: start.addingTimeInterval(3.0))
+
+        tracker.enterPhase(.verify, at: start.addingTimeInterval(3.0))
+        tracker.recordVerifiedBytes(80_000_000, at: start.addingTimeInterval(3.5))
+        tracker.finalize(
+            at: start.addingTimeInterval(4.0),
+            planDurationMs: 2_000,
+            copyDurationMs: 1_000,
+            verifyDurationMs: 1_000
+        )
+
+        XCTAssertNil(tracker.activePhase)
+        XCTAssertEqual(tracker.totalCheckedBytes, 150_000_000)
+        XCTAssertEqual(tracker.averageCheckBytesPerSecond ?? 0, 75_000_000, accuracy: 1_000)
+        XCTAssertEqual(tracker.averageCopyBytesPerSecond ?? 0, 80_000_000, accuracy: 1_000)
+        XCTAssertEqual(tracker.averageVerifyBytesPerSecond ?? 0, 80_000_000, accuracy: 1_000)
+        XCTAssertFalse(tracker.samples.filter { $0.phase == .check }.isEmpty)
+        XCTAssertFalse(tracker.samples.filter { $0.phase == .copy }.isEmpty)
+        XCTAssertFalse(tracker.samples.filter { $0.phase == .verify }.isEmpty)
+
+        // 100% rerun: check -> finalize with no copy or verify.
+        var rerunTracker = LauncherThroughputTracker()
+        rerunTracker.recordCheckedBytes(200_000_000, at: start)
+        rerunTracker.recordCheckedBytes(400_000_000, at: start.addingTimeInterval(2.0))
+        rerunTracker.finalize(at: start.addingTimeInterval(2.0), planDurationMs: 2_000)
+        XCTAssertNil(rerunTracker.activePhase)
+        XCTAssertEqual(rerunTracker.averageCheckBytesPerSecond ?? 0, 200_000_000, accuracy: 1_000)
+        XCTAssertNil(rerunTracker.averageCopyBytesPerSecond)
+        XCTAssertNil(rerunTracker.averageVerifyBytesPerSecond)
+    }
 }

@@ -122,7 +122,7 @@ final class LauncherAppE2ECustomTemplateTests: XCTestCase {
             return XCTFail("Expected ready planned folder tree")
         }
         XCTAssertEqual(initialTree.totalFileCount, 6)
-        XCTAssertEqual(initialTree.duplicateCount, 0)
+        XCTAssertEqual(initialTree.existingMatchCount, 0)
         XCTAssertEqual(initialTree.renamedCount, 0)
 
         // Run 1 with custom template.

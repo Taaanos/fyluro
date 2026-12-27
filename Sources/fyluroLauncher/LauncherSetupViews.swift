@@ -446,8 +446,8 @@ struct LauncherSourceInventoryPanel: View {
                     .foregroundStyle(LauncherTone.attention.color)
             }
 
-            if tree.duplicateCount > 0 {
-                Text("\(tree.duplicateCount) skipped")
+            if tree.existingMatchCount > 0 {
+                Text("\(tree.existingMatchCount) existing (verified on import)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -468,7 +468,7 @@ struct LauncherSourceInventoryPanel: View {
     private func plannedTreeRow(_ row: LauncherPlannedFolderTreeRow) -> some View {
         HStack(spacing: 6) {
             switch row.kind {
-            case .folder(let fileCount, let totalBytes, let renamedCount, let duplicateCount):
+            case .folder(let fileCount, let totalBytes, let renamedCount, let existingMatchCount):
                 Image(systemName: "folder")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -483,7 +483,7 @@ struct LauncherSourceInventoryPanel: View {
                     fileCount: fileCount,
                     totalBytes: totalBytes,
                     renamedCount: renamedCount,
-                    duplicateCount: duplicateCount
+                    existingMatchCount: existingMatchCount
                 )
             case .file(let symbolName, let sizeBytes, let outcome):
                 Image(systemName: symbolName)
@@ -492,7 +492,7 @@ struct LauncherSourceInventoryPanel: View {
                     .accessibilityHidden(true)
                 Text(row.name)
                     .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(outcome == .duplicate ? .tertiary : .secondary)
+                    .foregroundStyle(outcome == .existingFile ? .tertiary : .secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 fileOutcomeBadge(outcome)
@@ -515,14 +515,14 @@ struct LauncherSourceInventoryPanel: View {
         fileCount: Int,
         totalBytes: Int64,
         renamedCount: Int,
-        duplicateCount: Int
+        existingMatchCount: Int
     ) -> some View {
         var parts = ["\(fileCount) • \(viewModel.formattedBytes(totalBytes))"]
         if renamedCount > 0 {
             parts.append("\(renamedCount) renamed")
         }
-        if duplicateCount > 0 {
-            parts.append("\(duplicateCount) skipped")
+        if existingMatchCount > 0 {
+            parts.append("\(existingMatchCount) existing")
         }
         return Text(parts.joined(separator: " · "))
             .font(.caption2.monospacedDigit())
@@ -540,8 +540,8 @@ struct LauncherSourceInventoryPanel: View {
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(LauncherTone.attention.color)
                 .fixedSize()
-        case .duplicate:
-            Text(outcome.badgeText ?? "Duplicate")
+        case .existingFile:
+            Text(outcome.badgeText ?? "Existing")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize()

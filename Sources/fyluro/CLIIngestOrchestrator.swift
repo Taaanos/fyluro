@@ -211,7 +211,7 @@ private final class CLIDryRunProgressReporter: @unchecked Sendable {
         } else {
             suffix = ""
         }
-        let line = "[dry-run] checking existing files: \(filesChecked)/\(totalFiles), duplicates: \(duplicatesFound), checked: \(formattedBytes)\(suffix)\n"
+        let line = "[dry-run] checking existing files: \(filesChecked)/\(totalFiles), already in library (hash-verified): \(duplicatesFound), checked: \(formattedBytes)\(suffix)\n"
         FileHandle.standardError.write(Data(line.utf8))
     }
 }

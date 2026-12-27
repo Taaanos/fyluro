@@ -51,14 +51,14 @@ final class LauncherWindowSubtitleTests: XCTestCase {
         viewModel.finalizedDuplicateNotCopiedCount = 1
         XCTAssertEqual(
             viewModel.completionOutcomeText,
-            "10 files are verified in your library. 1 duplicate skipped safely."
+            "10 files are verified in your library. 1 already in library (hash-verified)."
         )
 
         viewModel.finalizedCommittedCount = 1
         viewModel.finalizedDuplicateNotCopiedCount = 2
         XCTAssertEqual(
             viewModel.completionOutcomeText,
-            "1 file is verified in your library. 2 duplicates skipped safely."
+            "1 file is verified in your library. 2 already in library (hash-verified)."
         )
 
         viewModel.runState = .succeeded(idempotentRerun: true)
@@ -66,13 +66,13 @@ final class LauncherWindowSubtitleTests: XCTestCase {
         viewModel.finalizedDuplicateNotCopiedCount = 1
         XCTAssertEqual(
             viewModel.completionOutcomeText,
-            "No new files added. 1 file already exists in your library."
+            "No new files added. 1 file is already in your library (hash-verified)."
         )
 
         viewModel.finalizedDuplicateNotCopiedCount = 5
         XCTAssertEqual(
             viewModel.completionOutcomeText,
-            "No new files added. All 5 files already exist in your library."
+            "No new files added. All 5 files are already in your library (hash-verified)."
         )
     }
 

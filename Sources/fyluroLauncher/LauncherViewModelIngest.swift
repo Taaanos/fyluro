@@ -85,9 +85,16 @@ extension LauncherViewModel {
             }
 
         case let .phaseChanged(phase):
+            let now = Date()
+            if phase == .plan && planPhaseStartedAt == nil {
+                planPhaseStartedAt = now
+            }
+            if phase == .copy && transferPhaseStartedAt == nil {
+                transferPhaseStartedAt = now
+            }
             let launcherPhase = LauncherPhase.fromReceiptPhase(phase.rawValue)
             if let launcherPhase {
-                throughputTracker.enterPhase(launcherPhase, at: Date())
+                throughputTracker.enterPhase(launcherPhase, at: now)
             }
             applyReceiptUpdate(ParsedReceiptUpdate(phase: launcherPhase))
 
@@ -119,10 +126,33 @@ extension LauncherViewModel {
                 scanAudioBytes: audioBytes
             ))
 
-        case .planProgress:
-            markProgressEvent()
+        case let .planProgress(filesChecked, totalFiles, duplicatesFound, bytesCheckedExisting, currentPath):
+            let now = Date()
+            if planPhaseStartedAt == nil {
+                planPhaseStartedAt = now
+            }
+            planFilesCheckedCount = max(planFilesCheckedCount, max(filesChecked, 0))
+            planTotalFilesCount = max(planTotalFilesCount, max(totalFiles, 0))
+            planDuplicatesFoundCount = max(planDuplicatesFoundCount, max(duplicatesFound, 0))
+            planBytesCheckedExisting = max(planBytesCheckedExisting, max(bytesCheckedExisting, 0))
+            if planBytesCheckedExisting > 0 {
+                throughputTracker.recordCheckedBytes(planBytesCheckedExisting, at: now)
+            }
+            applyReceiptUpdate(ParsedReceiptUpdate(
+                phase: .plan,
+                currentFilePath: currentPath
+            ))
+            planHighWaterProgressFraction = max(planHighWaterProgressFraction, importingProgressFraction)
 
         case let .planCompleted(plannedStageAndCommit, duplicatesSkipped, _, bytesToCopy, directoriesToCreate):
+            if latestCorePhase == .plan {
+                planHighWaterProgressFraction = max(planHighWaterProgressFraction, importingProgressFraction)
+            }
+            planOutcome = LauncherPlanOutcome(
+                stageAndCommitCount: max(0, plannedStageAndCommit),
+                duplicateCount: max(0, duplicatesSkipped),
+                bytesToCopy: max(0, bytesToCopy)
+            )
             self.bytesToCopy = bytesToCopy
             createdDirectories = directoriesToCreate
             applyReceiptUpdate(ParsedReceiptUpdate(
@@ -131,7 +161,11 @@ extension LauncherViewModel {
             ))
 
         case let .fileCopyStarted(path, _):
-            throughputTracker.enterPhase(.copy, at: Date())
+            let now = Date()
+            if transferPhaseStartedAt == nil {
+                transferPhaseStartedAt = now
+            }
+            throughputTracker.enterPhase(.copy, at: now)
             applyReceiptUpdate(ParsedReceiptUpdate(phase: .copy, copiedIncrement: 1, currentFilePath: path))
 
         case let .fileCopyProgress(path, bytesCopied, _):
@@ -208,10 +242,12 @@ extension LauncherViewModel {
             finalizedTotalDurationMs = totalMs
         }
 
+        let planDurationMs = result.phaseTimings.first(where: { $0.phase == .plan })?.milliseconds
         let copyDurationMs = result.phaseTimings.first(where: { $0.phase == .copy })?.milliseconds
         let verifyDurationMs = result.phaseTimings.first(where: { $0.phase == .verify })?.milliseconds
         throughputTracker.finalize(
             at: Date(),
+            planDurationMs: planDurationMs,
             copyDurationMs: copyDurationMs,
             verifyDurationMs: verifyDurationMs
         )
@@ -281,7 +317,7 @@ extension LauncherViewModel {
         case .success:
             latestCorePhase = .finalize
             statusMessage = isIdempotentRerun
-                ? "Import complete. All items were already in your library."
+                ? "Import complete. All items were already in your library (hash-verified)."
                 : "Import complete."
         case .failure:
             if userRequestedStop {
@@ -330,6 +366,11 @@ extension LauncherViewModel {
         scannedTotalBytes = 0
         scannedFilesCheckedCount = 0
         scannedCheckedBytes = 0
+        planFilesCheckedCount = 0
+        planTotalFilesCount = 0
+        planDuplicatesFoundCount = 0
+        planBytesCheckedExisting = 0
+        planOutcome = nil
         receiptErrors = []
         touchedPaths = []
         createdDirectories = []
@@ -343,6 +384,9 @@ extension LauncherViewModel {
         stopThroughputTicker()
         sawFinishedEvent = false
         runStartedAt = nil
+        planPhaseStartedAt = nil
+        transferPhaseStartedAt = nil
+        planHighWaterProgressFraction = 0
         lastProgressEventAt = nil
         progressCounters = LauncherProgressCounters()
         activeRun = nil
