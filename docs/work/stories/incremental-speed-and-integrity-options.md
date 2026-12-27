@@ -22,6 +22,8 @@ Every candidate below keeps drive wear equal to or lower than the current baseli
 
 ### Option 0: Live-hash pre-copy duplicate skip against the final library (zero integrity loss)
 
+> **Promoted:** Split out as [ST-25: Live-hash pre-copy duplicate skip (incremental ingest)](live-hash-pre-copy-duplicate-skip.md) on 2026-12-27.
+
 Before copying a file into staging, check whether the planned **final destination path in the library** already exists with the exact same byte size.
 - On fresh imports, the file does not exist, so the check costs one `stat()` call.
 - If a same-size file already exists at the final path (or its `-1`, `-2` conflict-suffix chain), compute live SHA-256 hashes on the source file and on the existing library file.
@@ -107,4 +109,5 @@ Copy all files to staging, run one `F_FULLFSYNC` barrier, verify only `stat().st
 
 ## Next step
 
-Keep this story parked as preliminary research. If repeat-ingest speed or SSD write reduction becomes a priority, split **Option 0** into its own scoped ticket and evaluate the `ROL-6` / `ADR-001` update first.
+Option 0 is now tracked in [ST-25](live-hash-pre-copy-duplicate-skip.md).
+Keep the remaining options in this file parked as preliminary research.

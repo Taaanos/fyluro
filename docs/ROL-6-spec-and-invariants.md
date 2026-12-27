@@ -3,7 +3,7 @@
 Status: Production baseline for implementation
 Owner: Product
 Scope: App-first ingest system (macOS app primary surface; CLI shared engine/complementary interface)
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 ## 1) Purpose
 Define non-negotiable behavior for ingesting media from a source card path into a destination mounted filesystem path, with deterministic placement, verification, and forensic traceability.
@@ -49,7 +49,7 @@ Existing final library files are never overwritten. Final paths are append-only 
 
 ### I-3. Every file goes through staging, in a fixed order
 All copied files land in staging first. A file reaches its final path only after it passes verification.
-The order is: scan, plan, copy to staging (with hash), verify, commit, finalize. No file skips staging. No file skips verification (see Section 11).
+The order is: scan, plan, copy to staging (with hash), verify, commit, finalize. No file skips staging. No file skips verification (see Section 11). Files confirmed as duplicates in plan by live SHA-256 are not copied (see Sections 7, 8, and 11, and `ADR-012`).
 
 ### I-4. Embedded metadata is preserved
 Media payload bytes are preserved end to end. EXIF and container metadata are never rewritten or removed during ingest.
@@ -61,12 +61,13 @@ Exception: Film Mode. Film Mode is app-only, off by default, and chosen for each
 
 Known limitations of Film Mode (accepted 2026-10-04):
 - The code rewrites the staged file after verification and just before the move to the final path. Nothing hashes the file again after the rewrite. The committed bytes are not the bytes that passed verification.
-- A Film Mode file never matches an existing library file by hash. A second ingest of the same file is not classified as a duplicate.
+- A writable Film Mode photo (JPEG, TIFF, HEIC, or PNG) never matches an existing library file by hash, in either plan or commit. A second ingest of that photo is not classified as a duplicate. Unmodified RAW photos and photo sidecars keep their original bytes and match as duplicates normally.
 
 ### I-5. Verification cannot be turned off or skipped
 Verification is defined in Section 8. No user-facing setting may disable or weaken it. No stored state (ledger, manifest or cache) may let a file skip it. See `ADR-001` (`docs/decisions/001-no-verification-opt-out.md`) and `ADR-005` (`docs/decisions/005-hardware-verification-cache-bypass.md`).
 The engine has an internal `verifyAfterCopy` flag. Only tests may set it to `false`. Production code must set it to `true`.
 The engine also has a `hardwareVerification` flag (`true` by default, fixed at run start per `I-10`). When `true`, the code disables OS page caching (`F_NOCACHE`) on staging write descriptors during Pass 1 (copy), issues one hardware flush barrier (`F_FULLFSYNC`, or `fsync` when unsupported) on the destination volume after Pass 1 finishes, and disables OS page caching (`F_NOCACHE`) on read-back descriptors during Pass 2 (verify).
+Pre-copy duplicate skipping requires live SHA-256 verification of both the source file and the existing library file, using `F_NOCACHE` on the library read when `hardwareVerification` is `true` (`ADR-012`).
 
 ### I-6. The receipt is always written
 Receipt logging starts at session start and continues through all phases, including failures. Each event writes to the receipt file immediately. The code flushes the receipt to disk at phase boundaries, on errors, every 2 seconds during long phases, and at session finish (with `F_FULLFSYNC`, or `fsync` when unsupported). See `ADR-003` (`docs/decisions/003-receipt-flush-policy.md`).
@@ -168,7 +169,7 @@ The scan decides which files become candidates.
 
 ### Capture date source of truth
 Photos (priority order):
-0. Film Mode override, if enabled for this ingest (app-only, off by default, declared once per run: month/year, camera required; film stock, ISO, lens, shot-at-ISO, development notes, scanner, creator, and copyright all optional). Always determines capture-date-source and destination-folder placement for every photo in the batch, RAW included. On-disk EXIF/TIFF metadata is only rewritten into the committed copy for JPEG/TIFF/HEIC/PNG — RAW formats (DNG, CR2, CR3, NEF, ARW, GPR, ORF, RW2, ...) keep their original embedded EXIF; this is a known limitation, tracked via `film_mode.exif_applied_count`/`exif_skipped_count` in the summary and surfaced in the launcher UI. Applies only to the committed copy, never the source. Marked `film_mode_override` in the receipt. See I-4 for the two further limitations (no hash after the rewrite, no duplicate match). When a custom template includes `DD` or `YYYYMMDD`, Film Mode renders day as `01` because Film Mode stores year and month only. The app shows an inline notice on Setup.
+0. Film Mode override, if enabled for this ingest (app-only, off by default, declared once per run: month/year, camera required; film stock, ISO, lens, shot-at-ISO, development notes, scanner, creator, and copyright all optional). Always determines capture-date-source and destination-folder placement for every photo in the batch, RAW included. On-disk EXIF/TIFF metadata is only rewritten into the committed copy for JPEG/TIFF/HEIC/PNG — RAW formats (DNG, CR2, CR3, NEF, ARW, GPR, ORF, RW2, ...) keep their original embedded EXIF; this is a known limitation, tracked via `film_mode.exif_applied_count`/`exif_skipped_count` in the summary and surfaced in the launcher UI. Applies only to the committed copy, never the source. Marked `film_mode_override` in the receipt. See I-4 for the two further limitations (no hash after the rewrite; writable photos do not match as duplicates, while unmodified RAW photos and photo sidecars match normally). When a custom template includes `DD` or `YYYYMMDD`, Film Mode renders day as `01` because Film Mode stores year and month only. The app shows an inline notice on Setup.
 1. EXIF `DateTimeOriginal`
 2. EXIF `CreateDate`
 3. Filesystem `mtime` on source card (marked as fallback in receipt)
@@ -255,6 +256,15 @@ Invariant I-2: final paths are append-only and non-overwriting.
 
 The plan and the commit both check for collisions. The plan reports the expected result. The commit decides the real result, because the library can change between the two steps.
 
+Rules for the plan step (`ADR-012`):
+- The engine probes each candidate's untruncated base path (after media-type folder casing resolution) and its `-1`, `-2`, ... chain up to 100,000 names. It stops at the first missing slot.
+- The probe uses `O_NOFOLLOW` containment and `SF_DATALESS` checks before reading.
+- When path and byte size match, the engine computes live SHA-256 on both the source file and the existing library file (`F_NOCACHE` on the library read when `hardwareVerification` is `true`). A 64 KiB head-probe may reject non-matches early. Accepting a duplicate always requires full-file byte count and SHA-256 equality (`I-5`).
+- Plan-time duplicates match already-existing library files only, never uncommitted files from the same batch.
+- Writable Film Mode photos (JPEG, TIFF, HEIC, or PNG) skip duplicate matching in both plan and commit (`I-4`). Unmodified RAW photos and photo sidecars deduplicate normally.
+- Before finalize, the engine re-checks each plan-skipped library file with `fstatat` (`st_dev`, `st_ino`, `st_size`, `st_mtimespec`). It aborts if a skipped file disappeared or changed during the run.
+- `conflicts_renamed` counts committed renames on real runs, and planned renames on dry runs.
+
 If final path already exists:
 - If existing file hash equals incoming hash:
   - classify as duplicate
@@ -283,6 +293,8 @@ The check re-reads the staged file. It does not re-read the final file after the
 This check catches transfer errors and immediate write corruption at ingest time. It does not prevent, monitor, or repair post-ingest bitrot.
 No user-facing setting can disable or weaken this check, and no stored state can skip it (I-5, `ADR-001`, `ADR-005`).
 
+Plan-time duplicate verification (`ADR-012`): a skipped duplicate is verified by live full-file SHA-256 comparison of source bytes and existing library bytes (`F_NOCACHE` on the library read when `hardwareVerification` is `true`), plus an end-of-run `fstatat` re-check before finalize. On a 100% duplicate rerun, 0 files reach `copy`, and the session still ends `VERIFIED` because every skipped file passed live SHA-256 verification.
+
 Session `VERIFIED` means:
 - every file that reached copy phase passed per-file verification, and
 - commit completed without unhandled errors.
@@ -301,6 +313,9 @@ Failure policy:
   - if the source and destination overlap (Section 11): reject before any write
   - if the chosen path scheme differs from the latest qualifying archive receipt (or `_ingest_receipts/` contains unreadable `.ndjson` receipts): reject a real run before any write unless explicitly overridden for that run (Section 11). Dry runs warn and proceed.
   - if the destination has less free space than the bytes to copy: fail in the `copy` phase before any file is copied. If the app cannot read the free space, it logs a warning and continues.
+- Plan failure:
+  - fail session in phase `plan` (CLI exit code `4`) before creating a staging folder (`I-7`)
+  - these conditions are plan failures: a source file that is a symbolic link, non-regular file, unreadable, or changed size since scan; a destination directory or target path that is a symbolic link (`I-9`); a cloud-evicted (`SF_DATALESS`) destination file; a read error (`EIO`, `EACCES`) on a source or existing library file; cancellation during `plan`
 - Copy failure:
   - fail session, keep staging, keep receipt
   - the first failure stops the copy: files not yet started are not copied. Files that finished remain in staging.
@@ -313,8 +328,10 @@ Failure policy:
   - fail session immediately, do not overwrite, retain staging and receipt for recovery
   - files committed before the failure stay in the library. Files not yet committed stay in staging. The receipt records both groups.
 - Cancel:
-  - the user can cancel a run. The run stops at the next phase, file or chunk boundary (including during both copy and verify) and ends as a failed session with the reason "cancelled".
+  - the user can cancel a run. The run stops at the next phase, file or chunk boundary (including during plan per file and per read buffer, copy, and verify) and ends as a failed session with the reason "cancelled".
   - the code keeps staging and the receipt (I-7). Files already committed stay.
+- Skipped-duplicate re-check failure:
+  - if the end-of-run `fstatat` re-check detects that a plan-skipped library file disappeared or changed during the run, fail the session. The session is never `VERIFIED`.
 - Destination disconnect / disk full / permission errors:
   - fail with explicit phase and path context
   - preserve already-written receipt content
@@ -354,7 +371,8 @@ Receipt is append-only NDJSON. Each event writes immediately and flushes per the
 - `SUMMARY`
 - `SESSION_FINISHED`
 
-The engine also writes these events: `SCAN_PROGRESS`, `SCAN_WARNING`, `SCAN_FILE_LIST`, `VIDEO_METADATA_FALLBACK_USED` and `RECEIPT_PDF_WRITTEN`. A reader must ignore event types it does not know.
+The engine also writes these events: `SCAN_PROGRESS`, `PLAN_PROGRESS`, `SCAN_WARNING`, `SCAN_FILE_LIST`, `VIDEO_METADATA_FALLBACK_USED` and `RECEIPT_PDF_WRITTEN`. A reader must ignore event types it does not know.
+Plan-time `DUPLICATE_SKIPPED` events record `hash_sha256_source` and `duplicate_of_path`. The engine does not emit `FILE_COMMITTED` during `plan`.
 
 `SESSION_STARTED` records `max_parallel_copies`, `destination_medium_type` (`rotational_hdd`, `solid_state`, or `unknown`), and `hardware_verification` (`true` or `false`).
 
@@ -371,6 +389,7 @@ The summary is the data of the `SUMMARY` event.
 - totals by media type (Photos, Videos, Audio)
 - totals by outcome: copied, duplicate_not_copied, conflicts_renamed, errors
 - bytes processed
+- `bytes_checked_existing` (additive field for bytes live-hashed against existing library files during `plan`)
 - applied path scheme as human-readable template string (`path_scheme`). For the 12 v1 schemes, `path_scheme` keeps the exact legacy string. For custom templates, `path_scheme` uses canonical `<dated_template>/<filename> ; <unsorted_template>/<filename>` with `{token}` identifiers.
 - date range
 - camera inventory summary (per-label distribution with file counts, known/unknown file counts)
@@ -381,6 +400,7 @@ The summary is the data of the `SUMMARY` event.
   - written final files
   - move operations staging->final
   - deleted paths (the session staging folder, when the code removed it after a completed run)
+  - `planned_final_files` excludes skipped duplicates
 
 ## 11) Verification and commit pipeline contract
 Execution order is fixed:
@@ -419,7 +439,7 @@ The source and the destination must be different folders with no nesting. The ch
 
 #### Path-scheme preflight
 Before starting a session, the engine inspects `<DEST>/_ingest_receipts/*.ndjson` (ignoring hidden entries such as `._*` AppleDouble files).
-- A receipt counts as library evidence only when `dry_run` is `false` and it proves library impact (`committed > 0`, `duplicate_not_copied > 0`, or a crashed receipt without `SESSION_FINISHED` that contains `FILE_COMMIT_STARTED` or `FILE_COMMITTED`).
+- A receipt counts as library evidence only when `dry_run` is `false` and it proves library impact (`committed > 0`, a completed run with `duplicate_not_copied > 0`, or a crashed receipt without `SESSION_FINISHED` that contains `FILE_COMMIT_STARTED` or `FILE_COMMITTED` with `phase == "commit"` and `executed == true`).
 - The check compares the chosen `path_scheme` string against the latest qualifying receipt only. Receipts sort by `SESSION_STARTED` `timestamp` descending, breaking ties by file modification time then filename.
 - Unreadable `.ndjson` receipts are never treated as empty. Real runs fail preflight unless overridden. Dry runs warn and proceed.
 - A rejected real run writes nothing: no receipt, no staging folder, and no change to the source (`I-9`).
@@ -432,14 +452,14 @@ Before starting a session, the engine inspects `<DEST>/_ingest_receipts/*.ndjson
 #### Dry run
 A dry run does the scan and the plan, and it stops.
 - It writes only the receipt, and the PDF summary when enabled (always in the app; with `--pdf` in the CLI). It creates no staging folder, no library folder and no library file. The receipt events for copy, verify and commit have `executed: false`.
-- The plan marks duplicates and renames conflicts against the files that already exist in the destination.
+- The plan marks duplicates and renames conflicts against the files that already exist in the destination. Dry runs perform live-hash duplicate checks during `plan` (`ADR-012`), and the CLI writes progress to `stderr` so `--json` on `stdout` stays valid.
 - The final status is `completed`. The status label is `DRY RUN (scan+plan)`. It is never `VERIFIED`.
 - The counts for copied, verified and committed are 0. `verified_ok` is false. The idempotency classification is `dry_run_not_applicable`.
 
 #### Crash and restart
 If the process stops without finishing (a crash or a kill), the receipt has no `SESSION_FINISHED` event, and the staging folder stays.
 - The app does not resume a session. It does not remove old staging folders. It keeps them untouched until the user removes them.
-- The next run is a new session with a new `SessionID`. It scans, copies and verifies everything again (I-5, `ADR-001`). Files that an earlier run already committed are classified as duplicates.
+- The next run is a new session with a new `SessionID`. It scans and verifies everything again by live SHA-256 (I-5, `ADR-001`, `ADR-012`). Files that an earlier run already committed match by live hash in plan and are skipped without re-copying. Uncommitted files copy to staging, verify, and commit.
 - A run of the same card after a completed run commits no new files, and its idempotency classification is `idempotent_rerun`.
 
 #### Command-surface note
@@ -481,6 +501,7 @@ This spec explicitly covers:
 | Overlap preflight | 11 | `scripts/e2e-overlap-preflight-test.sh` |
 | Path-scheme preflight | 9, 10, 11 | `Tests/FyluroEngineTests/IngestSimulationTests.swift`, `scripts/e2e-path-scheme-preflight-test.sh` |
 | Custom folder schemes (`ST-20`, `ADR-011`) | 4, 5, 10, 11 | `FolderTemplate` property tests, `Tests/FyluroEngineTests/IngestSimulationTests.swift`, `LauncherAppE2E*` |
+| Live-hash pre-copy duplicate skip (`ST-25`, `ADR-012`) | 3, 7, 8, 9, 10, 11 | `Tests/FyluroEngineTests/IngestSimulationTests.swift`, E2E scripts (Slice 2) |
 | Symbolic links | 5 | `scripts/e2e-symlink-skip-test.sh` |
 | Unreadable source file | 5 | `scripts/e2e-unreadable-source-test.sh` |
 | Unicode normalization | 7 | `scripts/e2e-unicode-normalization-test.sh` |

@@ -46,6 +46,7 @@ See [stories.md](stories.md) for parked ideas, backlog links, and closed stories
 | ST-23 | Interactive app UI automation and gated dev hooks | `done` | No |
 | ST-20 | Custom path engine and preset templates | `done` | No |
 | ST-24 | Path-scheme mismatch preflight guard and local per-folder cache | `done` | No |
+| ST-25 | Live-hash pre-copy duplicate skip (incremental ingest) | `in-progress` | No (Q1 to Q4 confirmed; Slice 1 done) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No |
 

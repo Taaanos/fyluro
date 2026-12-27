@@ -20,5 +20,5 @@ Users who offload cards daily without clearing them see Fyluro re-copy and re-ve
 
 ## Consequences
 
-- Repeat offloads from unemptied cards re-copy and re-verify every file. This is accepted safe behavior.
+- Repeat offloads from unemptied cards previously re-copied and re-verified every file. Updated by [ADR-012](012-live-hash-pre-copy-duplicate-skip.md) (2026-12-27): repeat offloads may skip staging and copying only after live SHA-256 verification of both the source file and the existing library file (never from stored state).
 - Address slow-run perception by making progress and verified byte counts visible, not by skipping checks.

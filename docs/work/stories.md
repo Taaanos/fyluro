@@ -24,6 +24,8 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after `ADR-003`) | [Below](#st-14-receipt-write-batching-for-post-phase-bursts) |
 | ST-23 | Interactive app UI automation and gated dev hooks | `done` | No | [Below](#completed-stories) |
 | ST-24 | Path-scheme mismatch preflight guard and local per-folder cache | `done` | No | [path-scheme-mismatch-guard.md](stories/path-scheme-mismatch-guard.md) |
+| ST-25 | Live-hash pre-copy duplicate skip (incremental ingest) | `in-progress` | No (Q1 to Q4 confirmed; Slice 1 done) | [live-hash-pre-copy-duplicate-skip.md](stories/live-hash-pre-copy-duplicate-skip.md) |
+| ST-26 | Standalone read-only archive verification (scrub from receipts) | `parked` | Yes (CLI vs app surface) | [Below](#st-26-standalone-read-only-archive-verification-scrub-from-receipts) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No | [Below](#completed-stories) |
 | ST-17 | GitHub Actions CI and E2E test pipeline | `parked` | No (solo dev; revisit for PRs) | [Below](#st-17-github-actions-ci-and-e2e-test-pipeline) |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No | [Below](#completed-stories) |
@@ -106,6 +108,22 @@ Evaluate the remaining cost of the post-phase loops (`FILE_COPIED`, `FILE_VERIFY
 
 **Next step:**
 Benchmark a 5,000-file ingest after `ADR-003` and decide whether burst `write()` batching is needed.
+
+---
+
+### ST-25. Live-hash pre-copy duplicate skip (incremental ingest)
+
+- **Status:** `in-progress` (Slice 1 done on 2026-12-27; ready for Slice 1.5)
+- **Type:** Behavior and performance change (`ADR-012` and `ROL-6` updated in Slice 1)
+- **Spec / Invariants:** I-1 to I-10, ROL-6 Sections 1, 3, 5, 7, 8, 9, 10, 11, and 12, `ADR-001`, `ADR-005`, `ADR-008`, `ADR-009`, `ADR-010`, `ADR-012`
+- **Detail file:** [live-hash-pre-copy-duplicate-skip.md](stories/live-hash-pre-copy-duplicate-skip.md)
+
+**Goal:**
+Skip staging and verifying files that already exist in the destination library with matching live SHA-256 hashes.
+This removes wasted staging writes and lowers required free space on incremental card offloads without weakening `I-1` to `I-10`.
+
+**Next step:**
+Start Slice 1.5 (latent plumbing fixes and Film Mode alignment), then Slice 2.
 
 ---
 
@@ -263,7 +281,8 @@ Decide the Settings tab placement, warning copy, and whether the setting is app-
 Evaluate incremental speed options that keep HDD and SSD wear equal or lower: live-hash pre-copy duplicate checks against the final library (Option 0, zero integrity loss), OS-cached verification (Option 1, `ST-18`), sampled physical read-back on large files (Option 2), metadata duplicate skips (Option 3), and size-only verification (Option 4).
 
 **Next step:**
-Review the preliminary research in [incremental-speed-and-integrity-options.md](stories/incremental-speed-and-integrity-options.md) when speed work is prioritized, and decide whether to split Option 0 into its own ticket.
+Option 0 is now tracked in [ST-25](stories/live-hash-pre-copy-duplicate-skip.md).
+Keep the remaining options in [incremental-speed-and-integrity-options.md](stories/incremental-speed-and-integrity-options.md) parked until speed-vs-integrity trade-offs are revisited.
 
 ---
 
@@ -318,6 +337,29 @@ Preserve useful macOS Finder metadata when organizing local Mac folders into a l
 
 **Next step:**
 Confirm the attribute allowlist, exFAT behavior, and duplicate-tag rule when local Mac folder organization (`ST-21`) starts.
+
+---
+
+### ST-26. Standalone read-only archive verification (scrub from receipts)
+
+- **Status:** `parked` (added 2026-12-27)
+- **Type:** New read-only workflow (CLI and/or app)
+- **Spec / Invariants:** I-2, I-5, I-9, ROL-6 Sections 3 and 10, `ADR-001`, `ADR-005`
+- **Related:** [live-hash-pre-copy-duplicate-skip.md](stories/live-hash-pre-copy-duplicate-skip.md) (`ST-25`)
+
+**Goal:**
+Let users verify an existing destination archive months after formatting the source card.
+Re-read committed library files and compare their live SHA-256 hashes against `final_path`, `bytes`, and `hash_sha256_source` in `_ingest_receipts/*.ndjson`.
+
+**Design notes:**
+- Acts like an ASC MHL verify pass or a user-space ZFS scrub.
+- Never modifies library files (`I-2`, `I-9`).
+- Uses `F_NOCACHE` so reads test physical storage instead of OS RAM cache (`ADR-005`).
+- Reports missing files, size changes, and hash mismatches clearly.
+- Receipts remain forensic records and never let a future ingest skip verification (`I-5`).
+
+**Next step:**
+Decide whether this workflow ships in the CLI first, the app first, or both.
 
 ---
 
