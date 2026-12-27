@@ -302,120 +302,14 @@ extension IngestSession {
             ], flushPolicy: .deferred)
         }
 
-        var copyJobs: [StagingCopyEngine.FileJob] = []
-        var sourceDatesByPath: [String: (modificationDate: Date, creationDate: Date?)] = [:]
-
-        for planned in plan.files {
-            if planned.collisionResolved {
-                state.outcomeTotals.conflictsRenamed += 1
-                try receiptWriter.append(eventType: .conflictRenamed, phase: .plan, data: [
-                    "path": planned.candidate.relativePath,
-                    "source_path": planned.candidate.absolutePath,
-                    "final_path": planned.finalPath,
-                    "collision_suffix": planned.collisionSuffix ?? 0,
-                    "status": "planned",
-                ], flushPolicy: .deferred)
-            }
-
-            switch planned.disposition {
-            case .duplicateNotCopied:
-                state.outcomeTotals.duplicateNotCopied += 1
-                state.touchedPaths.addPlannedFinalFile(planned.finalPath)
-
-                try receiptWriter.append(eventType: .duplicateSkipped, phase: .plan, data: [
-                    "path": planned.candidate.relativePath,
-                    "source_path": planned.candidate.absolutePath,
-                    "final_path": planned.finalPath,
-                    "duplicate_of_path": planned.duplicateOfPath ?? planned.finalPath,
-                    "outcome": planned.disposition.rawValue,
-                ], flushPolicy: .deferred)
-
-                try receiptWriter.append(eventType: .fileCommitted, phase: .plan, data: [
-                    "path": planned.candidate.relativePath,
-                    "source_path": planned.candidate.absolutePath,
-                    "final_path": planned.finalPath,
-                    "outcome": planned.disposition.rawValue,
-                    "status": "skipped_duplicate",
-                    "executed": false,
-                ], flushPolicy: .deferred)
-            case .stageAndCommit:
-                state.outcomeTotals.plannedStageAndCommit += 1
-                guard let stagingPath = planned.stagingPath else {
-                    continue
-                }
-
-                state.touchedPaths.addPlannedStagingFile(stagingPath)
-                state.touchedPaths.addPlannedFinalFile(planned.finalPath)
-                state.touchedPaths.addPlannedMove(from: stagingPath, to: planned.finalPath)
-
-                copyJobs.append(StagingCopyEngine.FileJob(
-                    relativePath: planned.candidate.relativePath,
-                    sourcePath: planned.candidate.absolutePath,
-                    stagingPath: stagingPath,
-                    finalPath: planned.finalPath,
-                    expectedBytes: planned.candidate.sizeBytes
-                ))
-                sourceDatesByPath[planned.candidate.absolutePath] = (
-                    modificationDate: planned.candidate.mtime,
-                    creationDate: planned.candidate.creationDate
-                )
-
-                if context.dryRun {
-                    try receiptWriter.append(eventType: .fileCopyStarted, phase: .copy, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "final_path": planned.finalPath,
-                        "status": "planned",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-
-                    try receiptWriter.append(eventType: .fileCopied, phase: .copy, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "final_path": planned.finalPath,
-                        "outcome": "planned_for_copy",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-
-                    try receiptWriter.append(eventType: .fileVerifyStarted, phase: .verify, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "status": "planned",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-
-                    try receiptWriter.append(eventType: .fileVerified, phase: .verify, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "outcome": "pending",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-
-                    try receiptWriter.append(eventType: .fileCommitStarted, phase: .commit, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "final_path": planned.finalPath,
-                        "status": "planned",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-
-                    try receiptWriter.append(eventType: .fileCommitted, phase: .commit, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "final_path": planned.finalPath,
-                        "outcome": planned.disposition.rawValue,
-                        "status": "planned",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-                }
-            }
-        }
+        let processed = try processPlannedFiles(
+            plan,
+            context: context,
+            state: &state,
+            receiptWriter: receiptWriter
+        )
+        let copyJobs = processed.copyJobs
+        let sourceDatesByPath = processed.sourceDatesByPath
 
         state.phaseTimings.finish(.plan)
 
@@ -783,16 +677,25 @@ extension IngestSession {
                 )
             }
 
+            let planned = scanPlan.plannedBySourcePath[result.sourcePath]
+            let skipDuplicateCheck = planned.map {
+                FilmModeEligibility.shouldBypassDuplicateCheck(
+                    filmModeActive: context.filmModeOverride != nil,
+                    candidate: $0.candidate
+                )
+            } ?? false
+
             commitJobs.append(StagingCommitEngine.FileJob(
                 relativePath: result.relativePath,
                 sourcePath: result.sourcePath,
                 stagingPath: result.stagingPath,
                 plannedFinalPath: result.finalPath,
-                plannedCollisionSuffix: scanPlan.plannedBySourcePath[result.sourcePath]?.collisionSuffix,
+                plannedCollisionSuffix: planned?.collisionSuffix,
                 bytesCopied: result.bytesCopied,
                 sourceHashSHA256: result.sourceHashSHA256,
                 sourceModificationDate: sourceDates.modificationDate,
-                sourceCreationDate: sourceDates.creationDate
+                sourceCreationDate: sourceDates.creationDate,
+                skipDuplicateCheck: skipDuplicateCheck
             ))
         }
 
@@ -826,7 +729,8 @@ extension IngestSession {
         let commitEngine = StagingCommitEngine(
             destinationRoot: context.destinationURL,
             configuration: StagingCommitEngine.Configuration(
-                resolveStandaloneMediaTypeDirectory: context.resolveStandaloneMediaTypeDirectory
+                resolveStandaloneMediaTypeDirectory: context.resolveStandaloneMediaTypeDirectory,
+                hardwareVerification: context.hardwareVerification
             ),
             onBeforeMove: { [weak self] job, _ in
                 if self?.isCancelled == true {
@@ -934,5 +838,127 @@ extension IngestSession {
             "duplicate_not_copied_count": String(state.outcomeTotals.duplicateNotCopied),
             "conflicts_renamed_count": String(state.outcomeTotals.conflictsRenamed),
         ])
+    }
+
+    func processPlannedFiles(
+        _ plan: DestinationPathPlanner.Plan,
+        context: IngestSessionContext,
+        state: inout IngestSessionState,
+        receiptWriter: ReceiptWriter
+    ) throws -> (copyJobs: [StagingCopyEngine.FileJob], sourceDatesByPath: [String: (modificationDate: Date, creationDate: Date?)]) {
+        var copyJobs: [StagingCopyEngine.FileJob] = []
+        var sourceDatesByPath: [String: (modificationDate: Date, creationDate: Date?)] = [:]
+
+        for planned in plan.files {
+            if planned.collisionResolved {
+                // On real runs conflicts_renamed is counted from committed results in appendCommitResults
+                // to avoid double-counting or counting aborted runs (ROL-6 Section 7, ADR-012).
+                if context.dryRun {
+                    state.outcomeTotals.conflictsRenamed += 1
+                }
+                try receiptWriter.append(eventType: .conflictRenamed, phase: .plan, data: [
+                    "path": planned.candidate.relativePath,
+                    "source_path": planned.candidate.absolutePath,
+                    "final_path": planned.finalPath,
+                    "collision_suffix": planned.collisionSuffix ?? 0,
+                    "status": "planned",
+                ], flushPolicy: .deferred)
+            }
+
+            switch planned.disposition {
+            case .duplicateNotCopied:
+                state.outcomeTotals.duplicateNotCopied += 1
+
+                var duplicateData: [String: Any] = [
+                    "path": planned.candidate.relativePath,
+                    "source_path": planned.candidate.absolutePath,
+                    "final_path": planned.finalPath,
+                    "duplicate_of_path": planned.duplicateOfPath ?? planned.finalPath,
+                    "outcome": planned.disposition.rawValue,
+                ]
+                if let sourceHash = planned.sourceHash {
+                    duplicateData["hash_sha256_source"] = sourceHash
+                }
+                try receiptWriter.append(eventType: .duplicateSkipped, phase: .plan, data: duplicateData, flushPolicy: .deferred)
+            case .stageAndCommit:
+                state.outcomeTotals.plannedStageAndCommit += 1
+                guard let stagingPath = planned.stagingPath else {
+                    continue
+                }
+
+                state.touchedPaths.addPlannedStagingFile(stagingPath)
+                state.touchedPaths.addPlannedFinalFile(planned.finalPath)
+                state.touchedPaths.addPlannedMove(from: stagingPath, to: planned.finalPath)
+
+                copyJobs.append(StagingCopyEngine.FileJob(
+                    relativePath: planned.candidate.relativePath,
+                    sourcePath: planned.candidate.absolutePath,
+                    stagingPath: stagingPath,
+                    finalPath: planned.finalPath,
+                    expectedBytes: planned.candidate.sizeBytes
+                ))
+                sourceDatesByPath[planned.candidate.absolutePath] = (
+                    modificationDate: planned.candidate.mtime,
+                    creationDate: planned.candidate.creationDate
+                )
+
+                if context.dryRun {
+                    try receiptWriter.append(eventType: .fileCopyStarted, phase: .copy, data: [
+                        "path": planned.candidate.relativePath,
+                        "source_path": planned.candidate.absolutePath,
+                        "staging_path": stagingPath,
+                        "final_path": planned.finalPath,
+                        "status": "planned",
+                        "executed": false,
+                    ], flushPolicy: .deferred)
+
+                    try receiptWriter.append(eventType: .fileCopied, phase: .copy, data: [
+                        "path": planned.candidate.relativePath,
+                        "source_path": planned.candidate.absolutePath,
+                        "staging_path": stagingPath,
+                        "final_path": planned.finalPath,
+                        "outcome": "planned_for_copy",
+                        "executed": false,
+                    ], flushPolicy: .deferred)
+
+                    try receiptWriter.append(eventType: .fileVerifyStarted, phase: .verify, data: [
+                        "path": planned.candidate.relativePath,
+                        "source_path": planned.candidate.absolutePath,
+                        "staging_path": stagingPath,
+                        "status": "planned",
+                        "executed": false,
+                    ], flushPolicy: .deferred)
+
+                    try receiptWriter.append(eventType: .fileVerified, phase: .verify, data: [
+                        "path": planned.candidate.relativePath,
+                        "source_path": planned.candidate.absolutePath,
+                        "staging_path": stagingPath,
+                        "outcome": "pending",
+                        "executed": false,
+                    ], flushPolicy: .deferred)
+
+                    try receiptWriter.append(eventType: .fileCommitStarted, phase: .commit, data: [
+                        "path": planned.candidate.relativePath,
+                        "source_path": planned.candidate.absolutePath,
+                        "staging_path": stagingPath,
+                        "final_path": planned.finalPath,
+                        "status": "planned",
+                        "executed": false,
+                    ], flushPolicy: .deferred)
+
+                    try receiptWriter.append(eventType: .fileCommitted, phase: .commit, data: [
+                        "path": planned.candidate.relativePath,
+                        "source_path": planned.candidate.absolutePath,
+                        "staging_path": stagingPath,
+                        "final_path": planned.finalPath,
+                        "outcome": planned.disposition.rawValue,
+                        "status": "planned",
+                        "executed": false,
+                    ], flushPolicy: .deferred)
+                }
+            }
+        }
+
+        return (copyJobs: copyJobs, sourceDatesByPath: sourceDatesByPath)
     }
 }

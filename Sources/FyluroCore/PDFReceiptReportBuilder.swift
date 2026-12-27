@@ -278,13 +278,18 @@ public struct PDFReceiptReportBuilder {
         }
 
         let allOutcomes = perFileOutcomeEntries.map { entry in
-            PlannedFile(
+            let outcome = stringValue(entry["outcome"])
+            let hasCollisionSuffix = entry["collision_suffix"] != nil && !(entry["collision_suffix"] is NSNull)
+            let collisionRenamed = hasCollisionSuffix
+                && outcome != "duplicate_not_copied"
+                && (input.dryRun || outcome == "committed")
+            return PlannedFile(
                 mediaType: stringValue(entry["media_type"]),
-                outcome: stringValue(entry["outcome"]),
+                outcome: outcome,
                 executed: boolValue(entry["executed"]),
                 path: stringValue(entry["path"]),
                 finalPath: stringValue(entry["final_path"]),
-                collisionRenamed: entry["collision_suffix"] != nil,
+                collisionRenamed: collisionRenamed,
                 isSidecar: isSidecar(entry)
             )
         }

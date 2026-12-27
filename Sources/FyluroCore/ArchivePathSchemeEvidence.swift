@@ -177,8 +177,11 @@ public enum ReceiptPathSchemeParser {
 
         var sawCommitEvent = false
         var sawSummary = false
-        var summaryImpact = false
+        var summaryCommitted = 0
+        var summaryDuplicateNotCopied = 0
+        var summaryStatus: String?
         var sawSessionFinished = false
+        var finishedStatus: String?
 
         if lines.count > 1 {
             let lastIndex = lines.count - 1
@@ -205,16 +208,21 @@ public enum ReceiptPathSchemeParser {
                 }
 
                 if eventType == "FILE_COMMIT_STARTED" || eventType == "FILE_COMMITTED" {
-                    sawCommitEvent = true
+                    let phase = dictionary["phase"] as? String
+                    let executed = strictBool((dictionary["data"] as? [String: Any])?["executed"])
+                    if phase == "commit" && executed == true {
+                        sawCommitEvent = true
+                    }
                 } else if eventType == "SUMMARY",
                           let data = dictionary["data"] as? [String: Any],
                           let totals = data["totals_by_outcome"] as? [String: Any] {
-                    let committed = strictInt(totals["committed"]) ?? 0
-                    let duplicateNotCopied = strictInt(totals["duplicate_not_copied"]) ?? 0
-                    summaryImpact = committed > 0 || duplicateNotCopied > 0
+                    summaryCommitted = strictInt(totals["committed"]) ?? 0
+                    summaryDuplicateNotCopied = strictInt(totals["duplicate_not_copied"]) ?? 0
+                    summaryStatus = data["status"] as? String
                     sawSummary = true
                 } else if eventType == "SESSION_FINISHED" {
                     sawSessionFinished = true
+                    finishedStatus = (dictionary["data"] as? [String: Any])?["status"] as? String
                 }
             }
         }
@@ -225,6 +233,14 @@ public enum ReceiptPathSchemeParser {
                 crashedWithCommit: false
             ))
         }
+
+        let isCompleted: Bool
+        if let finishedStatus {
+            isCompleted = finishedStatus == "completed" && (summaryStatus == nil || summaryStatus == "completed")
+        } else {
+            isCompleted = summaryStatus == "completed"
+        }
+        let summaryImpact = summaryCommitted > 0 || (isCompleted && summaryDuplicateNotCopied > 0)
 
         let crashedWithCommit = !sawSessionFinished && sawCommitEvent
         let qualifies: Bool

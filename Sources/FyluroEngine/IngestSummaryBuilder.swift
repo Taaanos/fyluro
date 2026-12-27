@@ -61,8 +61,7 @@ extension IngestSession {
                 payload["staging_path"] = commitResult.stagingPath
                 if commitResult.disposition == .duplicateNotCopied {
                     payload["duplicate_of_path"] = commitResult.finalPath
-                }
-                if let collisionSuffix = commitResult.collisionSuffix {
+                } else if let collisionSuffix = commitResult.collisionSuffix {
                     payload["collision_suffix"] = collisionSuffix
                 }
                 return payload

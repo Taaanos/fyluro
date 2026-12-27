@@ -540,6 +540,152 @@ final class StagingCommitEngineTests: XCTestCase {
         }
     }
 
+    func testCommitPreservesPlannedCollisionSuffixWhenSuffixedPathDoesNotExistYet() throws {
+        let bytes = Data("within-batch-collision-second".utf8)
+        let stagingPath = try writeFile(path: "_ingest_staging/session-suffix/IMG_0001-1.JPG", bytes: bytes)
+        let plannedFinalPath = tempRoot
+            .appendingPathComponent("2026/202603/cam/Photos/IMG_0001-1.JPG", isDirectory: false)
+            .path
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/101/IMG_0001.JPG",
+            sourcePath: "/source/DCIM/101/IMG_0001.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: plannedFinalPath,
+            plannedCollisionSuffix: 1,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        let result = try XCTUnwrap(
+            try StagingCommitEngine(destinationRoot: tempRoot).commit(files: [job]).first
+        )
+        XCTAssertEqual(result.disposition, .committed)
+        XCTAssertEqual(result.finalPath, plannedFinalPath)
+        XCTAssertTrue(result.collisionResolved)
+        XCTAssertEqual(result.collisionSuffix, 1)
+    }
+
+    func testCommitSkipDuplicateCheckCommitsToSuffixAndStillRejectsSymlinks() throws {
+        let libraryRoot = tempRoot.appendingPathComponent("library", isDirectory: true)
+        let bytes = Data("identical-film-photo".utf8)
+        let existingPath = try writeFile(path: "library/1998/199807/pentax/Photos/IMG_0001.JPG", bytes: bytes)
+        let stagingPath = try writeFile(path: "library/_ingest_staging/session-film/IMG_0001.JPG", bytes: bytes)
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0001.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0001.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: existingPath,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes),
+            skipDuplicateCheck: true
+        )
+
+        let result = try XCTUnwrap(
+            try StagingCommitEngine(destinationRoot: libraryRoot).commit(files: [job]).first
+        )
+        XCTAssertEqual(result.disposition, .committed)
+        XCTAssertEqual(
+            result.finalPath,
+            libraryRoot.appendingPathComponent("1998/199807/pentax/Photos/IMG_0001-1.JPG").path
+        )
+        XCTAssertTrue(result.collisionResolved)
+        XCTAssertEqual(result.collisionSuffix, 1)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: existingPath)), bytes)
+
+        // Symlinks must still be rejected even when skipDuplicateCheck is true (I-9).
+        let symlinkPath = libraryRoot.appendingPathComponent("1998/199807/pentax/Photos/SYM.JPG").path
+        try FileManager.default.createSymbolicLink(atPath: symlinkPath, withDestinationPath: existingPath)
+        let symlinkStaging = try writeFile(path: "library/_ingest_staging/session-film/SYM.JPG", bytes: bytes)
+        let symlinkJob = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/SYM.JPG",
+            sourcePath: "/source/DCIM/100/SYM.JPG",
+            stagingPath: symlinkStaging,
+            plannedFinalPath: symlinkPath,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes),
+            skipDuplicateCheck: true
+        )
+        XCTAssertThrowsError(try StagingCommitEngine(destinationRoot: libraryRoot).commit(files: [symlinkJob])) { error in
+            guard case StagingCommitEngine.EngineError.runFailed(_, _, let failure) = error else {
+                return XCTFail("Expected runFailed, got \(error)")
+            }
+            XCTAssertTrue(failure.message.contains("symbolic link"))
+        }
+    }
+
+    func testCommitDuplicateMatchingPlannedSuffixIsNotMarkedCollisionResolved() throws {
+        let bytes = Data("duplicate-at-suffix-1".utf8)
+        _ = try writeFile(path: "2026/202603/cam/Photos/IMG_0001.JPG", bytes: Data("different-base".utf8))
+        let existingOne = try writeFile(path: "2026/202603/cam/Photos/IMG_0001-1.JPG", bytes: bytes)
+        let stagingPath = try writeFile(path: "_ingest_staging/session-dup-1/IMG_0001-1.JPG", bytes: bytes)
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0001.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0001.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: existingOne,
+            plannedCollisionSuffix: 1,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        let result = try XCTUnwrap(
+            try StagingCommitEngine(destinationRoot: tempRoot).commit(files: [job]).first
+        )
+        XCTAssertEqual(result.disposition, .duplicateNotCopied)
+        XCTAssertEqual(result.finalPath, existingOne)
+        XCTAssertFalse(result.collisionResolved)
+        XCTAssertEqual(result.collisionSuffix, 1)
+    }
+
+    func testCommitFailsFastOnDatalessExistingFileAndRespectsHardwareVerificationFlag() throws {
+        let bytes = Data("existing-library-bytes".utf8)
+        let existingPath = try writeFile(path: "2026/202603/cam/Photos/IMG_0009.JPG", bytes: bytes)
+        let stagingA = try writeFile(path: "_ingest_staging/session-dl/A.JPG", bytes: bytes)
+
+        var datalessHooks = SafeDestinationFileOpener.Hooks.system
+        datalessHooks.isDataless = { _ in true }
+        let jobA = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0009.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0009.JPG",
+            stagingPath: stagingA,
+            plannedFinalPath: existingPath,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+        XCTAssertThrowsError(
+            try StagingCommitEngine(destinationRoot: tempRoot, fileOpenerHooks: datalessHooks).commit(files: [jobA])
+        ) { error in
+            guard case StagingCommitEngine.EngineError.runFailed(_, _, let failure) = error else {
+                return XCTFail("Expected runFailed, got \(error)")
+            }
+            XCTAssertTrue(failure.message.contains("SF_DATALESS"))
+        }
+
+        var cacheCalls = 0
+        var cacheHooks = SafeDestinationFileOpener.Hooks.system
+        cacheHooks.disableOSCache = { _ in
+            cacheCalls += 1
+            return 0
+        }
+
+        _ = try StagingCommitEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(hardwareVerification: true),
+            fileOpenerHooks: cacheHooks
+        ).commit(files: [jobA])
+        XCTAssertEqual(cacheCalls, 1)
+
+        _ = try StagingCommitEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(hardwareVerification: false),
+            fileOpenerHooks: cacheHooks
+        ).commit(files: [jobA])
+        XCTAssertEqual(cacheCalls, 1)
+    }
+
     @discardableResult
     private func writeFile(path: String, bytes: Data) throws -> String {
         let fileURL = tempRoot.appendingPathComponent(path, isDirectory: false)

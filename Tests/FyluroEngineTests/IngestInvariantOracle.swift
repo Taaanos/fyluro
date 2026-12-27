@@ -154,10 +154,6 @@ enum IngestInvariantOracle {
         let expectedSymlinkTargetsOutsideSource: Set<String>
     }
 
-    private static let filmModeRewritablePhotoExtensions: Set<String> = [
-        "jpg", "jpeg", "tif", "tiff", "heic", "heif", "png",
-    ]
-
     static func verify(
         _ ctx: RunContext,
         file: StaticString = #filePath,
@@ -504,10 +500,11 @@ enum IngestInvariantOracle {
                 continue
             }
 
-            let ext = (finalRel as NSString).pathExtension.lowercased()
-            let filmModeMayRewrite = ctx.request.filmModeOverride != nil
-                && filmModeRewritablePhotoExtensions.contains(ext)
-                && !MediaSidecarSupport.transferExtensions.contains(ext)
+            let filmModeMayRewrite = FilmModeEligibility.shouldBypassDuplicateCheck(
+                filmModeActive: ctx.request.filmModeOverride != nil,
+                mediaType: .photo,
+                relativePath: finalRel
+            )
 
             if !filmModeMayRewrite {
                 XCTAssertEqual(
@@ -709,8 +706,50 @@ enum IngestInvariantOracle {
                 let duplicatesInOutcomes = perFileOutcomes.filter { ($0["outcome"] as? String) == "duplicate_not_copied" }.count
                 XCTAssertEqual(committedInOutcomes, ctx.result.counts.committed, "\(tag) I-6: per_file_outcomes committed mismatch with totals_by_outcome", file: file, line: line)
                 XCTAssertEqual(duplicatesInOutcomes, ctx.result.counts.duplicateNotCopied, "\(tag) I-6: per_file_outcomes duplicate mismatch with totals_by_outcome", file: file, line: line)
+
+                let renamedInOutcomes = perFileOutcomes.filter { entry in
+                    let hasSuffix = entry["collision_suffix"] != nil && !(entry["collision_suffix"] is NSNull)
+                    let outcome = entry["outcome"] as? String
+                    if ctx.request.dryRun {
+                        return hasSuffix && outcome != "duplicate_not_copied"
+                    }
+                    return hasSuffix && outcome == "committed"
+                }.count
+                XCTAssertEqual(
+                    renamedInOutcomes,
+                    ctx.result.counts.conflictsRenamed,
+                    "\(tag) I-6: per_file_outcomes renamed count mismatch with totals_by_outcome.conflicts_renamed",
+                    file: file,
+                    line: line
+                )
             } else {
                 XCTFail("\(tag) I-6 violated: SUMMARY missing per_file_outcomes", file: file, line: line)
+            }
+
+            let planTimeCommittedEvents = allEvents.filter {
+                $0.eventType == "FILE_COMMITTED" && $0.phase == "plan"
+            }
+            XCTAssertTrue(
+                planTimeCommittedEvents.isEmpty,
+                "\(tag) I-6 violated: found plan-time FILE_COMMITTED events (count=\(planTimeCommittedEvents.count))",
+                file: file,
+                line: line
+            )
+
+            let planSkippedFinalPaths = Set(
+                allEvents
+                    .filter { $0.eventType == "DUPLICATE_SKIPPED" && $0.phase == "plan" }
+                    .compactMap { $0.data["final_path"] as? String }
+            )
+            if let touched = summaryEvent?.data["touched_paths"] as? [String: Any],
+               let plannedFinalFiles = touched["planned_final_files"] as? [String] {
+                let leakedDuplicates = planSkippedFinalPaths.intersection(plannedFinalFiles)
+                XCTAssertTrue(
+                    leakedDuplicates.isEmpty,
+                    "\(tag) I-6 violated: skipped duplicates leaked into touched_paths.planned_final_files: \(leakedDuplicates.sorted())",
+                    file: file,
+                    line: line
+                )
             }
 
             if let filmMode = summaryEvent?.data["film_mode"] as? [String: Any] {

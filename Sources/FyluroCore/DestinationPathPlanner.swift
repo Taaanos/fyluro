@@ -20,17 +20,20 @@ public struct DestinationPathPlanner: Sendable {
         public let cameraLabel: String
         public let sourceHash: String?
         public let photoCompressionBucketOverride: PhotoCompressionBucket?
+        public let skipDuplicateCheck: Bool
 
         public init(
             candidate: MediaCandidate,
             cameraLabel: String,
             sourceHash: String? = nil,
-            photoCompressionBucketOverride: PhotoCompressionBucket? = nil
+            photoCompressionBucketOverride: PhotoCompressionBucket? = nil,
+            skipDuplicateCheck: Bool = false
         ) {
             self.candidate = candidate
             self.cameraLabel = cameraLabel
             self.sourceHash = sourceHash
             self.photoCompressionBucketOverride = photoCompressionBucketOverride
+            self.skipDuplicateCheck = skipDuplicateCheck
         }
     }
 
@@ -71,16 +74,21 @@ public struct DestinationPathPlanner: Sendable {
         files: [SourceFile],
         existingFinalFiles: [String: String?] = [:]
     ) -> Plan {
-        var occupiedByHash: [String: String?] = [:]
-        var occupiedPathByLookupKey: [String: String] = [:]
-        for (path, hash) in existingFinalFiles {
+        // Keep already-existing library occupancy separate from same-batch occupancy
+        // so uncommitted files from the current batch never mark each other as duplicates (I-2, ADR-012).
+        var existingLibraryHashByPath: [String: String?] = [:]
+        var existingLibraryPathByLookupKey: [String: String] = [:]
+        for path in existingFinalFiles.keys.sorted() {
+            let hash = existingFinalFiles[path] ?? nil
             let normalizedPath = normalizePath(path)
             let lookupKey = pathLookupKey(normalizedPath)
-            if occupiedPathByLookupKey[lookupKey] == nil {
-                occupiedByHash[normalizedPath] = hash
-                occupiedPathByLookupKey[lookupKey] = normalizedPath
+            if existingLibraryPathByLookupKey[lookupKey] == nil {
+                existingLibraryHashByPath[normalizedPath] = hash
+                existingLibraryPathByLookupKey[lookupKey] = normalizedPath
             }
         }
+        let knownExistingLibraryPaths = Array(existingLibraryHashByPath.keys)
+        var inBatchPathByLookupKey: [String: String] = [:]
         var planned: [PlannedFile] = []
         var directories: Set<String> = []
         var mediaTypeFolderCache: [String: String] = [:]
@@ -120,7 +128,7 @@ public struct DestinationPathPlanner: Sendable {
                     let resolvedFolder = mediaTypeDirectoryResolver.directoryName(
                         for: mediaType,
                         parentDirectory: parentURL,
-                        knownFilePaths: Array(occupiedByHash.keys)
+                        knownFilePaths: knownExistingLibraryPaths
                     )
                     mediaTypeFolderCache[mediaTypeFolderKey] = resolvedFolder
                     return resolvedFolder
@@ -142,8 +150,10 @@ public struct DestinationPathPlanner: Sendable {
             let resolved = resolveFinalPath(
                 basePath: baseFinalPath,
                 sourceHash: file.sourceHash,
-                occupiedByHash: occupiedByHash,
-                occupiedPathByLookupKey: occupiedPathByLookupKey
+                skipDuplicateCheck: file.skipDuplicateCheck,
+                existingLibraryHashByPath: existingLibraryHashByPath,
+                existingLibraryPathByLookupKey: existingLibraryPathByLookupKey,
+                inBatchPathByLookupKey: inBatchPathByLookupKey
             )
 
             switch resolved.kind {
@@ -169,8 +179,7 @@ public struct DestinationPathPlanner: Sendable {
                 }
                 let stagingPath = stagingDirURL.appendingPathComponent(lastPathComponent(of: resolved.path), isDirectory: false).path
 
-                occupiedByHash[normalizePath(resolved.path)] = file.sourceHash
-                occupiedPathByLookupKey[pathLookupKey(resolved.path)] = normalizePath(resolved.path)
+                inBatchPathByLookupKey[pathLookupKey(resolved.path)] = normalizePath(resolved.path)
                 directories.insert(normalizePath(finalDirURL.path))
                 directories.insert(normalizePath(stagingDirURL.path))
 
@@ -209,36 +218,42 @@ public struct DestinationPathPlanner: Sendable {
     private func resolveFinalPath(
         basePath: String,
         sourceHash: String?,
-        occupiedByHash: [String: String?],
-        occupiedPathByLookupKey: [String: String]
+        skipDuplicateCheck: Bool,
+        existingLibraryHashByPath: [String: String?],
+        existingLibraryPathByLookupKey: [String: String],
+        inBatchPathByLookupKey: [String: String]
     ) -> ResolvedFinalPath {
         let normalizedBasePath = normalizePath(basePath)
-        let normalizedBaseLookupKey = pathLookupKey(normalizedBasePath)
+        var currentSuffix: Int?
 
-        if let existingPath = occupiedPathByLookupKey[normalizedBaseLookupKey] {
-            let existingHash = occupiedByHash[existingPath] ?? nil
-            if isDuplicate(sourceHash: sourceHash, existingHash: existingHash) {
-                return ResolvedFinalPath(kind: .duplicate, path: existingPath, collisionSuffix: nil)
+        while true {
+            let candidatePath: String
+            if let suffix = currentSuffix {
+                candidatePath = normalizePath(pathByAppendingCollisionSuffix(basePath: normalizedBasePath, suffix: suffix))
+            } else {
+                candidatePath = normalizedBasePath
             }
+            let lookupKey = pathLookupKey(candidatePath)
 
-            var suffix = 1
-            while true {
-                let candidatePath = normalizePath(pathByAppendingCollisionSuffix(basePath: normalizedBasePath, suffix: suffix))
-                let candidateLookupKey = pathLookupKey(candidatePath)
-                if let occupiedCandidatePath = occupiedPathByLookupKey[candidateLookupKey] {
-                    let candidateHash = occupiedByHash[occupiedCandidatePath] ?? nil
-                    if isDuplicate(sourceHash: sourceHash, existingHash: candidateHash) {
-                        return ResolvedFinalPath(kind: .duplicate, path: occupiedCandidatePath, collisionSuffix: nil)
+            if let existingPath = existingLibraryPathByLookupKey[lookupKey] {
+                if !skipDuplicateCheck {
+                    let existingHash = existingLibraryHashByPath[existingPath] ?? nil
+                    if isDuplicate(sourceHash: sourceHash, existingHash: existingHash) {
+                        return ResolvedFinalPath(kind: .duplicate, path: existingPath, collisionSuffix: nil)
                     }
-                    suffix += 1
-                    continue
                 }
-
-                return ResolvedFinalPath(kind: .commit, path: candidatePath, collisionSuffix: suffix)
+                currentSuffix = (currentSuffix ?? 0) + 1
+                continue
             }
-        }
 
-        return ResolvedFinalPath(kind: .commit, path: normalizedBasePath, collisionSuffix: nil)
+            if inBatchPathByLookupKey[lookupKey] != nil {
+                // Never deduplicate against uncommitted files from the same batch (I-2).
+                currentSuffix = (currentSuffix ?? 0) + 1
+                continue
+            }
+
+            return ResolvedFinalPath(kind: .commit, path: candidatePath, collisionSuffix: currentSuffix)
+        }
     }
 
     private func captureDate(for candidate: MediaCandidate) -> Date? {

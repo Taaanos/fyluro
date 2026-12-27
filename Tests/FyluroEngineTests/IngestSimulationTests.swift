@@ -1242,7 +1242,7 @@ final class IngestSimulationTests: XCTestCase {
             scheme: schemeB,
             dryRun: false,
             extraLines: [
-                syntheticReceiptLine(eventType: "FILE_COMMITTED", data: [:]),
+                syntheticReceiptLine(eventType: "FILE_COMMITTED", data: ["executed": true]),
                 Data("{\"event_type\":\"FILE_COMMIT".utf8),
             ],
             mtime: Date(timeIntervalSince1970: 1_766_739_900)
@@ -1262,7 +1262,7 @@ final class IngestSimulationTests: XCTestCase {
             timestamp: "2026-12-26T10:00:00Z",
             scheme: schemeB,
             dryRun: false,
-            extraLines: [syntheticReceiptLine(eventType: "FILE_COMMITTED", data: [:])],
+            extraLines: [syntheticReceiptLine(eventType: "FILE_COMMITTED", data: ["executed": true])],
             mtime: Date(timeIntervalSince1970: 1_766_743_200)
         )
         try writeSyntheticReceipt(
@@ -1271,7 +1271,7 @@ final class IngestSimulationTests: XCTestCase {
             timestamp: "2026-12-26T10:00:00Z",
             scheme: schemeA,
             dryRun: false,
-            extraLines: [syntheticReceiptLine(eventType: "FILE_COMMITTED", data: [:])],
+            extraLines: [syntheticReceiptLine(eventType: "FILE_COMMITTED", data: ["executed": true])],
             mtime: Date(timeIntervalSince1970: 1_766_743_260)
         )
         if case let .detected(latestScheme, _, sessionID, _, hasMultiple) = ArchivePathSchemeInspector().inspect(destinationURL: card.destURL).resolution {

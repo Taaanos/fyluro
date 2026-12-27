@@ -528,6 +528,175 @@ final class DestinationPathPlannerTests: XCTestCase {
         XCTAssertEqual(suffix10, "\(String(repeating: "a", count: 248))-10.JPG")
     }
 
+    func testPropertyExistingLibraryVsInBatchOccupancySeparation() {
+        var state: UInt64 = 0x5725_1501
+        func nextUInt64() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        func nextInt(_ upperBound: Int) -> Int {
+            Int(nextUInt64() % UInt64(upperBound))
+        }
+
+        let captureDate = Date(timeIntervalSince1970: 1_708_516_800)
+        let destRoot = URL(fileURLWithPath: "/dest", isDirectory: true)
+        let baseDir = "/dest/2024/202402/cam/Photos"
+        let planner = DestinationPathPlanner()
+
+        for trial in 0..<40 {
+            let names = ["IMG_0001.JPG", "IMG_0002.JPG", "IMG_0003.ARW"]
+            let hashes = ["hA", "hB", "hC"]
+
+            var existing: [String: String?] = [:]
+            var existingNormalized: Set<String> = []
+            for name in names where nextInt(3) == 0 {
+                let path = "\(baseDir)/\(name)"
+                let hash: String? = nextInt(4) == 0 ? nil : hashes[nextInt(hashes.count)]
+                existing[path] = hash
+                existingNormalized.insert(path.lowercased())
+                if nextInt(2) == 0 {
+                    let suffixed = CollisionFilenameBuilder.pathByAppendingCollisionSuffix(basePath: path, suffix: 1)
+                    existing[suffixed] = hashes[nextInt(hashes.count)]
+                    existingNormalized.insert(suffixed.lowercased())
+                }
+            }
+
+            let fileCount = 2 + nextInt(6)
+            let files: [DestinationPathPlanner.SourceFile] = (0..<fileCount).map { index in
+                let name = names[nextInt(names.count)]
+                let hash = hashes[nextInt(hashes.count)]
+                let skipDup = nextInt(4) == 0
+                let candidate = makePhotoCandidate(
+                    absolutePath: "/source/dir\(index)/\(name)",
+                    relativePath: "dir\(index)/\(name)",
+                    filenameDate: captureDate
+                )
+                return .init(
+                    candidate: candidate,
+                    cameraLabel: "cam",
+                    sourceHash: hash,
+                    skipDuplicateCheck: skipDup
+                )
+            }
+
+            let plan = planner.plan(
+                destRoot: destRoot,
+                sessionID: "prop-\(trial)",
+                files: files,
+                existingFinalFiles: existing
+            )
+
+            var committedPaths: Set<String> = []
+            for (index, planned) in plan.files.enumerated() {
+                let sourceFile = files[index]
+                let finalLower = planned.finalPath.lowercased()
+                switch planned.disposition {
+                case .duplicateNotCopied:
+                    XCTAssertFalse(sourceFile.skipDuplicateCheck, "trial \(trial): skipDuplicateCheck file marked duplicate")
+                    XCTAssertTrue(
+                        existingNormalized.contains(finalLower),
+                        "trial \(trial): in-batch file falsely marked duplicate: \(planned.finalPath)"
+                    )
+                    let existingHash = existing.first { $0.key.lowercased() == finalLower }?.value ?? nil
+                    XCTAssertEqual(existingHash, sourceFile.sourceHash)
+                case .stageAndCommit:
+                    XCTAssertFalse(
+                        existingNormalized.contains(finalLower),
+                        "trial \(trial): I-2 violation, planned overwrite of existing library file: \(planned.finalPath)"
+                    )
+                    XCTAssertTrue(
+                        committedPaths.insert(finalLower).inserted,
+                        "trial \(trial): duplicate planned commit path in same batch: \(planned.finalPath)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testPreparationServiceFilmModeOptionABypassAndDedup() {
+        let override = FilmModeOverride(
+            year: 1998,
+            month: 7,
+            camera: "Pentax K1000",
+            filmStock: nil,
+            iso: nil,
+            creator: nil,
+            copyright: nil
+        )
+        let mtime = Date(timeIntervalSince1970: 1_700_000_000)
+        let jpg = MediaCandidate(
+            absolutePath: "/source/DCIM/IMG_0001.JPG",
+            relativePath: "DCIM/IMG_0001.JPG",
+            mediaType: .photo,
+            sizeBytes: 100,
+            mtime: mtime,
+            photoMetadata: nil,
+            sidecars: [
+                MediaSidecar(
+                    absolutePath: "/source/DCIM/IMG_0001.XMP",
+                    relativePath: "DCIM/IMG_0001.XMP",
+                    sizeBytes: 20,
+                    mtime: mtime,
+                    creationDate: nil,
+                    fileExtension: "xmp"
+                ),
+            ]
+        )
+        let raw = MediaCandidate(
+            absolutePath: "/source/DCIM/IMG_0002.CR2",
+            relativePath: "DCIM/IMG_0002.CR2",
+            mediaType: .photo,
+            sizeBytes: 200,
+            mtime: mtime,
+            photoMetadata: nil,
+            sidecars: []
+        )
+
+        let scanned = IngestPreparation(
+            scanSummary: ScanSummary(
+                candidates: [jpg, raw],
+                photoCount: 2,
+                videoCount: 0,
+                photoBytes: 300,
+                videoBytes: 0,
+                filesInTypicalLocations: 2,
+                filesOutsideTypicalLocations: 0,
+                errors: []
+            ),
+            cameraInferenceByPath: [:],
+            plan: nil
+        )
+
+        let baseDir = "/dest/1998/199807/pentax-k1000/Photos"
+        let prepared = IngestPreparationService().plan(
+            preparation: scanned,
+            destRoot: URL(fileURLWithPath: "/dest", isDirectory: true),
+            sessionID: "film-opt-a",
+            existingFinalFiles: [
+                "\(baseDir)/IMG_0001.JPG": "hash-jpg",
+                "\(baseDir)/IMG_0001.XMP": "hash-xmp",
+                "\(baseDir)/IMG_0002.CR2": "hash-cr2",
+            ],
+            sourceHashesByPath: [
+                jpg.absolutePath: "hash-jpg",
+                "/source/DCIM/IMG_0001.XMP": "hash-xmp",
+                raw.absolutePath: "hash-cr2",
+            ],
+            filmModeOverride: override
+        )
+
+        let byName = Dictionary(uniqueKeysWithValues: (prepared.plan?.files ?? []).map {
+            (($0.candidate.relativePath as NSString).lastPathComponent, $0)
+        })
+        XCTAssertEqual(byName["IMG_0001.JPG"]?.disposition, .stageAndCommit)
+        XCTAssertEqual(byName["IMG_0001.JPG"]?.collisionSuffix, 1)
+        XCTAssertEqual(byName["IMG_0001.XMP"]?.disposition, .duplicateNotCopied)
+        XCTAssertEqual(byName["IMG_0002.CR2"]?.disposition, .duplicateNotCopied)
+    }
+
     private func makePhotoCandidate(
         absolutePath: String,
         relativePath: String,

@@ -12,15 +12,18 @@ struct StagingCommitEngine {
         let chunkSize: Int
         let maxCollisionSuffix: Int
         let resolveStandaloneMediaTypeDirectory: Bool
+        let hardwareVerification: Bool
 
         init(
             chunkSize: Int = 1_048_576,
             maxCollisionSuffix: Int = 100_000,
-            resolveStandaloneMediaTypeDirectory: Bool = true
+            resolveStandaloneMediaTypeDirectory: Bool = true,
+            hardwareVerification: Bool = true
         ) {
             self.chunkSize = chunkSize
             self.maxCollisionSuffix = maxCollisionSuffix
             self.resolveStandaloneMediaTypeDirectory = resolveStandaloneMediaTypeDirectory
+            self.hardwareVerification = hardwareVerification
         }
     }
 
@@ -34,6 +37,7 @@ struct StagingCommitEngine {
         let sourceHashSHA256: String
         let sourceModificationDate: Date
         let sourceCreationDate: Date?
+        let skipDuplicateCheck: Bool
 
         init(
             relativePath: String,
@@ -44,7 +48,8 @@ struct StagingCommitEngine {
             bytesCopied: Int64,
             sourceHashSHA256: String,
             sourceModificationDate: Date = Date(timeIntervalSince1970: 0),
-            sourceCreationDate: Date? = nil
+            sourceCreationDate: Date? = nil,
+            skipDuplicateCheck: Bool = false
         ) {
             self.relativePath = relativePath
             self.sourcePath = sourcePath
@@ -55,6 +60,7 @@ struct StagingCommitEngine {
             self.sourceHashSHA256 = sourceHashSHA256
             self.sourceModificationDate = sourceModificationDate
             self.sourceCreationDate = sourceCreationDate
+            self.skipDuplicateCheck = skipDuplicateCheck
         }
     }
 
@@ -102,6 +108,7 @@ struct StagingCommitEngine {
     private let configuration: Configuration
     private let fileManager: FileManager
     private let mediaTypeDirectoryResolver: MediaTypeDirectoryResolver
+    private let fileOpener: SafeDestinationFileOpener
     private let simulateCrossVolumeRename: Bool
     private let onBeforeMove: ((FileJob, String) throws -> Void)?
     private let onCommitted: ((FileResult) -> Void)?
@@ -110,6 +117,7 @@ struct StagingCommitEngine {
         destinationRoot: URL,
         configuration: Configuration = Configuration(),
         fileManager: FileManager = .default,
+        fileOpenerHooks: SafeDestinationFileOpener.Hooks = .system,
         simulateCrossVolumeRename: Bool = false,
         onBeforeMove: ((FileJob, String) throws -> Void)? = nil,
         onCommitted: ((FileResult) -> Void)? = nil
@@ -118,6 +126,11 @@ struct StagingCommitEngine {
         self.configuration = configuration
         self.fileManager = fileManager
         self.mediaTypeDirectoryResolver = MediaTypeDirectoryResolver(fileManager: fileManager)
+        self.fileOpener = SafeDestinationFileOpener(
+            destinationRoot: destinationRoot,
+            fileManager: fileManager,
+            hooks: fileOpenerHooks
+        )
         self.simulateCrossVolumeRename = simulateCrossVolumeRename
         self.onBeforeMove = onBeforeMove
         self.onCommitted = onCommitted
@@ -211,13 +224,13 @@ struct StagingCommitEngine {
                     bytesCopied: job.bytesCopied,
                     sourceHashSHA256: job.sourceHashSHA256,
                     disposition: .duplicateNotCopied,
-                    collisionResolved: collisionSuffix != nil,
+                    collisionResolved: false,
                     collisionSuffix: collisionSuffix,
                     moveStrategy: .none
                 )
             case .commit(let finalPath, let collisionSuffix):
                 do {
-                    let parentDir = try openOrCreateSafeDestinationDirectory(for: finalPath)
+                    let parentDir = try fileOpener.openOrCreateDestinationDirectory(for: finalPath)
                     defer { close(parentDir.directoryFD) }
 
                     try onBeforeMove?(job, finalPath)
@@ -245,7 +258,7 @@ struct StagingCommitEngine {
                         collisionSuffix: collisionSuffix,
                         moveStrategy: moveStrategy
                     )
-                } catch DestinationExistsRaceError.destinationNowExists {
+                } catch SafeDestinationFileOpenerError.destinationNowExists {
                     collisionAttempts += 1
                     if collisionAttempts > configuration.maxCollisionSuffix {
                         throw SingleFileError(failure: makeFailure(
@@ -284,7 +297,7 @@ struct StagingCommitEngine {
         for job: FileJob,
         resolvedParentDirectoryCache: inout [String: String]
     ) throws -> CommitResolution {
-        try validateExistingDestinationPath(job.plannedFinalPath)
+        try fileOpener.validateExistingDestinationPath(job.plannedFinalPath)
 
         let untruncatedBasePath = resolveUntruncatedBasePath(
             for: job,
@@ -292,8 +305,9 @@ struct StagingCommitEngine {
         )
 
         if job.plannedCollisionSuffix != nil {
-            try validateExistingDestinationPath(untruncatedBasePath)
-            if fileManager.fileExists(atPath: untruncatedBasePath),
+            try fileOpener.validateExistingDestinationPath(untruncatedBasePath)
+            if !job.skipDuplicateCheck,
+               fileManager.fileExists(atPath: untruncatedBasePath),
                try isDuplicate(existingPath: untruncatedBasePath, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
                 return .duplicate(finalPath: untruncatedBasePath, collisionSuffix: nil)
             }
@@ -303,25 +317,27 @@ struct StagingCommitEngine {
             for: job.plannedFinalPath,
             cache: &resolvedParentDirectoryCache
         )
-        try validateExistingDestinationPath(basePath)
+        try fileOpener.validateExistingDestinationPath(basePath)
         if !fileManager.fileExists(atPath: basePath) {
-            return .commit(finalPath: basePath, collisionSuffix: nil)
+            return .commit(finalPath: basePath, collisionSuffix: job.plannedCollisionSuffix)
         }
 
-        if try isDuplicate(existingPath: basePath, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
-            return .duplicate(finalPath: basePath, collisionSuffix: nil)
+        if !job.skipDuplicateCheck,
+           try isDuplicate(existingPath: basePath, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
+            return .duplicate(finalPath: basePath, collisionSuffix: job.plannedCollisionSuffix)
         }
 
         let suffixBasePath = job.plannedCollisionSuffix != nil ? untruncatedBasePath : basePath
         var suffix = (job.plannedCollisionSuffix ?? 0) + 1
         while suffix <= configuration.maxCollisionSuffix {
             let candidate = normalizePath(pathByAppendingCollisionSuffix(basePath: suffixBasePath, suffix: suffix))
-            try validateExistingDestinationPath(candidate)
+            try fileOpener.validateExistingDestinationPath(candidate)
             if !fileManager.fileExists(atPath: candidate) {
                 return .commit(finalPath: candidate, collisionSuffix: suffix)
             }
 
-            if try isDuplicate(existingPath: candidate, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
+            if !job.skipDuplicateCheck,
+               try isDuplicate(existingPath: candidate, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
                 return .duplicate(finalPath: candidate, collisionSuffix: suffix)
             }
 
@@ -394,7 +410,7 @@ struct StagingCommitEngine {
                 return .rename
             } catch {
                 if isDestinationExistsError(error) {
-                    throw DestinationExistsRaceError.destinationNowExists
+                    throw SafeDestinationFileOpenerError.destinationNowExists
                 }
                 if isCrossVolumeMoveError(error) {
                     do {
@@ -419,7 +435,7 @@ struct StagingCommitEngine {
         }
         let renameErr = simulateCrossVolumeRename ? EXDEV : errno
         if renameErr == EEXIST {
-            throw DestinationExistsRaceError.destinationNowExists
+            throw SafeDestinationFileOpenerError.destinationNowExists
         }
         if renameErr == EXDEV {
             try copyAcrossVolumesNoFollow(
@@ -430,13 +446,13 @@ struct StagingCommitEngine {
             return .copyThenRemove
         }
         if renameErr == ENOTSUP || renameErr == EINVAL {
-            try checkDestinationEntryAbsentOrFail(in: destinationDirFD, filename: destinationFilename)
+            try fileOpener.checkDestinationEntryAbsentOrFail(in: destinationDirFD, filename: destinationFilename)
             if renameat(AT_FDCWD, stagingPath, destinationDirFD, destinationFilename) == 0 {
                 return .rename
             }
             let fallbackErr = errno
             if fallbackErr == EEXIST {
-                throw DestinationExistsRaceError.destinationNowExists
+                throw SafeDestinationFileOpenerError.destinationNowExists
             }
             if fallbackErr == EXDEV {
                 try copyAcrossVolumesNoFollow(
@@ -454,14 +470,14 @@ struct StagingCommitEngine {
             "Failed to move staged file to final path: \(String(cString: strerror(renameErr)))"
         )
         #else
-        try checkDestinationEntryAbsentOrFail(in: destinationDirFD, filename: destinationFilename)
+        try fileOpener.checkDestinationEntryAbsentOrFail(in: destinationDirFD, filename: destinationFilename)
         if !simulateCrossVolumeRename,
            renameat(AT_FDCWD, stagingPath, destinationDirFD, destinationFilename) == 0 {
             return .rename
         }
         let renameErr = simulateCrossVolumeRename ? EXDEV : errno
         if renameErr == EEXIST {
-            throw DestinationExistsRaceError.destinationNowExists
+            throw SafeDestinationFileOpenerError.destinationNowExists
         }
         if renameErr == EXDEV {
             try copyAcrossVolumesNoFollow(
@@ -496,7 +512,7 @@ struct StagingCommitEngine {
                 "Cross-volume copy/remove fallback failed: staging path is not a regular file"
             )
         }
-        clearNonBlockingFlag(on: sourceFD)
+        SafeDestinationFileOpener.clearNonBlockingFlag(on: sourceFD)
 
         let destFD = openat(
             destinationDirFD,
@@ -505,14 +521,17 @@ struct StagingCommitEngine {
             0o644
         )
         guard destFD >= 0 else {
-            if errno == EEXIST {
-                throw DestinationExistsRaceError.destinationNowExists
+            let openErr = errno
+            if fileOpener.isSymbolicLink(destinationFilename, in: destinationDirFD) || openErr == ELOOP {
+                throw SafeDestinationFileOpenerError.symlinkNotAllowed(
+                    "Destination path is a symbolic link: \(destinationFilename)"
+                )
             }
-            if isSymbolicLink(destinationFilename, in: destinationDirFD) || errno == ELOOP {
-                throw CommitEngineError.symlinkNotAllowed("Destination path is a symbolic link: \(destinationFilename)")
+            if openErr == EEXIST {
+                throw SafeDestinationFileOpenerError.destinationNowExists
             }
             throw CommitEngineError.crossVolumeFallbackFailed(
-                "Cross-volume copy/remove fallback failed creating destination file: \(lastErrnoMessage())"
+                "Cross-volume copy/remove fallback failed creating destination file: \(String(cString: strerror(openErr)))"
             )
         }
 
@@ -563,28 +582,31 @@ struct StagingCommitEngine {
     }
 
     private func isDuplicate(existingPath: String, expectedBytes: Int64, sourceHash: String) throws -> Bool {
-        guard let fd = try openExistingDestinationFileForHash(atPath: existingPath) else {
+        let openResult = try fileOpener.openExistingFileForRead(
+            atPath: existingPath,
+            disableOSCache: configuration.hardwareVerification
+        )
+        let opened: OpenedDestinationFile
+        switch openResult {
+        case .missing, .nonRegular:
+            return false
+        case .regularFile(let openedFile):
+            opened = openedFile
+        }
+        defer { close(opened.fileDescriptor) }
+
+        guard opened.identity.sizeBytes == expectedBytes else {
             return false
         }
-        defer { close(fd) }
 
-        var attributes = stat()
-        guard fstat(fd, &attributes) == 0 else {
-            return false
-        }
-
-        let existingSize = Int64(attributes.st_size)
-        guard existingSize == expectedBytes else {
-            return false
-        }
-
-        let existingHash = try hashFileSHA256(fd: fd)
-        return existingHash == sourceHash
+        let hashed = try hashFileSHA256(fd: opened.fileDescriptor)
+        return hashed.bytesRead == expectedBytes && hashed.hash == sourceHash
     }
 
-    private func hashFileSHA256(fd: Int32) throws -> String {
+    private func hashFileSHA256(fd: Int32) throws -> (hash: String, bytesRead: Int64) {
         var hasher = CommitSHA256Hasher()
         var buffer = [UInt8](repeating: 0, count: configuration.chunkSize)
+        var totalBytesRead: Int64 = 0
 
         while true {
             let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
@@ -592,6 +614,9 @@ struct StagingCommitEngine {
                 return read(fd, baseAddress, rawBuffer.count)
             }
             if bytesRead < 0 {
+                if errno == EINTR {
+                    continue
+                }
                 throw CommitEngineError.hashFailed("Read failed while hashing: \(lastErrnoMessage())")
             }
             if bytesRead == 0 {
@@ -599,305 +624,10 @@ struct StagingCommitEngine {
             }
 
             hasher.update(bytes: buffer, count: bytesRead)
+            totalBytesRead += Int64(bytesRead)
         }
 
-        return hasher.finalizeHex()
-    }
-
-    // macOS Foundation's `standardizedFileURL` strips `/private` on existing paths
-    // but keeps it on non-existent target paths, causing false outside-root errors
-    // during commit (KI-16). Compare purely lexical components first, then fall back
-    // to resolving only prefixes up to `destinationRoot` so symlinks inside the
-    // library stay unresolved for `O_NOFOLLOW` checks (I-9).
-    private func relativePathComponents(for targetPath: String) throws -> (directoryComponents: [String], filename: String) {
-        let lexicalRootURL = destinationRoot.standardized
-        let lexicalTargetURL = URL(fileURLWithPath: targetPath, isDirectory: false).standardized
-        let rootComponents = lexicalRootURL.pathComponents
-        let targetComponents = lexicalTargetURL.pathComponents
-
-        let relative: [String]
-        if targetComponents.count > rootComponents.count,
-           Array(targetComponents.prefix(rootComponents.count)) == rootComponents {
-            relative = Array(targetComponents.dropFirst(rootComponents.count))
-        } else if let canonicalRelative = canonicalRelativeComponents(
-            targetComponents: targetComponents,
-            canonicalRootComponents: canonicalPathComponents(for: lexicalRootURL)
-        ) {
-            relative = canonicalRelative
-        } else {
-            throw CommitEngineError.outsideDestinationRoot(
-                "Destination path \(targetPath) is outside library root \(lexicalRootURL.path)"
-            )
-        }
-
-        guard let filename = relative.last,
-              !filename.isEmpty,
-              filename != ".",
-              filename != ".." else {
-            throw CommitEngineError.outsideDestinationRoot(
-                "Invalid destination filename in path \(targetPath)"
-            )
-        }
-
-        let directoryComponents = Array(relative.dropLast())
-        if directoryComponents.contains(".") || directoryComponents.contains("..") {
-            throw CommitEngineError.outsideDestinationRoot(
-                "Invalid relative directory traversal in path \(targetPath)"
-            )
-        }
-
-        return (directoryComponents, filename)
-    }
-
-    private func canonicalRelativeComponents(
-        targetComponents: [String],
-        canonicalRootComponents: [String]
-    ) -> [String]? {
-        if targetComponents.count > canonicalRootComponents.count,
-           Array(targetComponents.prefix(canonicalRootComponents.count)) == canonicalRootComponents {
-            return Array(targetComponents.dropFirst(canonicalRootComponents.count))
-        }
-
-        // Match shortest prefix first so we stop at `destinationRoot` and never
-        // resolve symlinks inside the library root (I-9).
-        guard targetComponents.count > 2 else {
-            return nil
-        }
-        for prefixCount in 1..<targetComponents.count {
-            var prefixURL = URL(fileURLWithPath: "/", isDirectory: true)
-            for index in 1..<prefixCount {
-                prefixURL.appendPathComponent(targetComponents[index], isDirectory: true)
-            }
-            if canonicalPathComponents(for: prefixURL) == canonicalRootComponents {
-                return Array(targetComponents.dropFirst(prefixCount))
-            }
-        }
-
-        return nil
-    }
-
-    private func canonicalPathComponents(for url: URL) -> [String] {
-        var pendingComponents: [String] = []
-        var probeURL = url.standardized
-
-        while probeURL.path != "/" {
-            if let resolvedPointer = realpath(probeURL.path, nil) {
-                free(resolvedPointer)
-                break
-            }
-            let component = probeURL.lastPathComponent
-            if !component.isEmpty, component != "/" {
-                pendingComponents.append(component)
-            }
-            probeURL = probeURL.deletingLastPathComponent()
-        }
-
-        let baseURL: URL
-        if let resolvedPointer = realpath(probeURL.path, nil) {
-            defer { free(resolvedPointer) }
-            baseURL = URL(fileURLWithPath: String(cString: resolvedPointer), isDirectory: true).standardized
-        } else {
-            baseURL = probeURL
-        }
-
-        var combinedURL = baseURL
-        for component in pendingComponents.reversed() {
-            combinedURL.appendPathComponent(component, isDirectory: true)
-        }
-        return combinedURL.standardized.pathComponents
-    }
-
-    private func openDestinationRootDirectory(createIfMissing: Bool) throws -> Int32? {
-        let fd = open(destinationRoot.path, O_RDONLY | O_DIRECTORY)
-        if fd >= 0 {
-            return fd
-        }
-
-        if errno == ENOENT {
-            if !createIfMissing {
-                return nil
-            }
-            try fileManager.createDirectory(at: destinationRoot, withIntermediateDirectories: true)
-            let retryFD = open(destinationRoot.path, O_RDONLY | O_DIRECTORY)
-            if retryFD >= 0 {
-                return retryFD
-            }
-        }
-
-        throw CommitEngineError.moveFailed("Failed to open destination root directory: \(lastErrnoMessage())")
-    }
-
-    private func openDirectoryComponentNoFollow(_ component: String, in parentFD: Int32) throws -> Int32? {
-        let nextFD = openat(parentFD, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-        if nextFD >= 0 {
-            return nextFD
-        }
-
-        let openErr = errno
-        if isSymbolicLink(component, in: parentFD) || openErr == ELOOP {
-            throw CommitEngineError.symlinkNotAllowed(
-                "Destination path contains symbolic link: \(component)"
-            )
-        }
-        if openErr == ENOENT {
-            return nil
-        }
-
-        throw CommitEngineError.moveFailed(
-            "Destination directory check failed for \(component): \(String(cString: strerror(openErr)))"
-        )
-    }
-
-    private func validateExistingDestinationPath(_ path: String) throws {
-        let (directoryComponents, filename) = try relativePathComponents(for: path)
-        guard var currentFD = try openDestinationRootDirectory(createIfMissing: false) else {
-            return
-        }
-
-        for component in directoryComponents {
-            let nextFD: Int32?
-            do {
-                nextFD = try openDirectoryComponentNoFollow(component, in: currentFD)
-            } catch {
-                close(currentFD)
-                throw error
-            }
-            close(currentFD)
-            guard let openedFD = nextFD else {
-                return
-            }
-            currentFD = openedFD
-        }
-
-        defer { close(currentFD) }
-        if isSymbolicLink(filename, in: currentFD) {
-            throw CommitEngineError.symlinkNotAllowed(
-                "Destination path is a symbolic link: \(filename)"
-            )
-        }
-    }
-
-    private func openOrCreateSafeDestinationDirectory(
-        for finalPath: String
-    ) throws -> (directoryFD: Int32, filename: String) {
-        let (directoryComponents, filename) = try relativePathComponents(for: finalPath)
-        guard var currentFD = try openDestinationRootDirectory(createIfMissing: true) else {
-            throw CommitEngineError.moveFailed("Failed to open destination root directory")
-        }
-
-        do {
-            for component in directoryComponents {
-                if let existingFD = try openDirectoryComponentNoFollow(component, in: currentFD) {
-                    close(currentFD)
-                    currentFD = existingFD
-                    continue
-                }
-
-                if mkdirat(currentFD, component, 0o755) != 0 && errno != EEXIST {
-                    throw CommitEngineError.moveFailed(
-                        "Failed to create final directory \(component): \(lastErrnoMessage())"
-                    )
-                }
-
-                guard let createdFD = try openDirectoryComponentNoFollow(component, in: currentFD) else {
-                    throw CommitEngineError.moveFailed(
-                        "Failed to open created final directory \(component)"
-                    )
-                }
-                close(currentFD)
-                currentFD = createdFD
-            }
-
-            try checkDestinationEntryAbsentOrFail(in: currentFD, filename: filename)
-            return (currentFD, filename)
-        } catch {
-            close(currentFD)
-            throw error
-        }
-    }
-
-    private func openExistingDestinationFileForHash(atPath path: String) throws -> Int32? {
-        let (directoryComponents, filename) = try relativePathComponents(for: path)
-        guard var currentFD = try openDestinationRootDirectory(createIfMissing: false) else {
-            return nil
-        }
-
-        for component in directoryComponents {
-            let nextFD: Int32?
-            do {
-                nextFD = try openDirectoryComponentNoFollow(component, in: currentFD)
-            } catch {
-                close(currentFD)
-                throw error
-            }
-            close(currentFD)
-            guard let openedFD = nextFD else {
-                return nil
-            }
-            currentFD = openedFD
-        }
-
-        defer { close(currentFD) }
-
-        let fileFD = openat(currentFD, filename, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard fileFD >= 0 else {
-            let openErr = errno
-            if isSymbolicLink(filename, in: currentFD) || openErr == ELOOP {
-                throw CommitEngineError.symlinkNotAllowed(
-                    "Destination path is a symbolic link: \(filename)"
-                )
-            }
-            if openErr == ENOENT {
-                return nil
-            }
-            throw CommitEngineError.hashFailed(
-                "Failed to open existing destination file: \(String(cString: strerror(openErr)))"
-            )
-        }
-
-        var attributes = stat()
-        guard fstat(fileFD, &attributes) == 0 else {
-            let msg = lastErrnoMessage()
-            close(fileFD)
-            throw CommitEngineError.hashFailed("Failed to stat existing destination file: \(msg)")
-        }
-
-        guard (attributes.st_mode & S_IFMT) == S_IFREG else {
-            close(fileFD)
-            return nil
-        }
-
-        clearNonBlockingFlag(on: fileFD)
-        return fileFD
-    }
-
-    private func checkDestinationEntryAbsentOrFail(in directoryFD: Int32, filename: String) throws {
-        var st = stat()
-        if fstatat(directoryFD, filename, &st, AT_SYMLINK_NOFOLLOW) == 0 {
-            if (st.st_mode & S_IFMT) == S_IFLNK {
-                throw CommitEngineError.symlinkNotAllowed("Destination path is a symbolic link: \(filename)")
-            }
-            throw DestinationExistsRaceError.destinationNowExists
-        }
-
-        if errno != ENOENT {
-            throw CommitEngineError.moveFailed("Failed to inspect destination entry \(filename): \(lastErrnoMessage())")
-        }
-    }
-
-    private func isSymbolicLink(_ name: String, in directoryFD: Int32) -> Bool {
-        var st = stat()
-        guard fstatat(directoryFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
-            return false
-        }
-        return (st.st_mode & S_IFMT) == S_IFLNK
-    }
-
-    private func clearNonBlockingFlag(on fd: Int32) {
-        let currentFlags = fcntl(fd, F_GETFL)
-        if currentFlags >= 0, (currentFlags & O_NONBLOCK) != 0 {
-            _ = fcntl(fd, F_SETFL, currentFlags & ~O_NONBLOCK)
-        }
+        return (hasher.finalizeHex(), totalBytesRead)
     }
 
     private func lastErrnoMessage() -> String {
@@ -962,17 +692,11 @@ private struct CommitSHA256Hasher {
     }
 }
 
-private enum DestinationExistsRaceError: Error {
-    case destinationNowExists
-}
-
 private enum CommitEngineError: LocalizedError {
     case moveFailed(String)
     case crossVolumeFallbackFailed(String)
     case hashFailed(String)
     case collisionLimitExceeded
-    case symlinkNotAllowed(String)
-    case outsideDestinationRoot(String)
 
     var errorDescription: String? {
         switch self {
@@ -984,10 +708,6 @@ private enum CommitEngineError: LocalizedError {
             return message
         case .collisionLimitExceeded:
             return "Collision suffix limit exceeded"
-        case .symlinkNotAllowed(let message):
-            return message
-        case .outsideDestinationRoot(let message):
-            return message
         }
     }
 }

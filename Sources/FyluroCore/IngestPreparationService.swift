@@ -160,12 +160,17 @@ public struct IngestPreparationService {
         }
         var cameraInferenceByPath = scanned.cameraInferenceByPath
         var cameraEvidenceByPath = scanned.cameraEvidenceByPath
+        let filmModeActive = filmModeOverride != nil
         var plannerInputs = scanned.scanSummary.candidates.map { candidate in
             DestinationPathPlanner.SourceFile(
                 candidate: candidate,
                 cameraLabel: scanned.cameraInference(for: candidate).cameraLabel,
                 sourceHash: sourceHashesByPath[candidate.absolutePath],
-                photoCompressionBucketOverride: photoCompressionBucketsByMediaPath[candidate.absolutePath]
+                photoCompressionBucketOverride: photoCompressionBucketsByMediaPath[candidate.absolutePath],
+                skipDuplicateCheck: FilmModeEligibility.shouldBypassDuplicateCheck(
+                    filmModeActive: filmModeActive,
+                    candidate: candidate
+                )
             )
         }
         var sidecarPathsSeen: Set<String> = []
@@ -194,7 +199,11 @@ public struct IngestPreparationService {
                     candidate: sidecarCandidate,
                     cameraLabel: inference.cameraLabel,
                     sourceHash: sourceHashesByPath[sidecar.absolutePath],
-                    photoCompressionBucketOverride: photoCompressionBucketsByMediaPath[candidate.absolutePath]
+                    photoCompressionBucketOverride: photoCompressionBucketsByMediaPath[candidate.absolutePath],
+                    skipDuplicateCheck: FilmModeEligibility.shouldBypassDuplicateCheck(
+                        filmModeActive: filmModeActive,
+                        candidate: sidecarCandidate
+                    )
                 ))
                 cameraInferenceByPath[sidecar.absolutePath] = inference
                 if let evidence = scanned.cameraEvidenceByPath[candidate.absolutePath] {
