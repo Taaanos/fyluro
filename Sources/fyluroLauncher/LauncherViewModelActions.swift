@@ -13,6 +13,14 @@ extension LauncherViewModel {
         applyDevHookPathsIfNeeded()
         applySuggestedDestinationIfNeeded()
         applySuggestedSourceIfNeeded()
+        appLogger.logApp(
+            .info,
+            "launch_prepared",
+            metadata: [
+                "source_path": sourcePath,
+                "destination_path": destinationPath,
+            ]
+        )
         logDevState(
             event: "launch_prepared",
             fields: [
@@ -40,6 +48,7 @@ extension LauncherViewModel {
             return
         }
         bookmarkStore.activateAccess(for: selectedURL, slot: .source)
+        appLogger.logApp(.info, "source_selected", metadata: ["path": selectedURL.path])
         sourcePath = selectedURL.path
     }
 
@@ -49,6 +58,7 @@ extension LauncherViewModel {
         }
         bookmarkStore.activateAccess(for: selectedURL, slot: .destination)
         bookmarkStore.saveDestinationBookmark(for: selectedURL)
+        appLogger.logApp(.info, "destination_selected", metadata: ["path": selectedURL.path])
         destinationPath = selectedURL.path
     }
 
@@ -63,8 +73,10 @@ extension LauncherViewModel {
             if let url = urls.first {
                 bookmarkStore.activateAccess(for: url, slot: .source)
             }
+            appLogger.logApp(.info, "source_dropped", metadata: ["path": path])
             sourcePath = path
         case .rejected(let message):
+            appLogger.logApp(.warn, "source_drop_rejected", metadata: ["reason": message])
             dropRejectedMessage = message
         }
     }
@@ -81,8 +93,10 @@ extension LauncherViewModel {
                 bookmarkStore.activateAccess(for: url, slot: .destination)
                 bookmarkStore.saveDestinationBookmark(for: url)
             }
+            appLogger.logApp(.info, "destination_dropped", metadata: ["path": path])
             destinationPath = path
         case .rejected(let message):
+            appLogger.logApp(.warn, "destination_drop_rejected", metadata: ["reason": message])
             dropRejectedMessage = message
         }
     }
@@ -413,6 +427,14 @@ extension LauncherViewModel {
                 scheduleDestinationSpaceCheckIfNeeded()
                 schedulePlannedFolderTreeIfNeeded()
             case .failure(let error):
+                appLogger.logApp(
+                    .error,
+                    "source_scan_failed",
+                    metadata: [
+                        "source_path": trimmedSourcePath,
+                        "error": error.localizedDescription,
+                    ]
+                )
                 lastPreviewSummary = nil
                 lastPreviewPreparation = nil
                 previewMetadataCache = nil
@@ -562,6 +584,14 @@ extension LauncherViewModel {
                     )
                 }
             case .unreadableReceipts(let unreadableFiles):
+                appLogger.logApp(
+                    .warn,
+                    "destination_unreadable_receipts",
+                    metadata: [
+                        "destination_path": trimmedDestinationPath,
+                        "count": String(unreadableFiles.count),
+                    ]
+                )
                 self.destinationPathSchemeState = .unreadableReceipts(
                     unreadableFiles: unreadableFiles,
                     overrideAccepted: false

@@ -25,6 +25,15 @@ extension LauncherViewModel {
 
         let request = ingestRequest()
         lastRunPathScheme = request.pathScheme
+        appLogger.logApp(
+            .info,
+            "ingest_started",
+            metadata: [
+                "source_path": sourcePath,
+                "destination_path": destinationPath,
+                "path_scheme": request.pathScheme.receiptPathSchemeString,
+            ]
+        )
         appendOutput("[system] Starting in-process ingest: \(sourcePath) -> \(destinationPath)")
 
         let handle = ingestRunnerFactory(request, previewMetadataCache)
@@ -53,6 +62,7 @@ extension LauncherViewModel {
 
         runState = .running(stopRequested: true)
         statusMessage = "Stopping import…"
+        appLogger.logApp(.info, "ingest_stop_requested")
         appendOutput("[system] Stop requested by user.")
         activeRun.cancel()
     }
@@ -315,11 +325,21 @@ extension LauncherViewModel {
         }
 
         switch result {
-        case .success:
+        case .success(let idempotentRerun):
             latestCorePhase = .finalize
             statusMessage = isIdempotentRerun
                 ? "Import complete. All items were already in your library (hash-verified)."
                 : "Import complete."
+            appLogger.logApp(
+                .info,
+                "ingest_completed",
+                metadata: [
+                    "idempotent_rerun": String(idempotentRerun),
+                    "committed": String(finalizedCommittedCount),
+                    "duplicates": String(finalizedDuplicateNotCopiedCount),
+                    "receipt_path": receiptPath,
+                ]
+            )
         case .failure:
             if userRequestedStop {
                 if failureReason.isEmpty {
@@ -332,6 +352,15 @@ extension LauncherViewModel {
                 }
                 statusMessage = shortFailureSummary()
             }
+            appLogger.logApp(
+                userRequestedStop ? .info : .error,
+                userRequestedStop ? "ingest_stopped" : "ingest_failed",
+                metadata: [
+                    "reason": failureReason,
+                    "receipt_path": receiptPath,
+                    "staging_path": stagingPath,
+                ]
+            )
         }
     }
 

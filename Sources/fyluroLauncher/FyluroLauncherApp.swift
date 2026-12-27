@@ -5,6 +5,7 @@ struct FyluroLauncherApp: App {
     @NSApplicationDelegateAdaptor(FyluroAppDelegate.self) private var appDelegate
     private let devHooksState: LauncherDevHooks.State
     private let userDefaults: UserDefaults
+    private let appLogger = LauncherAppLogger()
     @StateObject private var pathSchemeSettingsStore: LauncherPathSchemeSettingsStore
     @StateObject private var pathTemplatesStore: LauncherPathTemplatesStore
     @StateObject private var cameraCatalogStore: LauncherCameraCatalogStore
@@ -44,7 +45,8 @@ struct FyluroLauncherApp: App {
                 cameraCatalogStore: cameraCatalogStore,
                 windowCoordinator: windowCoordinator,
                 userDefaults: userDefaults,
-                devHooksState: devHooksState
+                devHooksState: devHooksState,
+                appLogger: appLogger
             )
         }
         .windowResizability(.contentSize)
@@ -55,6 +57,11 @@ struct FyluroLauncherApp: App {
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(windowCoordinator.hasMainWindow)
+            }
+            CommandGroup(after: .help) {
+                Button("Export Logs…") {
+                    LauncherLogExporter.exportWithSavePanel(from: appLogger)
+                }
             }
         }
 

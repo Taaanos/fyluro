@@ -12,7 +12,8 @@ struct LauncherContentView: View {
         cameraCatalogStore: LauncherCameraCatalogStore? = nil,
         windowCoordinator: LauncherMainWindowCoordinator? = nil,
         userDefaults: UserDefaults = .standard,
-        devHooksState: LauncherDevHooks.State = LauncherDevHooks.current()
+        devHooksState: LauncherDevHooks.State = LauncherDevHooks.current(),
+        appLogger: LauncherAppLogger = LauncherAppLogger()
     ) {
         let store = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: userDefaults)
@@ -21,7 +22,8 @@ struct LauncherContentView: View {
             wrappedValue: LauncherViewModel(
                 pathSchemeSettingsStore: store,
                 userDefaults: userDefaults,
-                devHooksState: devHooksState
+                devHooksState: devHooksState,
+                appLogger: appLogger
             )
         )
         _cameraCatalogStore = ObservedObject(

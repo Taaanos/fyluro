@@ -224,6 +224,7 @@ final class LauncherViewModel: ObservableObject {
     let bookmarkStore: any LauncherSecurityScopedBookmarking
     let userDefaults: UserDefaults
     let devHooksState: LauncherDevHooks.State
+    let appLogger: LauncherAppLogger
     private let workspaceNotificationCenter: NotificationCenter
     private var workspaceObservers: [NSObjectProtocol] = []
     let ingestRunnerFactory: (IngestRequest, (any SourceScanMetadataCaching)?) -> IngestRunHandle
@@ -274,10 +275,9 @@ final class LauncherViewModel: ObservableObject {
         bookmarkStore: (any LauncherSecurityScopedBookmarking)? = nil,
         userDefaults: UserDefaults = .standard,
         devHooksState: LauncherDevHooks.State = LauncherDevHooks.current(),
+        appLogger: LauncherAppLogger = LauncherAppLogger(),
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
-        ingestRunnerFactory: @escaping (IngestRequest, (any SourceScanMetadataCaching)?) -> IngestRunHandle = { request, metadataCache in
-            IngestSession.begin(request: request, previewMetadataCache: metadataCache)
-        }
+        ingestRunnerFactory: ((IngestRequest, (any SourceScanMetadataCaching)?) -> IngestRunHandle)? = nil
     ) {
         let resolvedDestinationRemembering = destinationRemembering ?? LauncherDestinationMemory(userDefaults: userDefaults)
         let resolvedPathSchemeStore = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore(
@@ -303,7 +303,14 @@ final class LauncherViewModel: ObservableObject {
         self.finderOpening = finderOpening
         self.bookmarkStore = resolvedBookmarkStore
         self.workspaceNotificationCenter = workspaceNotificationCenter
-        self.ingestRunnerFactory = ingestRunnerFactory
+        self.appLogger = appLogger
+        self.ingestRunnerFactory = ingestRunnerFactory ?? { request, metadataCache in
+            IngestSession.begin(
+                request: request,
+                logger: appLogger,
+                previewMetadataCache: metadataCache
+            )
+        }
         self.showThroughputGraph = userDefaults.bool(forKey: Self.showThroughputGraphDefaultsKey)
         startObservingWorkspaceMountNotifications()
         pathSchemeSettingsObserver = resolvedPathSchemeStore.$appliedConfiguration
