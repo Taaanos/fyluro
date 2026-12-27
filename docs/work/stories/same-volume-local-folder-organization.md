@@ -3,7 +3,7 @@
 **Status:** `parked` (needs owner decisions, an ADR, and spec review before code)
 **Raised:** 2026-12-02 · **Type:** Behavior and storage feature (needs an ADR and spec updates before code)
 **Spec / Invariants:** `I-1`, `I-2`, `I-3`, `I-4`, `I-5`, `I-7`, `I-8`, `I-9`, `I-10`, [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 1, 3, 7, 8, and 11), [001-no-verification-opt-out.md](../../decisions/001-no-verification-opt-out.md), [004-app-sandbox-with-ad-hoc-signing.md](../../decisions/004-app-sandbox-with-ad-hoc-signing.md), [005-hardware-verification-cache-bypass.md](../../decisions/005-hardware-verification-cache-bypass.md)
-**Related:** `ST-19`, `ST-20`, `ST-22`
+**Related:** `ST-19`, `ST-20`, `ST-22`, `ST-27`, [013-capability-b-same-volume-organize.md](../../decisions/013-capability-b-same-volume-organize.md)
 
 ## Goal
 

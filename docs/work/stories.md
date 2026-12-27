@@ -26,6 +26,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-24 | Path-scheme mismatch preflight guard and local per-folder cache | `done` | No | [path-scheme-mismatch-guard.md](stories/path-scheme-mismatch-guard.md) |
 | ST-25 | Live-hash pre-copy duplicate skip (incremental ingest) | `done` | No | [live-hash-pre-copy-duplicate-skip.md](stories/live-hash-pre-copy-duplicate-skip.md) |
 | ST-26 | Standalone read-only archive verification (scrub from receipts) | `parked` | Yes (CLI vs app surface) | [Below](#st-26-standalone-read-only-archive-verification-scrub-from-receipts) |
+| ST-27 | Capability B: Same-volume organization by atomic move (Organize) | `parked` | Yes (approve `ADR-013` and Q1 to Q6) | [capability-b-same-volume-organize.md](stories/capability-b-same-volume-organize.md) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No | [Below](#completed-stories) |
 | ST-17 | GitHub Actions CI and E2E test pipeline | `parked` | No (solo dev; revisit for PRs) | [Below](#st-17-github-actions-ci-and-e2e-test-pipeline) |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No | [Below](#completed-stories) |
@@ -360,6 +361,23 @@ Re-read committed library files and compare their live SHA-256 hashes against `f
 
 **Next step:**
 Decide whether this workflow ships in the CLI first, the app first, or both.
+
+---
+
+### ST-27. Capability B: Same-volume organization by atomic move (Organize)
+
+- **Status:** `parked` (tentative; added 2026-12-27; owner may or may not revisit)
+- **Type:** New workflow / architecture (needs owner approval of `ADR-013` and `ROL-6` updates before code)
+- **Spec / Invariants:** I-1 to I-10 (Ingest unchanged), proposed O-1 to O-8, ROL-6 Sections 1, 3, 4, 7, 8, 10, and 11, `ADR-013`
+- **Detail file:** [capability-b-same-volume-organize.md](stories/capability-b-same-volume-organize.md)
+- **Related:** `ST-21`, `ST-22`, `ST-25`, `ST-26`, `ADR-010`, `ADR-012`
+
+**Goal:**
+Provide a separate **Organize** workflow that moves media between two non-overlapping folders on the same fixed volume without copying bytes.
+Use atomic `RENAME_EXCL` moves, zero file deletions, `ORGANIZED` receipts, and receipt-backed Undo while keeping Ingest pure.
+
+**Next step:**
+Revisit only if needed; then approve `ADR-013` and answer Q1 to Q6 in [013-capability-b-same-volume-organize.md](../decisions/013-capability-b-same-volume-organize.md#open-questions) before updating `ROL-6`.
 
 ---
 
