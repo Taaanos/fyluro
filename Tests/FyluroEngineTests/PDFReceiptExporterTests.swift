@@ -39,7 +39,7 @@ final class PDFReceiptExporterTests: XCTestCase {
             "per_file_outcomes": [],
         ]
 
-        let url = try PDFReceiptExporter().write(
+        let url = try PDFReceiptExporter(destinationRoot: tempRoot).write(
             sessionID: "session-123",
             sourcePath: "/source",
             destinationPath: "/dest",
@@ -95,7 +95,7 @@ final class PDFReceiptExporterTests: XCTestCase {
             errors: []
         )
 
-        let url = try PDFReceiptExporter().write(
+        let url = try PDFReceiptExporter(destinationRoot: tempRoot).write(
             sessionID: sessionID,
             sourcePath: "/source",
             destinationPath: "/dest",
@@ -167,7 +167,7 @@ final class PDFReceiptExporterTests: XCTestCase {
             errors: (0..<230).map { ScanErrorRecord(path: "/source/DCIM/BAD_\($0).JPG", message: "Could not read file") }
         )
 
-        let url = try PDFReceiptExporter().write(
+        let url = try PDFReceiptExporter(destinationRoot: tempRoot).write(
             sessionID: "BIG-CARD-0001",
             sourcePath: "/source",
             destinationPath: "/dest",
@@ -247,7 +247,7 @@ final class PDFReceiptExporterTests: XCTestCase {
             errors: []
         )
 
-        let url = try PDFReceiptExporter().write(
+        let url = try PDFReceiptExporter(destinationRoot: tempRoot).write(
             sessionID: "c2fc2705-5888-4bab-b698-db3f24a623e5",
             sourcePath: "/Volumes/Untitled",
             destinationPath: "/Volumes/Jubi/Archive",
@@ -270,7 +270,7 @@ final class PDFReceiptExporterTests: XCTestCase {
         XCTAssertGreaterThan(headingPage, 0)
         XCTAssertEqual(headingPageIndex, tablePageIndex)
 
-        let dryRunURL = try PDFReceiptExporter().write(
+        let dryRunURL = try PDFReceiptExporter(destinationRoot: tempRoot).write(
             sessionID: "c2fc2705-5888-4bab-b698-db3f24a623e6",
             sourcePath: "/Volumes/Untitled",
             destinationPath: "/Volumes/Jubi/Archive",
@@ -476,5 +476,182 @@ final class PDFReceiptExporterTests: XCTestCase {
         XCTAssertEqual(warnedReport.needsLook[0].label, "Library file changed")
         XCTAssertEqual(warnedReport.needsLook[0].path, "2026/202607/cam/Photos/A.JPG")
         XCTAssertEqual(warnedReport.needsLook[0].note, "hash differs from prior receipt prior-sess")
+    }
+
+    func testWriteRejectsSymlinksExistingPDFAndEscape() throws {
+        let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("fyluro-pdf-safety-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let outsideRoot = tempRoot.appendingPathComponent("outside", isDirectory: true)
+        let destRoot = tempRoot.appendingPathComponent("dest", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let scan = ScanSummary(
+            candidates: [], photoCount: 0, videoCount: 0, photoBytes: 0, videoBytes: 0,
+            filesInTypicalLocations: 0, filesOutsideTypicalLocations: 0, errors: []
+        )
+        let summaryData: [String: Any] = ["totals_by_outcome": [:], "per_file_outcomes": []]
+        let exporter = PDFReceiptExporter(destinationRoot: destRoot)
+
+        // _ingest_receipts symlink.
+        try FileManager.default.createSymbolicLink(
+            atPath: destRoot.appendingPathComponent("_ingest_receipts").path,
+            withDestinationPath: outsideRoot.path
+        )
+        XCTAssertThrowsError(try exporter.write(
+            sessionID: "s-dir",
+            sourcePath: "/source",
+            destinationPath: "/dest",
+            dryRun: true,
+            receiptSink: ReceiptSink(kind: .destination, path: destRoot.appendingPathComponent("_ingest_receipts/s-dir.ndjson").path),
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: summaryData,
+            scanSummary: scan
+        )) { error in
+            guard case SafeDestinationFileOpenerError.symlinkNotAllowed = error else {
+                return XCTFail("Expected symlinkNotAllowed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outsideRoot.path), [])
+
+        // Leaf .summary.pdf symlink and existing PDF no-overwrite.
+        let cleanDest = tempRoot.appendingPathComponent("clean-dest", isDirectory: true)
+        let receiptsDir = cleanDest.appendingPathComponent("_ingest_receipts", isDirectory: true)
+        try FileManager.default.createDirectory(at: receiptsDir, withIntermediateDirectories: true)
+        let cleanExporter = PDFReceiptExporter(destinationRoot: cleanDest)
+
+        let outsideTarget = outsideRoot.appendingPathComponent("keep.pdf")
+        try Data("keep".utf8).write(to: outsideTarget)
+        try FileManager.default.createSymbolicLink(
+            atPath: receiptsDir.appendingPathComponent("sym-leaf.summary.pdf").path,
+            withDestinationPath: outsideTarget.path
+        )
+        XCTAssertThrowsError(try cleanExporter.write(
+            sessionID: "sym-leaf",
+            sourcePath: "/source",
+            destinationPath: "/dest",
+            dryRun: true,
+            receiptSink: ReceiptSink(kind: .destination, path: receiptsDir.appendingPathComponent("sym-leaf.ndjson").path),
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: summaryData,
+            scanSummary: scan
+        )) { error in
+            guard case SafeDestinationFileOpenerError.symlinkNotAllowed = error else {
+                return XCTFail("Expected symlinkNotAllowed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("keep".utf8))
+
+        let existingPDF = receiptsDir.appendingPathComponent("exists.summary.pdf")
+        try Data("existing-pdf".utf8).write(to: existingPDF)
+        XCTAssertThrowsError(try cleanExporter.write(
+            sessionID: "exists",
+            sourcePath: "/source",
+            destinationPath: "/dest",
+            dryRun: true,
+            receiptSink: ReceiptSink(kind: .destination, path: receiptsDir.appendingPathComponent("exists.ndjson").path),
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: summaryData,
+            scanSummary: scan
+        )) { error in
+            XCTAssertEqual(error as? SafeDestinationFileOpenerError, .destinationNowExists)
+        }
+        XCTAssertEqual(try Data(contentsOf: existingPDF), Data("existing-pdf".utf8))
+        let entries = try FileManager.default.contentsOfDirectory(atPath: receiptsDir.path)
+        XCTAssertFalse(entries.contains { $0.hasSuffix(".pdf.tmp") })
+
+        // Output path escaping destinationRoot.
+        XCTAssertThrowsError(try cleanExporter.write(
+            sessionID: "escape",
+            sourcePath: "/source",
+            destinationPath: "/dest",
+            dryRun: true,
+            receiptSink: ReceiptSink(kind: .destination, path: outsideRoot.appendingPathComponent("escape.ndjson").path),
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: summaryData,
+            scanSummary: scan
+        )) { error in
+            guard case SafeDestinationFileOpenerError.outsideDestinationRoot = error else {
+                return XCTFail("Expected outsideDestinationRoot, got \(error)")
+            }
+        }
+    }
+
+    func testWriteLocalFallbackUsesFallbackRootAndRejectsSymlinks() throws {
+        let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("fyluro-pdf-fallback-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let destRoot = tempRoot.appendingPathComponent("dest", isDirectory: true)
+        let fallbackRoot = tempRoot.appendingPathComponent("fallback", isDirectory: true)
+        let outsideRoot = tempRoot.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let scan = ScanSummary(
+            candidates: [], photoCount: 0, videoCount: 0, photoBytes: 0, videoBytes: 0,
+            filesInTypicalLocations: 0, filesOutsideTypicalLocations: 0, errors: []
+        )
+        let summaryData: [String: Any] = ["totals_by_outcome": [:], "per_file_outcomes": []]
+        let exporter = PDFReceiptExporter(destinationRoot: destRoot, fallbackRoot: fallbackRoot)
+
+        let fallbackReceiptPath = fallbackRoot
+            .appendingPathComponent("fyluro/_ingest_receipts/fb-ok.ndjson", isDirectory: false)
+            .path
+        let writtenURL = try exporter.write(
+            sessionID: "fb-ok",
+            sourcePath: "/source",
+            destinationPath: "/dest",
+            dryRun: true,
+            receiptSink: ReceiptSink(kind: .localFallback, path: fallbackReceiptPath),
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: summaryData,
+            scanSummary: scan
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: writtenURL.path))
+
+        let badFallbackRoot = tempRoot.appendingPathComponent("bad-fallback", isDirectory: true)
+        try FileManager.default.createDirectory(at: badFallbackRoot, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: badFallbackRoot.appendingPathComponent("fyluro").path,
+            withDestinationPath: outsideRoot.path
+        )
+        let badExporter = PDFReceiptExporter(destinationRoot: destRoot, fallbackRoot: badFallbackRoot)
+        XCTAssertThrowsError(try badExporter.write(
+            sessionID: "fb-sym",
+            sourcePath: "/source",
+            destinationPath: "/dest",
+            dryRun: true,
+            receiptSink: ReceiptSink(
+                kind: .localFallback,
+                path: badFallbackRoot.appendingPathComponent("fyluro/_ingest_receipts/fb-sym.ndjson").path
+            ),
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: summaryData,
+            scanSummary: scan
+        )) { error in
+            guard case SafeDestinationFileOpenerError.symlinkNotAllowed = error else {
+                return XCTFail("Expected symlinkNotAllowed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outsideRoot.path), [])
     }
 }

@@ -625,11 +625,13 @@ extension IngestSession {
         }
 
         let copyEngine = StagingCopyEngine(
+            destinationRoot: context.destinationURL,
             configuration: .init(
                 verifyAfterCopy: true,
                 hardwareVerification: context.hardwareVerification,
                 maxParallelCopies: context.maxParallelCopies
             ),
+            fileOpenerHooks: destinationFileOpenerHooks,
             onEvent: { event in
                 guard case let .started(job) = event else {
                     return

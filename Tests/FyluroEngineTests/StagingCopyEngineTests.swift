@@ -187,6 +187,7 @@ final class StagingCopyEngineTests: XCTestCase {
         var verifyProgressByPath: [String: Int64] = [:]
 
         let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
             configuration: defaultConfig,
             fileDescriptorHooks: hooks,
             onVerifyPhaseStarted: {
@@ -249,6 +250,7 @@ final class StagingCopyEngineTests: XCTestCase {
         )
 
         let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
             configuration: .init(
                 verifyAfterCopy: true,
                 hardwareVerification: false,
@@ -301,6 +303,7 @@ final class StagingCopyEngineTests: XCTestCase {
         )
 
         let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
             configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 256),
             fileDescriptorHooks: hooks
         )
@@ -345,6 +348,7 @@ final class StagingCopyEngineTests: XCTestCase {
         )
 
         let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
             configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 256),
             fileDescriptorHooks: hooks
         )
@@ -384,6 +388,7 @@ final class StagingCopyEngineTests: XCTestCase {
 
         var cancelled = false
         let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
             configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 512),
             onVerifyProgress: { _, bytesVerified in
                 if bytesVerified >= 512 {
@@ -436,6 +441,7 @@ final class StagingCopyEngineTests: XCTestCase {
         }
 
         let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
             configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 256),
             onPreVerify: { job in
                 guard job.relativePath == "DCIM/100/IMG_BATCH_1.JPG" else {
@@ -468,11 +474,164 @@ final class StagingCopyEngineTests: XCTestCase {
         }
     }
 
+    func testCopyToStagingRejectsStagingDirectorySymlink() throws {
+        let outsideRoot = tempRoot.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+        let destRoot = tempRoot.appendingPathComponent("dest", isDirectory: true)
+        try FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: destRoot.appendingPathComponent("_ingest_staging").path,
+            withDestinationPath: outsideRoot.path
+        )
+
+        let bytes = Data("photo".utf8)
+        let sourcePath = try writeSourceFile(named: "IMG_SYM_DIR.JPG", bytes: bytes)
+        let stagingPath = destRoot.appendingPathComponent("_ingest_staging/s1/IMG_SYM_DIR.JPG").path
+        let engine = StagingCopyEngine(destinationRoot: destRoot)
+
+        do {
+            _ = try engine.copyToStaging(files: [.init(
+                relativePath: "DCIM/IMG_SYM_DIR.JPG",
+                sourcePath: sourcePath,
+                stagingPath: stagingPath,
+                finalPath: "/unused/final/IMG_SYM_DIR.JPG",
+                expectedBytes: Int64(bytes.count)
+            )])
+            XCTFail("Expected copy failure when _ingest_staging is a symlink")
+        } catch let error as StagingCopyEngine.EngineError {
+            guard case .runFailed(_, let failure) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(failure.phase, .copy)
+            XCTAssertTrue(failure.message.contains("symbolic link"))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outsideRoot.path), [])
+        }
+    }
+
+    func testCopyToStagingRejectsLeafSymlinkExistingFileAndEscape() throws {
+        let outsideRoot = tempRoot.appendingPathComponent("outside-leaf", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+        let outsideFile = outsideRoot.appendingPathComponent("target.jpg")
+        try Data("keep".utf8).write(to: outsideFile)
+
+        let destRoot = tempRoot.appendingPathComponent("dest-leaf", isDirectory: true)
+        let sessionDir = destRoot.appendingPathComponent("_ingest_staging/s2", isDirectory: true)
+        try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+
+        let bytes = Data("incoming".utf8)
+        let sourcePath = try writeSourceFile(named: "IMG_LEAF.JPG", bytes: bytes)
+        let engine = StagingCopyEngine(destinationRoot: destRoot)
+
+        // Leaf symlink at staging destination.
+        let leafSymlink = sessionDir.appendingPathComponent("IMG_LEAF.JPG").path
+        try FileManager.default.createSymbolicLink(atPath: leafSymlink, withDestinationPath: outsideFile.path)
+        do {
+            _ = try engine.copyToStaging(files: [.init(
+                relativePath: "DCIM/IMG_LEAF.JPG",
+                sourcePath: sourcePath,
+                stagingPath: leafSymlink,
+                finalPath: "/unused/final/IMG_LEAF.JPG",
+                expectedBytes: Int64(bytes.count)
+            )])
+            XCTFail("Expected copy failure for leaf staging symlink")
+        } catch let error as StagingCopyEngine.EngineError {
+            guard case .runFailed(_, let failure) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(failure.phase, .copy)
+            XCTAssertTrue(failure.message.contains("symbolic link"))
+            XCTAssertEqual(try Data(contentsOf: outsideFile), Data("keep".utf8))
+        }
+
+        // Pre-existing regular file at staging destination.
+        let existingPath = sessionDir.appendingPathComponent("EXISTS.JPG").path
+        try Data("already".utf8).write(to: URL(fileURLWithPath: existingPath))
+        do {
+            _ = try engine.copyToStaging(files: [.init(
+                relativePath: "DCIM/EXISTS.JPG",
+                sourcePath: sourcePath,
+                stagingPath: existingPath,
+                finalPath: "/unused/final/EXISTS.JPG",
+                expectedBytes: Int64(bytes.count)
+            )])
+            XCTFail("Expected copy failure for existing staging file")
+        } catch let error as StagingCopyEngine.EngineError {
+            guard case .runFailed(_, let failure) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(failure.phase, .copy)
+            XCTAssertEqual(failure.message, "Staging destination already exists")
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: existingPath)), Data("already".utf8))
+        }
+
+        // Staging path outside destinationRoot.
+        let escapedPath = outsideRoot.appendingPathComponent("escaped.jpg").path
+        do {
+            _ = try engine.copyToStaging(files: [.init(
+                relativePath: "DCIM/ESC.JPG",
+                sourcePath: sourcePath,
+                stagingPath: escapedPath,
+                finalPath: "/unused/final/ESC.JPG",
+                expectedBytes: Int64(bytes.count)
+            )])
+            XCTFail("Expected copy failure for escaped staging path")
+        } catch let error as StagingCopyEngine.EngineError {
+            guard case .runFailed(_, let failure) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(failure.phase, .copy)
+            XCTAssertTrue(failure.message.contains("outside library root"))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: escapedPath))
+        }
+    }
+
+    func testVerifyRejectsSymlinkSwappedInBeforeReadBack() throws {
+        let outsideRoot = tempRoot.appendingPathComponent("outside-verify", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+        let bytes = Data((0..<512).map { UInt8($0 % 200) })
+        let outsideTarget = outsideRoot.appendingPathComponent("swap.jpg")
+        try bytes.write(to: outsideTarget)
+
+        let sourcePath = try writeSourceFile(named: "IMG_SWAP.JPG", bytes: bytes)
+        let stagingPath = tempRoot
+            .appendingPathComponent("_ingest_staging/session-swap/IMG_SWAP.JPG", isDirectory: false)
+            .path
+
+        let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 256),
+            onPreVerify: { job in
+                try? FileManager.default.removeItem(atPath: job.stagingPath)
+                try? FileManager.default.createSymbolicLink(
+                    atPath: job.stagingPath,
+                    withDestinationPath: outsideTarget.path
+                )
+            }
+        )
+
+        do {
+            _ = try engine.copyToStaging(files: [.init(
+                relativePath: "DCIM/IMG_SWAP.JPG",
+                sourcePath: sourcePath,
+                stagingPath: stagingPath,
+                finalPath: "/unused/final/IMG_SWAP.JPG",
+                expectedBytes: Int64(bytes.count)
+            )])
+            XCTFail("Expected verify failure when staged file is swapped with symlink")
+        } catch let error as StagingCopyEngine.EngineError {
+            guard case .runFailed(_, let failure) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(failure.phase, .verify)
+            XCTAssertTrue(failure.message.contains("symbolic link"))
+        }
+    }
+
     private func runCopy(
         jobs: [StagingCopyEngine.FileJob],
         configuration: StagingCopyEngine.Configuration
     ) throws -> [StagingCopyEngine.FileResult] {
-        try StagingCopyEngine(configuration: configuration).copyToStaging(files: jobs)
+        try StagingCopyEngine(destinationRoot: tempRoot, configuration: configuration).copyToStaging(files: jobs)
     }
 
     private func writeSourceFile(named name: String, bytes: Data) throws -> String {

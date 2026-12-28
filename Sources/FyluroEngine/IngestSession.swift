@@ -253,6 +253,7 @@ public final class IngestSession: @unchecked Sendable {
         let receiptWriter = try ReceiptWriter(
             destRoot: context.destinationURL,
             sessionID: context.sessionID,
+            fileOpenerHooks: destinationFileOpenerHooks,
             injectedDestinationAppendFailureAtEventIndex: faultInjection.receiptFailDestinationAppendAtEventIndex
         )
         receiptWriter.onLineAppended = { [weak self] line in

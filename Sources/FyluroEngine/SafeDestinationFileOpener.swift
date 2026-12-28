@@ -242,8 +242,7 @@ struct SafeDestinationFileOpener {
         return (directoryFD, filename)
     }
 
-    func openOrCreateDestinationDirectory(for finalPath: String) throws -> (directoryFD: Int32, filename: String) {
-        let (directoryComponents, filename) = try relativePathComponents(for: finalPath)
+    func openOrCreateDirectory(atRelativeComponents directoryComponents: [String]) throws -> Int32 {
         guard var currentFD = try openDestinationRootDirectory(createIfMissing: true) else {
             throw SafeDestinationFileOpenerError.ioFailed("Failed to open destination root directory")
         }
@@ -271,12 +270,111 @@ struct SafeDestinationFileOpener {
                 currentFD = createdFD
             }
 
+            return currentFD
+        } catch {
+            close(currentFD)
+            throw error
+        }
+    }
+
+    func openOrCreateDestinationDirectory(for finalPath: String) throws -> (directoryFD: Int32, filename: String) {
+        let (directoryComponents, filename) = try relativePathComponents(for: finalPath)
+        let currentFD = try openOrCreateDirectory(atRelativeComponents: directoryComponents)
+        do {
             try checkDestinationEntryAbsentOrFail(in: currentFD, filename: filename)
             return (currentFD, filename)
         } catch {
             close(currentFD)
             throw error
         }
+    }
+
+    func createNewFileExclusive(
+        named filename: String,
+        in directoryFD: Int32,
+        append: Bool = false,
+        mode: mode_t = 0o644
+    ) throws -> Int32 {
+        var flags: Int32 = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW
+        if append {
+            flags |= O_APPEND
+        }
+
+        let fd = openat(directoryFD, filename, flags, mode)
+        if fd >= 0 {
+            return fd
+        }
+
+        let openErr = errno
+        if isSymbolicLink(filename, in: directoryFD) || openErr == ELOOP {
+            throw SafeDestinationFileOpenerError.symlinkNotAllowed(
+                "Destination path is a symbolic link: \(filename)"
+            )
+        }
+        if openErr == EEXIST {
+            throw SafeDestinationFileOpenerError.destinationNowExists
+        }
+
+        throw SafeDestinationFileOpenerError.ioFailed(
+            "Failed to create destination file \(filename): \(String(cString: strerror(openErr)))"
+        )
+    }
+
+    func renameFileExclusive(
+        from sourceFilename: String,
+        in sourceDirFD: Int32,
+        to destinationFilename: String,
+        in destinationDirFD: Int32
+    ) throws {
+        #if canImport(Darwin)
+        if renameatx_np(sourceDirFD, sourceFilename, destinationDirFD, destinationFilename, UInt32(RENAME_EXCL)) == 0 {
+            return
+        }
+        let renameErr = errno
+        if renameErr == EEXIST {
+            if isSymbolicLink(destinationFilename, in: destinationDirFD) {
+                throw SafeDestinationFileOpenerError.symlinkNotAllowed(
+                    "Destination path is a symbolic link: \(destinationFilename)"
+                )
+            }
+            throw SafeDestinationFileOpenerError.destinationNowExists
+        }
+        if renameErr != ENOTSUP && renameErr != EINVAL {
+            throw SafeDestinationFileOpenerError.ioFailed(
+                "Failed to rename \(sourceFilename) to \(destinationFilename): \(String(cString: strerror(renameErr)))"
+            )
+        }
+        #endif
+
+        try checkDestinationEntryAbsentOrFail(in: destinationDirFD, filename: destinationFilename)
+        if renameat(sourceDirFD, sourceFilename, destinationDirFD, destinationFilename) == 0 {
+            return
+        }
+        let fallbackErr = errno
+        if fallbackErr == EEXIST {
+            if isSymbolicLink(destinationFilename, in: destinationDirFD) {
+                throw SafeDestinationFileOpenerError.symlinkNotAllowed(
+                    "Destination path is a symbolic link: \(destinationFilename)"
+                )
+            }
+            throw SafeDestinationFileOpenerError.destinationNowExists
+        }
+        throw SafeDestinationFileOpenerError.ioFailed(
+            "Failed to rename \(sourceFilename) to \(destinationFilename): \(String(cString: strerror(fallbackErr)))"
+        )
+    }
+
+    func unlinkFileNoFollow(named filename: String, in directoryFD: Int32) throws {
+        if unlinkat(directoryFD, filename, 0) == 0 {
+            return
+        }
+        let unlinkErr = errno
+        if unlinkErr == ENOENT {
+            return
+        }
+        throw SafeDestinationFileOpenerError.ioFailed(
+            "Failed to remove destination file \(filename): \(String(cString: strerror(unlinkErr)))"
+        )
     }
 
     func validateExistingDestinationPath(_ path: String) throws {

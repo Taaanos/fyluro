@@ -49,7 +49,10 @@ extension IngestSession {
         emit(.phaseChanged(.finalize))
         if state.outcome.isCompleted, !context.dryRun {
             do {
-                if try StagingSessionCleanup().removeIfPresent(path: context.stagingSessionPath) {
+                if try StagingSessionCleanup(
+                    destinationRoot: context.destinationURL,
+                    fileOpenerHooks: destinationFileOpenerHooks
+                ).removeIfPresent(path: context.stagingSessionPath) {
                     state.touchedPaths.addDeletedPath(context.stagingSessionPath)
                     logger.info("staging_session_removed", metadata: [
                         "session_id": context.sessionID,
@@ -123,7 +126,11 @@ extension IngestSession {
                     errors: []
                 )
 
-                let pdfURL = try PDFReceiptExporter().write(
+                let pdfURL = try PDFReceiptExporter(
+                    destinationRoot: context.destinationURL,
+                    fallbackRoot: receiptWriter.fallbackRoot,
+                    fileOpenerHooks: destinationFileOpenerHooks
+                ).write(
                     sessionID: context.sessionID,
                     sourcePath: context.sourceURL.path,
                     destinationPath: context.destinationURL.path,

@@ -86,15 +86,18 @@ final class ReceiptWriter {
     static let defaultPeriodicFlushInterval: TimeInterval = 2.0
 
     let sessionID: String
+    let fallbackRoot: URL
 
     private(set) var sink: ReceiptSink
     private(set) var sinkTransitions: [ReceiptSinkTransition] = []
 
     private let lock = NSLock()
     private let fileManager: FileManager
+    private let destinationOpener: SafeDestinationFileOpener
+    private let fallbackOpener: SafeDestinationFileOpener
     private let destinationPath: String
     private let fallbackPath: String
-    private let appenderFactory: (String, FileManager) throws -> ReceiptAppending
+    private let appenderFactory: ((String, FileManager) throws -> ReceiptAppending)?
     private let periodicFlushInterval: TimeInterval
     private let nowProvider: () -> Date
     private let isoFormatter = ISO8601DateFormatter()
@@ -112,15 +115,26 @@ final class ReceiptWriter {
         destRoot: URL,
         sessionID: String,
         fileManager: FileManager = .default,
+        fallbackRoot: URL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true),
+        fileOpenerHooks: SafeDestinationFileOpener.Hooks = .system,
         injectedDestinationAppendFailureAtEventIndex: Int? = nil,
         periodicFlushInterval: TimeInterval = ReceiptWriter.defaultPeriodicFlushInterval,
         nowProvider: @escaping () -> Date = Date.init,
-        appenderFactory: @escaping (String, FileManager) throws -> ReceiptAppending = { path, fileManager in
-            try AppendOnlyLineAppender(path: path, fileManager: fileManager)
-        }
+        appenderFactory: ((String, FileManager) throws -> ReceiptAppending)? = nil
     ) throws {
         self.sessionID = sessionID
         self.fileManager = fileManager
+        self.fallbackRoot = fallbackRoot
+        self.destinationOpener = SafeDestinationFileOpener(
+            destinationRoot: destRoot,
+            fileManager: fileManager,
+            hooks: fileOpenerHooks
+        )
+        self.fallbackOpener = SafeDestinationFileOpener(
+            destinationRoot: fallbackRoot,
+            fileManager: fileManager,
+            hooks: fileOpenerHooks
+        )
         self.periodicFlushInterval = periodicFlushInterval
         self.nowProvider = nowProvider
         self.lastFlushAt = nowProvider()
@@ -131,7 +145,7 @@ final class ReceiptWriter {
         self.destinationPath = destinationDir
             .appendingPathComponent("\(sessionID).ndjson", isDirectory: false)
             .path
-        let fallbackDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let fallbackDir = fallbackRoot
             .appendingPathComponent("fyluro", isDirectory: true)
             .appendingPathComponent("_ingest_receipts", isDirectory: true)
         self.fallbackPath = fallbackDir
@@ -139,15 +153,33 @@ final class ReceiptWriter {
             .path
 
         do {
-            self.appender = try appenderFactory(destinationPath, fileManager)
+            if let appenderFactory {
+                self.appender = try appenderFactory(destinationPath, fileManager)
+            } else {
+                self.appender = try AppendOnlyLineAppender(path: destinationPath, fileOpener: destinationOpener)
+            }
             self.sink = ReceiptSink(kind: .destination, path: destinationPath)
             self.sinkPathHistory = [destinationPath]
             return
         } catch {
+            // Never silently fall back to local temp on I-9 containment violations or existing receipt collisions.
+            if let openerError = error as? SafeDestinationFileOpenerError {
+                switch openerError {
+                case .symlinkNotAllowed, .outsideDestinationRoot, .destinationNowExists:
+                    throw openerError
+                case .datalessFileNotAllowed, .ioFailed:
+                    break
+                }
+            }
+
             let destinationError = error
 
             do {
-                self.appender = try appenderFactory(fallbackPath, fileManager)
+                if let appenderFactory {
+                    self.appender = try appenderFactory(fallbackPath, fileManager)
+                } else {
+                    self.appender = try AppendOnlyLineAppender(path: fallbackPath, fileOpener: fallbackOpener)
+                }
                 self.sink = ReceiptSink(kind: .localFallback, path: fallbackPath)
                 self.sinkPathHistory = [fallbackPath]
                 return
@@ -334,7 +366,12 @@ final class ReceiptWriter {
         }
 
         let previousSink = sink
-        let fallbackAppender = try appenderFactory(fallbackPath, fileManager)
+        let fallbackAppender: ReceiptAppending
+        if let appenderFactory {
+            fallbackAppender = try appenderFactory(fallbackPath, fileManager)
+        } else {
+            fallbackAppender = try AppendOnlyLineAppender(path: fallbackPath, fileOpener: fallbackOpener)
+        }
         self.appender = fallbackAppender
         self.sink = ReceiptSink(kind: .localFallback, path: fallbackPath)
         sinkTransitions.append(ReceiptSinkTransition(
@@ -360,23 +397,17 @@ private final class AppendOnlyLineAppender: ReceiptAppending {
     private let fd: Int32
     private var hasUnflushedWrites = false
 
-    init(path: String, fileManager: FileManager) throws {
+    init(path: String, fileOpener: SafeDestinationFileOpener) throws {
         self.path = path
 
-        let fileURL = URL(fileURLWithPath: path, isDirectory: false)
-        let dirURL = fileURL.deletingLastPathComponent()
-        try fileManager.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        let parent = try fileOpener.openOrCreateDestinationDirectory(for: path)
+        defer { close(parent.directoryFD) }
 
-        if !fileManager.fileExists(atPath: path),
-           !fileManager.createFile(atPath: path, contents: nil) {
-            throw ReceiptWriterError.openFailed(path: path, errnoCode: errno)
-        }
-
-        let descriptor = open(path, O_WRONLY | O_APPEND)
-        if descriptor == -1 {
-            throw ReceiptWriterError.openFailed(path: path, errnoCode: errno)
-        }
-        self.fd = descriptor
+        self.fd = try fileOpener.createNewFileExclusive(
+            named: parent.filename,
+            in: parent.directoryFD,
+            append: true
+        )
     }
 
     deinit {

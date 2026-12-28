@@ -128,6 +128,123 @@ final class ReceiptWriterTests: XCTestCase {
         XCTAssertEqual(fallbackEvents[1]["event_type"] as? String, ReceiptEventType.fileVerified.rawValue)
     }
 
+    func testRejectsDestinationSymlinkAndExistingReceiptWithoutFallingBack() throws {
+        let outsideRoot = tempRoot.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+        let fallbackRoot = tempRoot.appendingPathComponent("fallback", isDirectory: true)
+        let destRoot = tempRoot.appendingPathComponent("dest", isDirectory: true)
+        try FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+
+        // _ingest_receipts directory symlink.
+        try FileManager.default.createSymbolicLink(
+            atPath: destRoot.appendingPathComponent("_ingest_receipts").path,
+            withDestinationPath: outsideRoot.path
+        )
+        XCTAssertThrowsError(try ReceiptWriter(
+            destRoot: destRoot,
+            sessionID: "sym-dir",
+            fallbackRoot: fallbackRoot
+        )) { error in
+            guard case SafeDestinationFileOpenerError.symlinkNotAllowed = error else {
+                return XCTFail("Expected symlinkNotAllowed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outsideRoot.path), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fallbackRoot.path))
+
+        // Leaf .ndjson symlink and pre-existing regular file.
+        let cleanDest = tempRoot.appendingPathComponent("clean-dest", isDirectory: true)
+        let receiptsDir = cleanDest.appendingPathComponent("_ingest_receipts", isDirectory: true)
+        try FileManager.default.createDirectory(at: receiptsDir, withIntermediateDirectories: true)
+
+        let outsideFile = outsideRoot.appendingPathComponent("keep.ndjson")
+        try Data("keep".utf8).write(to: outsideFile)
+        try FileManager.default.createSymbolicLink(
+            atPath: receiptsDir.appendingPathComponent("sym-leaf.ndjson").path,
+            withDestinationPath: outsideFile.path
+        )
+        XCTAssertThrowsError(try ReceiptWriter(
+            destRoot: cleanDest,
+            sessionID: "sym-leaf",
+            fallbackRoot: fallbackRoot
+        )) { error in
+            guard case SafeDestinationFileOpenerError.symlinkNotAllowed = error else {
+                return XCTFail("Expected symlinkNotAllowed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: outsideFile), Data("keep".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fallbackRoot.path))
+
+        let existingReceipt = receiptsDir.appendingPathComponent("existing.ndjson")
+        try Data("existing".utf8).write(to: existingReceipt)
+        XCTAssertThrowsError(try ReceiptWriter(
+            destRoot: cleanDest,
+            sessionID: "existing",
+            fallbackRoot: fallbackRoot
+        )) { error in
+            XCTAssertEqual(error as? SafeDestinationFileOpenerError, .destinationNowExists)
+        }
+        XCTAssertEqual(try Data(contentsOf: existingReceipt), Data("existing".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fallbackRoot.path))
+    }
+
+    func testRejectsFallbackSymlinkAndAllowsRealTempFallback() throws {
+        let outsideRoot = tempRoot.appendingPathComponent("outside-fb", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+        // Regular file as destRoot deterministically makes O_DIRECTORY open fail with ENOTDIR.
+        let unusableDest = tempRoot.appendingPathComponent("not-a-dir", isDirectory: false)
+        try Data("file".utf8).write(to: unusableDest)
+
+        // Symlink at fallbackRoot/fyluro.
+        let badFallback1 = tempRoot.appendingPathComponent("bad-fb-1", isDirectory: true)
+        try FileManager.default.createDirectory(at: badFallback1, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: badFallback1.appendingPathComponent("fyluro").path,
+            withDestinationPath: outsideRoot.path
+        )
+        XCTAssertThrowsError(try ReceiptWriter(
+            destRoot: unusableDest,
+            sessionID: "fb-sym-1",
+            fallbackRoot: badFallback1
+        )) { error in
+            guard case ReceiptWriterError.noWritableReceiptPath(_, let fallbackError) = error,
+                  case SafeDestinationFileOpenerError.symlinkNotAllowed = fallbackError else {
+                return XCTFail("Expected noWritableReceiptPath with symlinkNotAllowed, got \(error)")
+            }
+        }
+
+        // Symlink at fallbackRoot/fyluro/_ingest_receipts.
+        let badFallback2 = tempRoot.appendingPathComponent("bad-fb-2", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: badFallback2.appendingPathComponent("fyluro", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: badFallback2.appendingPathComponent("fyluro/_ingest_receipts").path,
+            withDestinationPath: outsideRoot.path
+        )
+        XCTAssertThrowsError(try ReceiptWriter(
+            destRoot: unusableDest,
+            sessionID: "fb-sym-2",
+            fallbackRoot: badFallback2
+        )) { error in
+            guard case ReceiptWriterError.noWritableReceiptPath(_, let fallbackError) = error,
+                  case SafeDestinationFileOpenerError.symlinkNotAllowed = fallbackError else {
+                return XCTFail("Expected noWritableReceiptPath with symlinkNotAllowed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outsideRoot.path), [])
+
+        // Real NSTemporaryDirectory() fallback opens safely via SafeDestinationFileOpener.
+        let sessionID = "real-temp-fallback-\(UUID().uuidString.lowercased())"
+        let writer = try ReceiptWriter(destRoot: unusableDest, sessionID: sessionID)
+        defer { try? FileManager.default.removeItem(atPath: writer.sink.path) }
+        XCTAssertEqual(writer.sink.kind, .localFallback)
+        try writer.append(eventType: .sessionStarted, phase: .scan, data: ["ok": true], flushPolicy: .immediate)
+        let events = try readEvents(atPath: writer.sink.path)
+        XCTAssertEqual(events.count, 1)
+    }
+
     private func readEvents(atPath path: String) throws -> [[String: Any]] {
         let fileData = try Data(contentsOf: URL(fileURLWithPath: path, isDirectory: false))
         let text = String(decoding: fileData, as: UTF8.self)

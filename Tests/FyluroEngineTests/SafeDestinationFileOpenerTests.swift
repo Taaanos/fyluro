@@ -175,4 +175,92 @@ final class SafeDestinationFileOpenerTests: XCTestCase {
             XCTAssertTrue(message.contains("disable OS cache"))
         }
     }
+
+    func testOpenOrCreateDirectoryCreatesNestedDirsAndRejectsSymlink() throws {
+        let opener = SafeDestinationFileOpener(destinationRoot: libraryRoot)
+        let dirFD = try opener.openOrCreateDirectory(atRelativeComponents: ["_ingest_staging", "session-1", "nested"])
+        close(dirFD)
+
+        let expectedDir = libraryRoot.appendingPathComponent("_ingest_staging/session-1/nested", isDirectory: true)
+        var isDir: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedDir.path, isDirectory: &isDir))
+        XCTAssertTrue(isDir.boolValue)
+
+        let linkDir = libraryRoot.appendingPathComponent("linked-dir", isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: linkDir.path, withDestinationPath: outsideRoot.path)
+        XCTAssertThrowsError(try opener.openOrCreateDirectory(atRelativeComponents: ["linked-dir", "sub"])) { error in
+            guard case SafeDestinationFileOpenerError.symlinkNotAllowed = error else {
+                return XCTFail("Expected symlinkNotAllowed, got \(error)")
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outsideRoot.appendingPathComponent("sub").path))
+    }
+
+    func testCreateNewFileExclusiveRejectsExistingFileAndSymlink() throws {
+        let opener = SafeDestinationFileOpener(destinationRoot: libraryRoot)
+        let dirFD = try opener.openOrCreateDirectory(atRelativeComponents: ["out"])
+        defer { close(dirFD) }
+
+        let createdFD = try opener.createNewFileExclusive(named: "new.txt", in: dirFD)
+        XCTAssertEqual(write(createdFD, "hello", 5), 5)
+        XCTAssertEqual(close(createdFD), 0)
+
+        XCTAssertThrowsError(try opener.createNewFileExclusive(named: "new.txt", in: dirFD)) { error in
+            XCTAssertEqual(error as? SafeDestinationFileOpenerError, .destinationNowExists)
+        }
+        let existingData = try Data(contentsOf: libraryRoot.appendingPathComponent("out/new.txt"))
+        XCTAssertEqual(existingData, Data("hello".utf8))
+
+        let outsideTarget = outsideRoot.appendingPathComponent("target.txt")
+        try Data("original".utf8).write(to: outsideTarget)
+        let linkURL = libraryRoot.appendingPathComponent("out/link.txt")
+        try FileManager.default.createSymbolicLink(atPath: linkURL.path, withDestinationPath: outsideTarget.path)
+
+        XCTAssertThrowsError(try opener.createNewFileExclusive(named: "link.txt", in: dirFD)) { error in
+            guard case SafeDestinationFileOpenerError.symlinkNotAllowed = error else {
+                return XCTFail("Expected symlinkNotAllowed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("original".utf8))
+    }
+
+    func testRenameFileExclusiveRejectsExistingFileAndSymlink() throws {
+        let opener = SafeDestinationFileOpener(destinationRoot: libraryRoot)
+        let dirFD = try opener.openOrCreateDirectory(atRelativeComponents: ["ren"])
+        defer { close(dirFD) }
+
+        let srcFD = try opener.createNewFileExclusive(named: "src.tmp", in: dirFD)
+        XCTAssertEqual(write(srcFD, "payload", 7), 7)
+        XCTAssertEqual(close(srcFD), 0)
+
+        try opener.renameFileExclusive(from: "src.tmp", in: dirFD, to: "dst.txt", in: dirFD)
+        XCTAssertEqual(try Data(contentsOf: libraryRoot.appendingPathComponent("ren/dst.txt")), Data("payload".utf8))
+
+        let src2FD = try opener.createNewFileExclusive(named: "src2.tmp", in: dirFD)
+        XCTAssertEqual(write(src2FD, "other", 5), 5)
+        XCTAssertEqual(close(src2FD), 0)
+
+        XCTAssertThrowsError(try opener.renameFileExclusive(from: "src2.tmp", in: dirFD, to: "dst.txt", in: dirFD)) { error in
+            XCTAssertEqual(error as? SafeDestinationFileOpenerError, .destinationNowExists)
+        }
+        XCTAssertEqual(try Data(contentsOf: libraryRoot.appendingPathComponent("ren/dst.txt")), Data("payload".utf8))
+
+        let outsideTarget = outsideRoot.appendingPathComponent("keep.txt")
+        try Data("keep".utf8).write(to: outsideTarget)
+        try FileManager.default.createSymbolicLink(
+            atPath: libraryRoot.appendingPathComponent("ren/sym.txt").path,
+            withDestinationPath: outsideTarget.path
+        )
+
+        XCTAssertThrowsError(try opener.renameFileExclusive(from: "src2.tmp", in: dirFD, to: "sym.txt", in: dirFD)) { error in
+            guard case SafeDestinationFileOpenerError.symlinkNotAllowed = error else {
+                return XCTFail("Expected symlinkNotAllowed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("keep".utf8))
+        try opener.unlinkFileNoFollow(named: "src2.tmp", in: dirFD)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: libraryRoot.appendingPathComponent("ren/src2.tmp").path))
+        // Missing file unlink succeeds idempotently.
+        XCTAssertNoThrow(try opener.unlinkFileNoFollow(named: "does-not-exist.tmp", in: dirFD))
+    }
 }

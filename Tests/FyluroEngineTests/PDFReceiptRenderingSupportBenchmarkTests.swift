@@ -110,7 +110,7 @@ final class PDFReceiptRenderingSupportBenchmarkTests: XCTestCase {
         ]
 
         let (time, producedURL) = try Self.measure {
-            try PDFReceiptExporter().write(
+            try PDFReceiptExporter(destinationRoot: tempRoot).write(
                 sessionID: "session-123",
                 sourcePath: "/source",
                 destinationPath: "/dest",

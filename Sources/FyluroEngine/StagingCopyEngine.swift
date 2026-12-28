@@ -136,6 +136,7 @@ struct StagingCopyEngine {
 
     private let configuration: Configuration
     private let fileManager: FileManager
+    private let fileOpener: SafeDestinationFileOpener
     private let fileDescriptorHooks: FileDescriptorHooks
     private let onEvent: ((Event) -> Void)?
     private let onBeforeCopy: ((FileJob) throws -> Void)?
@@ -147,8 +148,10 @@ struct StagingCopyEngine {
     private let shouldCancel: (() -> Bool)?
 
     init(
+        destinationRoot: URL,
         configuration: Configuration = Configuration(),
         fileManager: FileManager = .default,
+        fileOpenerHooks: SafeDestinationFileOpener.Hooks = .system,
         fileDescriptorHooks: FileDescriptorHooks = .system,
         onEvent: ((Event) -> Void)? = nil,
         onBeforeCopy: ((FileJob) throws -> Void)? = nil,
@@ -161,6 +164,11 @@ struct StagingCopyEngine {
     ) {
         self.configuration = configuration
         self.fileManager = fileManager
+        self.fileOpener = SafeDestinationFileOpener(
+            destinationRoot: destinationRoot,
+            fileManager: fileManager,
+            hooks: fileOpenerHooks
+        )
         self.fileDescriptorHooks = fileDescriptorHooks
         self.onEvent = onEvent
         self.onBeforeCopy = onBeforeCopy
@@ -272,16 +280,39 @@ struct StagingCopyEngine {
     }
 
     private func flushStagingVolume(anchor: StagedCopyRecord, allRecords: [StagedCopyRecord]) throws {
-        let fd = open(anchor.job.stagingPath, O_RDONLY)
-        guard fd >= 0 else {
-            let message = "Failed to open staged file for volume flush: \(lastErrnoMessage())"
+        let openResult: ExistingFileOpenResult
+        do {
+            openResult = try fileOpener.openExistingFileForRead(
+                atPath: anchor.job.stagingPath,
+                disableOSCache: false
+            )
+        } catch {
+            let message = "Failed to open staged file for volume flush: \(error.localizedDescription)"
             throw makeFlushFailure(anchor: anchor, allRecords: allRecords, message: message)
         }
+
+        let opened: OpenedDestinationFile
+        switch openResult {
+        case .missing:
+            throw makeFlushFailure(
+                anchor: anchor,
+                allRecords: allRecords,
+                message: "Failed to open staged file for volume flush: missing file"
+            )
+        case .nonRegular:
+            throw makeFlushFailure(
+                anchor: anchor,
+                allRecords: allRecords,
+                message: "Failed to open staged file for volume flush: staging path is not a regular file"
+            )
+        case .regularFile(let openedFile):
+            opened = openedFile
+        }
         defer {
-            close(fd)
+            close(opened.fileDescriptor)
         }
 
-        if fileDescriptorHooks.syncStagingVolume(fd) != 0 {
+        if fileDescriptorHooks.syncStagingVolume(opened.fileDescriptor) != 0 {
             let message = "Failed to flush staging volume to disk: \(lastErrnoMessage())"
             throw makeFlushFailure(anchor: anchor, allRecords: allRecords, message: message)
         }
@@ -423,135 +454,146 @@ struct StagingCopyEngine {
             )
         }
 
-        let stagingURL = URL(fileURLWithPath: job.stagingPath, isDirectory: false)
-        let stagingDirURL = stagingURL.deletingLastPathComponent()
         // The temporary name has a fixed length. It must not contain the filename:
         // a legal 205-byte or longer filename would make the temporary name exceed
         // the 255-byte component limit and abort the run (KI-1).
         let tempName = ".fyluro-\(UUID().uuidString.lowercased()).tmp"
-        let tempURL = stagingDirURL.appendingPathComponent(tempName, isDirectory: false)
 
         do {
-            do {
-                try onBeforeCopy?(job)
-            } catch {
-                throw SingleFileError(failure: makeFailure(
-                    phase: .copy,
-                    message: error.localizedDescription
-                ))
-            }
-
-            try fileManager.createDirectory(at: stagingDirURL, withIntermediateDirectories: true)
-
-            if fileManager.fileExists(atPath: job.stagingPath) {
-                throw SingleFileError(failure: makeFailure(
-                    phase: .copy,
-                    message: "Staging destination already exists"
-                ))
-            }
-
-            guard fileManager.createFile(atPath: tempURL.path, contents: nil) else {
-                throw SingleFileError(failure: makeFailure(
-                    phase: .copy,
-                    message: "Failed to create temporary staging file"
-                ))
-            }
-
-            let sourceFD = try openValidatedSourceFileDescriptor(job: job, makeFailure: makeFailure)
-            var tempFD = open(tempURL.path, O_WRONLY | O_TRUNC)
-            guard tempFD >= 0 else {
-                let message = lastErrnoMessage()
-                close(sourceFD)
-                throw SingleFileError(failure: makeFailure(
-                    phase: .copy,
-                    message: "Failed to open temporary staging output stream: \(message)"
-                ))
-            }
-
-            defer {
-                close(sourceFD)
-                if tempFD >= 0 {
-                    close(tempFD)
-                }
-            }
-
-            if configuration.hardwareVerification {
-                if fileDescriptorHooks.disableStagingWriteCache(tempFD) != 0 {
-                    throw SingleFileError(failure: makeFailure(
-                        phase: .copy,
-                        message: "Failed to disable staging write cache: \(lastErrnoMessage())"
-                    ))
-                }
-            }
-
-            var hasher = SHA256Hasher()
-            var bytesCopied: Int64 = 0
-            var buffer = [UInt8](repeating: 0, count: configuration.chunkSize)
-
-            while true {
-                if shouldCancel?() == true {
-                    throw SingleFileError(failure: makeFailure(
-                        phase: .copy,
-                        message: "Ingest cancelled during copy"
-                    ))
-                }
-
-                let bytesRead = try readFromSourceFileDescriptor(sourceFD, into: &buffer, makeFailure: makeFailure)
-                if bytesRead == 0 {
-                    break
-                }
-
-                try writeToStagingFileDescriptor(
-                    tempFD,
-                    from: buffer,
-                    count: bytesRead,
-                    makeFailure: makeFailure
-                )
-
-                hasher.update(bytes: buffer, count: bytesRead)
-                bytesCopied += Int64(bytesRead)
-                onProgress?(job, bytesCopied)
-            }
-
-            if bytesCopied != job.expectedBytes {
-                throw SingleFileError(failure: makeFailure(
-                    phase: .copy,
-                    message: "Copied bytes (\(bytesCopied)) do not match expected bytes (\(job.expectedBytes))",
-                    expectedBytes: job.expectedBytes,
-                    actualBytes: bytesCopied
-                ))
-            }
-
-            if close(tempFD) != 0 {
-                tempFD = -1
-                throw SingleFileError(failure: makeFailure(
-                    phase: .copy,
-                    message: "Failed to close temporary staging file: \(lastErrnoMessage())"
-                ))
-            }
-            tempFD = -1
-
-            let sourceHash = hasher.finalizeHex()
-
-            do {
-                try fileManager.moveItem(at: tempURL, to: stagingURL)
-            } catch {
-                throw SingleFileError(failure: makeFailure(
-                    phase: .copy,
-                    message: "Failed to atomically rename temporary staging file: \(error.localizedDescription)"
-                ))
-            }
-
-            return StagedCopyRecord(
-                job: job,
-                bytesCopied: bytesCopied,
-                sourceHashSHA256: sourceHash,
-                copyDurationMS: elapsedMilliseconds(since: copyPhaseStartedAt)
-            )
+            try onBeforeCopy?(job)
         } catch {
-            try? fileManager.removeItem(at: tempURL)
-            throw error
+            throw SingleFileError(failure: makeFailure(
+                phase: .copy,
+                message: error.localizedDescription
+            ))
         }
+
+        let parentDir: (directoryFD: Int32, filename: String)
+        do {
+            parentDir = try fileOpener.openOrCreateDestinationDirectory(for: job.stagingPath)
+        } catch SafeDestinationFileOpenerError.destinationNowExists {
+            throw SingleFileError(failure: makeFailure(
+                phase: .copy,
+                message: "Staging destination already exists"
+            ))
+        } catch {
+            throw SingleFileError(failure: makeFailure(
+                phase: .copy,
+                message: error.localizedDescription
+            ))
+        }
+        defer {
+            close(parentDir.directoryFD)
+        }
+
+        let sourceFD = try openValidatedSourceFileDescriptor(job: job, makeFailure: makeFailure)
+        defer {
+            close(sourceFD)
+        }
+
+        var tempFD: Int32
+        do {
+            tempFD = try fileOpener.createNewFileExclusive(named: tempName, in: parentDir.directoryFD)
+        } catch {
+            throw SingleFileError(failure: makeFailure(
+                phase: .copy,
+                message: "Failed to create temporary staging file: \(error.localizedDescription)"
+            ))
+        }
+        var tempUnrenamed = true
+        defer {
+            if tempFD >= 0 {
+                close(tempFD)
+            }
+            if tempUnrenamed {
+                try? fileOpener.unlinkFileNoFollow(named: tempName, in: parentDir.directoryFD)
+            }
+        }
+
+        if configuration.hardwareVerification {
+            if fileDescriptorHooks.disableStagingWriteCache(tempFD) != 0 {
+                throw SingleFileError(failure: makeFailure(
+                    phase: .copy,
+                    message: "Failed to disable staging write cache: \(lastErrnoMessage())"
+                ))
+            }
+        }
+
+        var hasher = SHA256Hasher()
+        var bytesCopied: Int64 = 0
+        var buffer = [UInt8](repeating: 0, count: configuration.chunkSize)
+
+        while true {
+            if shouldCancel?() == true {
+                throw SingleFileError(failure: makeFailure(
+                    phase: .copy,
+                    message: "Ingest cancelled during copy"
+                ))
+            }
+
+            let bytesRead = try readFromSourceFileDescriptor(sourceFD, into: &buffer, makeFailure: makeFailure)
+            if bytesRead == 0 {
+                break
+            }
+
+            try writeToStagingFileDescriptor(
+                tempFD,
+                from: buffer,
+                count: bytesRead,
+                makeFailure: makeFailure
+            )
+
+            hasher.update(bytes: buffer, count: bytesRead)
+            bytesCopied += Int64(bytesRead)
+            onProgress?(job, bytesCopied)
+        }
+
+        if bytesCopied != job.expectedBytes {
+            throw SingleFileError(failure: makeFailure(
+                phase: .copy,
+                message: "Copied bytes (\(bytesCopied)) do not match expected bytes (\(job.expectedBytes))",
+                expectedBytes: job.expectedBytes,
+                actualBytes: bytesCopied
+            ))
+        }
+
+        if close(tempFD) != 0 {
+            tempFD = -1
+            throw SingleFileError(failure: makeFailure(
+                phase: .copy,
+                message: "Failed to close temporary staging file: \(lastErrnoMessage())"
+            ))
+        }
+        tempFD = -1
+
+        let sourceHash = hasher.finalizeHex()
+
+        do {
+            try fileOpener.renameFileExclusive(
+                from: tempName,
+                in: parentDir.directoryFD,
+                to: parentDir.filename,
+                in: parentDir.directoryFD
+            )
+            tempUnrenamed = false
+        } catch SafeDestinationFileOpenerError.destinationNowExists {
+            throw SingleFileError(failure: makeFailure(
+                phase: .copy,
+                message: "Staging destination already exists"
+            ))
+        } catch {
+            throw SingleFileError(failure: makeFailure(
+                phase: .copy,
+                message: "Failed to atomically rename temporary staging file: \(error.localizedDescription)"
+            ))
+        }
+
+        return StagedCopyRecord(
+            job: job,
+            bytesCopied: bytesCopied,
+            sourceHashSHA256: sourceHash,
+            copyDurationMS: elapsedMilliseconds(since: copyPhaseStartedAt)
+        )
     }
 
     private func verifySingleStagedFile(_ record: StagedCopyRecord) throws -> FileResult {
@@ -801,15 +843,20 @@ struct StagingCopyEngine {
     }
 
     private func hashFileSHA256(path: String, job: FileJob) throws -> (hash: String, bytes: Int64) {
-        let fd = open(path, O_RDONLY)
-        guard fd >= 0 else {
+        let openResult: ExistingFileOpenResult
+        do {
+            openResult = try fileOpener.openExistingFileForRead(
+                atPath: path,
+                disableOSCache: false
+            )
+        } catch {
             throw SingleFileError(failure: FileFailure(
                 relativePath: job.relativePath,
                 sourcePath: job.sourcePath,
                 stagingPath: job.stagingPath,
                 finalPath: job.finalPath,
                 phase: .verify,
-                message: "Failed to open read-back stream: \(lastErrnoMessage())",
+                message: "Failed to open read-back stream: \(error.localizedDescription)",
                 expectedBytes: nil,
                 actualBytes: nil,
                 expectedHashSHA256: nil,
@@ -818,6 +865,43 @@ struct StagingCopyEngine {
                 verifyDurationMS: 0
             ))
         }
+
+        let opened: OpenedDestinationFile
+        switch openResult {
+        case .missing:
+            throw SingleFileError(failure: FileFailure(
+                relativePath: job.relativePath,
+                sourcePath: job.sourcePath,
+                stagingPath: job.stagingPath,
+                finalPath: job.finalPath,
+                phase: .verify,
+                message: "Failed to open read-back stream: missing file",
+                expectedBytes: nil,
+                actualBytes: nil,
+                expectedHashSHA256: nil,
+                actualHashSHA256: nil,
+                copyDurationMS: 0,
+                verifyDurationMS: 0
+            ))
+        case .nonRegular:
+            throw SingleFileError(failure: FileFailure(
+                relativePath: job.relativePath,
+                sourcePath: job.sourcePath,
+                stagingPath: job.stagingPath,
+                finalPath: job.finalPath,
+                phase: .verify,
+                message: "Failed to open read-back stream: staging path is not a regular file",
+                expectedBytes: nil,
+                actualBytes: nil,
+                expectedHashSHA256: nil,
+                actualHashSHA256: nil,
+                copyDurationMS: 0,
+                verifyDurationMS: 0
+            ))
+        case .regularFile(let openedFile):
+            opened = openedFile
+        }
+        let fd = opened.fileDescriptor
 
         defer {
             close(fd)
