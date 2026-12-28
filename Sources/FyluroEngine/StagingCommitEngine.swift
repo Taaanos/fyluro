@@ -104,11 +104,60 @@ struct StagingCommitEngine {
         case runFailed(partialResults: [FileResult], remaining: [FileJob], failure: FileFailure)
     }
 
+    struct CrossVolumeCopyHooks {
+        var disableWriteCache: (Int32) -> Int32
+        var readBytes: (Int32, UnsafeMutableRawPointer, Int) -> Int
+        var writeBytes: (Int32, UnsafeRawPointer, Int) -> Int
+        var syncFile: (Int32, Bool) -> Int32
+        var closeFile: (Int32) -> Int32
+
+        static let system = CrossVolumeCopyHooks(
+            disableWriteCache: { fd in
+                #if canImport(Darwin)
+                if fcntl(fd, F_NOCACHE, 1) == 0 {
+                    return 0
+                }
+                if errno == ENOTSUP || errno == EINVAL || errno == ENOTTY {
+                    return 0
+                }
+                return -1
+                #else
+                return 0
+                #endif
+            },
+            readBytes: { fd, buffer, count in
+                read(fd, buffer, count)
+            },
+            writeBytes: { fd, buffer, count in
+                write(fd, buffer, count)
+            },
+            syncFile: { fd, hardwareVerification in
+                #if canImport(Darwin)
+                if hardwareVerification {
+                    if fcntl(fd, F_FULLFSYNC) == 0 {
+                        return 0
+                    }
+                    if errno != ENOTSUP && errno != EINVAL && errno != ENOTTY {
+                        return -1
+                    }
+                }
+                #else
+                _ = hardwareVerification
+                #endif
+                return fsync(fd)
+            },
+            closeFile: { fd in
+                close(fd)
+            }
+        )
+    }
+
     private let destinationRoot: URL
     private let configuration: Configuration
     private let fileManager: FileManager
     private let mediaTypeDirectoryResolver: MediaTypeDirectoryResolver
     private let fileOpener: SafeDestinationFileOpener
+    private let crossVolumeCopyHooks: CrossVolumeCopyHooks
     private let simulateCrossVolumeRename: Bool
     private let onBeforeMove: ((FileJob, String) throws -> Void)?
     private let onCommitted: ((FileResult) -> Void)?
@@ -118,6 +167,7 @@ struct StagingCommitEngine {
         configuration: Configuration = Configuration(),
         fileManager: FileManager = .default,
         fileOpenerHooks: SafeDestinationFileOpener.Hooks = .system,
+        crossVolumeCopyHooks: CrossVolumeCopyHooks = .system,
         simulateCrossVolumeRename: Bool = false,
         onBeforeMove: ((FileJob, String) throws -> Void)? = nil,
         onCommitted: ((FileResult) -> Void)? = nil
@@ -131,6 +181,7 @@ struct StagingCommitEngine {
             fileManager: fileManager,
             hooks: fileOpenerHooks
         )
+        self.crossVolumeCopyHooks = crossVolumeCopyHooks
         self.simulateCrossVolumeRename = simulateCrossVolumeRename
         self.onBeforeMove = onBeforeMove
         self.onCommitted = onCommitted
@@ -235,7 +286,7 @@ struct StagingCommitEngine {
 
                     try onBeforeMove?(job, finalPath)
                     let moveStrategy = try moveStagingToFinal(
-                        stagingPath: job.stagingPath,
+                        job: job,
                         finalPath: finalPath,
                         destinationDirFD: parentDir.directoryFD,
                         destinationFilename: parentDir.filename
@@ -399,11 +450,12 @@ struct StagingCommitEngine {
     }
 
     private func moveStagingToFinal(
-        stagingPath: String,
+        job: FileJob,
         finalPath: String,
         destinationDirFD: Int32,
         destinationFilename: String
     ) throws -> MoveStrategy {
+        let stagingPath = job.stagingPath
         if type(of: fileManager) != FileManager.self {
             do {
                 try fileManager.moveItem(atPath: stagingPath, toPath: finalPath)
@@ -439,7 +491,7 @@ struct StagingCommitEngine {
         }
         if renameErr == EXDEV {
             try copyAcrossVolumesNoFollow(
-                stagingPath: stagingPath,
+                job: job,
                 destinationDirFD: destinationDirFD,
                 destinationFilename: destinationFilename
             )
@@ -456,7 +508,7 @@ struct StagingCommitEngine {
             }
             if fallbackErr == EXDEV {
                 try copyAcrossVolumesNoFollow(
-                    stagingPath: stagingPath,
+                    job: job,
                     destinationDirFD: destinationDirFD,
                     destinationFilename: destinationFilename
                 )
@@ -481,7 +533,7 @@ struct StagingCommitEngine {
         }
         if renameErr == EXDEV {
             try copyAcrossVolumesNoFollow(
-                stagingPath: stagingPath,
+                job: job,
                 destinationDirFD: destinationDirFD,
                 destinationFilename: destinationFilename
             )
@@ -494,10 +546,11 @@ struct StagingCommitEngine {
     }
 
     private func copyAcrossVolumesNoFollow(
-        stagingPath: String,
+        job: FileJob,
         destinationDirFD: Int32,
         destinationFilename: String
     ) throws {
+        let stagingPath = job.stagingPath
         let sourceFD = open(stagingPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard sourceFD >= 0 else {
             throw CommitEngineError.crossVolumeFallbackFailed(
@@ -512,9 +565,10 @@ struct StagingCommitEngine {
                 "Cross-volume copy/remove fallback failed: staging path is not a regular file"
             )
         }
+        let expectedStagingBytes = Int64(sourceStat.st_size)
         SafeDestinationFileOpener.clearNonBlockingFlag(on: sourceFD)
 
-        let destFD = openat(
+        var destFD = openat(
             destinationDirFD,
             destinationFilename,
             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
@@ -535,21 +589,37 @@ struct StagingCommitEngine {
             )
         }
 
-        var copySucceeded = false
+        // Remove the final file on any error before flush, close, and read-back verification pass (I-5, I-7).
+        var verifiedFinalFile = false
         defer {
-            close(destFD)
-            if !copySucceeded {
+            if destFD >= 0 {
+                _ = crossVolumeCopyHooks.closeFile(destFD)
+            }
+            if !verifiedFinalFile {
                 _ = unlinkat(destinationDirFD, destinationFilename, 0)
             }
         }
 
+        if configuration.hardwareVerification {
+            if crossVolumeCopyHooks.disableWriteCache(destFD) != 0 {
+                throw CommitEngineError.crossVolumeFallbackFailed(
+                    "Cross-volume copy/remove fallback failed disabling write cache: \(lastErrnoMessage())"
+                )
+            }
+        }
+
+        var hasher = CommitSHA256Hasher()
+        var bytesCopied: Int64 = 0
         var buffer = [UInt8](repeating: 0, count: configuration.chunkSize)
         while true {
             let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
                 guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-                return read(sourceFD, baseAddress, rawBuffer.count)
+                return crossVolumeCopyHooks.readBytes(sourceFD, baseAddress, rawBuffer.count)
             }
             if bytesRead < 0 {
+                if errno == EINTR {
+                    continue
+                }
                 throw CommitEngineError.crossVolumeFallbackFailed(
                     "Cross-volume copy/remove fallback read failed: \(lastErrnoMessage())"
                 )
@@ -562,18 +632,92 @@ struct StagingCommitEngine {
             while written < bytesRead {
                 let writeCount = buffer.withUnsafeBufferPointer { pointer -> Int in
                     guard let baseAddress = pointer.baseAddress else { return -1 }
-                    return write(destFD, baseAddress.advanced(by: written), bytesRead - written)
+                    return crossVolumeCopyHooks.writeBytes(
+                        destFD,
+                        UnsafeRawPointer(baseAddress.advanced(by: written)),
+                        bytesRead - written
+                    )
                 }
-                if writeCount <= 0 {
+                if writeCount < 0 {
+                    if errno == EINTR {
+                        continue
+                    }
                     throw CommitEngineError.crossVolumeFallbackFailed(
                         "Cross-volume copy/remove fallback write failed: \(lastErrnoMessage())"
                     )
                 }
+                if writeCount == 0 {
+                    throw CommitEngineError.crossVolumeFallbackFailed(
+                        "Cross-volume copy/remove fallback write failed: zero bytes written"
+                    )
+                }
                 written += writeCount
+            }
+
+            hasher.update(bytes: buffer, count: bytesRead)
+            bytesCopied += Int64(bytesRead)
+        }
+
+        guard bytesCopied == expectedStagingBytes else {
+            throw CommitEngineError.crossVolumeFallbackFailed(
+                "Cross-volume copy/remove fallback size mismatch: copied \(bytesCopied) of \(expectedStagingBytes) bytes"
+            )
+        }
+
+        let streamedHash = hasher.finalizeHex()
+        // Film Mode rewrites writable photos in staging during onBeforeMove (I-4), so compare
+        // against the original source hash/size only when duplicate checking is active.
+        if !job.skipDuplicateCheck {
+            guard bytesCopied == job.bytesCopied && streamedHash == job.sourceHashSHA256 else {
+                throw CommitEngineError.crossVolumeFallbackFailed(
+                    "Cross-volume copy/remove fallback staging integrity mismatch"
+                )
             }
         }
 
-        copySucceeded = true
+        if crossVolumeCopyHooks.syncFile(destFD, configuration.hardwareVerification) != 0 {
+            throw CommitEngineError.crossVolumeFallbackFailed(
+                "Cross-volume copy/remove fallback flush failed: \(lastErrnoMessage())"
+            )
+        }
+
+        // Clear destFD before closing so defer never double-closes the descriptor.
+        let fdToClose = destFD
+        destFD = -1
+        if crossVolumeCopyHooks.closeFile(fdToClose) != 0 {
+            throw CommitEngineError.crossVolumeFallbackFailed(
+                "Cross-volume copy/remove fallback close failed: \(lastErrnoMessage())"
+            )
+        }
+
+        let readBackOpenResult = try fileOpener.openFileForRead(
+            named: destinationFilename,
+            in: destinationDirFD,
+            disableOSCache: configuration.hardwareVerification
+        )
+        let openedFinal: OpenedDestinationFile
+        switch readBackOpenResult {
+        case .missing:
+            throw CommitEngineError.crossVolumeFallbackFailed(
+                "Cross-volume copy/remove fallback verification failed: destination file missing"
+            )
+        case .nonRegular:
+            throw CommitEngineError.crossVolumeFallbackFailed(
+                "Cross-volume copy/remove fallback verification failed: destination path is not a regular file"
+            )
+        case .regularFile(let openedFile):
+            openedFinal = openedFile
+        }
+        defer { close(openedFinal.fileDescriptor) }
+
+        let readBack = try hashFileSHA256(fd: openedFinal.fileDescriptor)
+        guard readBack.bytesRead == bytesCopied && readBack.hash == streamedHash else {
+            throw CommitEngineError.crossVolumeFallbackFailed(
+                "Cross-volume copy/remove fallback read-back verification failed: hash or size mismatch"
+            )
+        }
+
+        verifiedFinalFile = true
         guard unlink(stagingPath) == 0 else {
             throw CommitEngineError.crossVolumeFallbackFailed(
                 "Cross-volume copy/remove fallback failed removing staging file: \(lastErrnoMessage())"

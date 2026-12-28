@@ -3,7 +3,7 @@
 Status: Production baseline for implementation
 Owner: Product
 Scope: App-first ingest system (macOS app primary surface; CLI shared engine/complementary interface)
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 
 ## 1) Purpose
 Define non-negotiable behavior for ingesting media from a source card path into a destination mounted filesystem path, with deterministic placement, verification, and forensic traceability.
@@ -290,7 +290,7 @@ A file is `verified` only when all are true:
 2. Pass 2 (Verify): SHA-256 recomputed by re-reading each staged file, after Pass 1 has finished and each file has its staging name. When `hardwareVerification` is `true`, the code sets `fcntl(fd, F_NOCACHE, 1)` on each read-back file descriptor so the read bypasses the OS page cache.
 3. Hashes match and sizes match expected bytes.
 
-The check re-reads the staged file. It does not re-read the final file after the move.
+The check re-reads the staged file. It does not re-read the final file after a same-volume move. A cross-volume commit fallback re-reads the copied final file (Section 11).
 This check catches transfer errors and immediate write corruption at ingest time. It does not prevent, monitor, or repair post-ingest bitrot.
 No user-facing setting can disable or weaken this check, and no stored state can skip it (I-5, `ADR-001`, `ADR-005`).
 
@@ -421,7 +421,7 @@ Finalize:
 - After a completed run that is not a dry run, the code removes the session staging folder (`<DEST>/_ingest_staging/<SessionID>`). It also removes `<DEST>/_ingest_staging` if that folder is then empty.
 - After a failed run, a cancelled run or a dry run, the code removes nothing.
 - This staging removal is the only cleanup that the engine does. No setting controls it.
-- If a commit must copy a file across volumes because a move is not possible, the code copies the file to the final path, then removes the staged file. This fallback does not overwrite (the copy fails if the name exists).
+- If a commit must copy a file across volumes because a move fails with `EXDEV`, the code writes to the final path without overwriting. Before removing the staged file, the code flushes and closes the final file and verifies it by read-back SHA-256. When `hardwareVerification` is `true`, the code sets `F_NOCACHE` on write and read-back and flushes with `F_FULLFSYNC` (falling back to `fsync`). If copy, flush, close, or verification fails, the code removes the partial final file and keeps the staged file (`I-7`).
 
 ### Parallel copy streams
 - **Default:** Both the app and the CLI default `max_parallel_copies` to `1`.

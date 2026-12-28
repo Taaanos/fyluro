@@ -53,6 +53,380 @@ final class StagingCommitEngineTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: finalPath)), bytes)
     }
 
+    func testCrossVolumeFallbackRetriesEINTRAndVerifiesCopy() throws {
+        let bytes = Data((0..<1024).map { UInt8(($0 * 3) % 251) })
+        let stagingPath = try writeFile(path: "_ingest_staging/session-eintr/Photos/2026/202603/cam/IMG_0401.JPG", bytes: bytes)
+        let finalPath = tempRoot.appendingPathComponent("Photos/2026/202603/cam/IMG_0401.JPG", isDirectory: false).path
+
+        var readInterruptInjected = false
+        var writeInterruptInjected = false
+        var hooks = StagingCommitEngine.CrossVolumeCopyHooks.system
+        hooks.readBytes = { fd, buffer, count in
+            if !readInterruptInjected {
+                readInterruptInjected = true
+                errno = EINTR
+                return -1
+            }
+            return read(fd, buffer, count)
+        }
+        hooks.writeBytes = { fd, buffer, count in
+            if !writeInterruptInjected {
+                writeInterruptInjected = true
+                errno = EINTR
+                return -1
+            }
+            return write(fd, buffer, count)
+        }
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0401.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0401.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: finalPath,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        let result = try XCTUnwrap(
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(chunkSize: 256),
+                crossVolumeCopyHooks: hooks,
+                simulateCrossVolumeRename: true
+            ).commit(files: [job]).first
+        )
+
+        XCTAssertTrue(readInterruptInjected)
+        XCTAssertTrue(writeInterruptInjected)
+        XCTAssertEqual(result.moveStrategy, .copyThenRemove)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: finalPath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingPath))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: finalPath)), bytes)
+    }
+
+    func testCrossVolumeFallbackCleansUpPartialFinalFileAndKeepsStagingOnWriteErrorAndZeroWrite() throws {
+        let bytes = Data((0..<1024).map { UInt8($0 % 229) })
+        let stagingPath = try writeFile(path: "_ingest_staging/session-write-err/Photos/2026/202603/cam/IMG_0402.JPG", bytes: bytes)
+        let finalPath = tempRoot.appendingPathComponent("Photos/2026/202603/cam/IMG_0402.JPG", isDirectory: false).path
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0402.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0402.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: finalPath,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        var ioErrorHooks = StagingCommitEngine.CrossVolumeCopyHooks.system
+        ioErrorHooks.writeBytes = { _, _, _ in
+            errno = EIO
+            return -1
+        }
+        XCTAssertThrowsError(
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(chunkSize: 256),
+                crossVolumeCopyHooks: ioErrorHooks,
+                simulateCrossVolumeRename: true
+            ).commit(files: [job])
+        ) { error in
+            guard case StagingCommitEngine.EngineError.runFailed(_, _, let failure) = error else {
+                return XCTFail("Expected runFailed, got \(error)")
+            }
+            XCTAssertEqual(failure.phase, .commit)
+            XCTAssertTrue(failure.message.contains("write failed"), "Got: \(failure.message)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: finalPath))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stagingPath))
+
+        var zeroWriteHooks = StagingCommitEngine.CrossVolumeCopyHooks.system
+        zeroWriteHooks.writeBytes = { _, _, _ in 0 }
+        XCTAssertThrowsError(
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(chunkSize: 256),
+                crossVolumeCopyHooks: zeroWriteHooks,
+                simulateCrossVolumeRename: true
+            ).commit(files: [job])
+        ) { error in
+            guard case StagingCommitEngine.EngineError.runFailed(_, _, let failure) = error else {
+                return XCTFail("Expected runFailed, got \(error)")
+            }
+            XCTAssertEqual(failure.phase, .commit)
+            XCTAssertTrue(failure.message.contains("zero bytes written"), "Got: \(failure.message)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: finalPath))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stagingPath))
+    }
+
+    func testCrossVolumeFallbackCleansUpFinalFileAndKeepsStagingOnFlushError() throws {
+        let bytes = Data((0..<1024).map { UInt8($0 % 211) })
+        let stagingPath = try writeFile(path: "_ingest_staging/session-flush-err/Photos/2026/202603/cam/IMG_0403.JPG", bytes: bytes)
+        let finalPath = tempRoot.appendingPathComponent("Photos/2026/202603/cam/IMG_0403.JPG", isDirectory: false).path
+
+        var hooks = StagingCommitEngine.CrossVolumeCopyHooks.system
+        hooks.syncFile = { _, _ in
+            errno = EIO
+            return -1
+        }
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0403.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0403.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: finalPath,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        XCTAssertThrowsError(
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(chunkSize: 256),
+                crossVolumeCopyHooks: hooks,
+                simulateCrossVolumeRename: true
+            ).commit(files: [job])
+        ) { error in
+            guard case StagingCommitEngine.EngineError.runFailed(_, _, let failure) = error else {
+                return XCTFail("Expected runFailed, got \(error)")
+            }
+            XCTAssertEqual(failure.phase, .commit)
+            XCTAssertTrue(failure.message.contains("flush failed"), "Got: \(failure.message)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: finalPath))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stagingPath))
+    }
+
+    func testCrossVolumeFallbackCleansUpFinalFileAndClosesOnceOnCloseError() throws {
+        let bytes = Data((0..<1024).map { UInt8($0 % 193) })
+        let stagingPath = try writeFile(path: "_ingest_staging/session-close-err/Photos/2026/202603/cam/IMG_0404.JPG", bytes: bytes)
+        let finalPath = tempRoot.appendingPathComponent("Photos/2026/202603/cam/IMG_0404.JPG", isDirectory: false).path
+
+        var closeCalls = 0
+        var hooks = StagingCommitEngine.CrossVolumeCopyHooks.system
+        hooks.closeFile = { fd in
+            closeCalls += 1
+            _ = close(fd)
+            errno = EIO
+            return -1
+        }
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0404.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0404.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: finalPath,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        XCTAssertThrowsError(
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(chunkSize: 256),
+                crossVolumeCopyHooks: hooks,
+                simulateCrossVolumeRename: true
+            ).commit(files: [job])
+        ) { error in
+            guard case StagingCommitEngine.EngineError.runFailed(_, _, let failure) = error else {
+                return XCTFail("Expected runFailed, got \(error)")
+            }
+            XCTAssertEqual(failure.phase, .commit)
+            XCTAssertTrue(failure.message.contains("close failed"), "Got: \(failure.message)")
+        }
+        XCTAssertEqual(closeCalls, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: finalPath))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stagingPath))
+    }
+
+    func testCrossVolumeFallbackCleansUpCorruptFinalFileAndKeepsStagingOnReadBackMismatch() throws {
+        let bytes = Data((0..<1024).map { UInt8($0 % 191) })
+        let stagingPath = try writeFile(path: "_ingest_staging/session-corrupt/Photos/2026/202603/cam/IMG_0405.JPG", bytes: bytes)
+        let finalPath = tempRoot.appendingPathComponent("Photos/2026/202603/cam/IMG_0405.JPG", isDirectory: false).path
+
+        var hooks = StagingCommitEngine.CrossVolumeCopyHooks.system
+        hooks.closeFile = { fd in
+            let status = close(fd)
+            if status == 0 {
+                var corrupted = bytes
+                corrupted[0] ^= 0xFF
+                try? corrupted.write(to: URL(fileURLWithPath: finalPath))
+            }
+            return status
+        }
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0405.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0405.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: finalPath,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        XCTAssertThrowsError(
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(chunkSize: 256),
+                crossVolumeCopyHooks: hooks,
+                simulateCrossVolumeRename: true
+            ).commit(files: [job])
+        ) { error in
+            guard case StagingCommitEngine.EngineError.runFailed(_, _, let failure) = error else {
+                return XCTFail("Expected runFailed, got \(error)")
+            }
+            XCTAssertEqual(failure.phase, .commit)
+            XCTAssertTrue(failure.message.contains("read-back verification failed"), "Got: \(failure.message)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: finalPath))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stagingPath))
+    }
+
+    func testCrossVolumeFallbackRespectsHardwareVerificationFlag() throws {
+        let bytes = Data((0..<512).map { UInt8($0 % 181) })
+        let stagingTrue = try writeFile(path: "_ingest_staging/session-hw-true/Photos/2026/202603/cam/IMG_0406.JPG", bytes: bytes)
+        let finalTrue = tempRoot.appendingPathComponent("Photos/2026/202603/cam/IMG_0406.JPG", isDirectory: false).path
+
+        var writeCacheCalls = 0
+        var readCacheCalls = 0
+        var syncFlags: [Bool] = []
+
+        var copyHooks = StagingCommitEngine.CrossVolumeCopyHooks.system
+        copyHooks.disableWriteCache = { _ in
+            writeCacheCalls += 1
+            return 0
+        }
+        copyHooks.syncFile = { fd, hardwareVerification in
+            syncFlags.append(hardwareVerification)
+            return fsync(fd)
+        }
+
+        var openerHooks = SafeDestinationFileOpener.Hooks.system
+        openerHooks.disableOSCache = { _ in
+            readCacheCalls += 1
+            return 0
+        }
+
+        let jobTrue = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0406.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0406.JPG",
+            stagingPath: stagingTrue,
+            plannedFinalPath: finalTrue,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        _ = try StagingCommitEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(chunkSize: 256, hardwareVerification: true),
+            fileOpenerHooks: openerHooks,
+            crossVolumeCopyHooks: copyHooks,
+            simulateCrossVolumeRename: true
+        ).commit(files: [jobTrue])
+
+        XCTAssertEqual(writeCacheCalls, 1)
+        XCTAssertEqual(readCacheCalls, 1)
+        XCTAssertEqual(syncFlags, [true])
+
+        let stagingFalse = try writeFile(path: "_ingest_staging/session-hw-false/Photos/2026/202603/cam/IMG_0407.JPG", bytes: bytes)
+        let finalFalse = tempRoot.appendingPathComponent("Photos/2026/202603/cam/IMG_0407.JPG", isDirectory: false).path
+        let jobFalse = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0407.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0407.JPG",
+            stagingPath: stagingFalse,
+            plannedFinalPath: finalFalse,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        _ = try StagingCommitEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(chunkSize: 256, hardwareVerification: false),
+            fileOpenerHooks: openerHooks,
+            crossVolumeCopyHooks: copyHooks,
+            simulateCrossVolumeRename: true
+        ).commit(files: [jobFalse])
+
+        XCTAssertEqual(writeCacheCalls, 1)
+        XCTAssertEqual(readCacheCalls, 1)
+        XCTAssertEqual(syncFlags, [true, false])
+    }
+
+    func testCrossVolumeFallbackAllowsFilmModeRewrittenStagingFile() throws {
+        let originalBytes = Data("original-photo-bytes".utf8)
+        let rewrittenBytes = Data("film-mode-rewritten-photo-bytes-with-longer-exif".utf8)
+        let stagingPath = try writeFile(path: "_ingest_staging/session-film-xdev/Photos/1998/199807/pentax/IMG_0408.JPG", bytes: originalBytes)
+        let finalPath = tempRoot.appendingPathComponent("Photos/1998/199807/pentax/IMG_0408.JPG", isDirectory: false).path
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0408.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0408.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: finalPath,
+            bytesCopied: Int64(originalBytes.count),
+            sourceHashSHA256: sha256Hex(originalBytes),
+            skipDuplicateCheck: true
+        )
+
+        let result = try XCTUnwrap(
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(chunkSize: 16),
+                simulateCrossVolumeRename: true,
+                onBeforeMove: { fileJob, _ in
+                    try rewrittenBytes.write(to: URL(fileURLWithPath: fileJob.stagingPath))
+                }
+            ).commit(files: [job]).first
+        )
+
+        XCTAssertEqual(result.moveStrategy, .copyThenRemove)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: finalPath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingPath))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: finalPath)), rewrittenBytes)
+    }
+
+    func testCrossVolumeFallbackRetriesCollisionSuffixOnEEXIST() throws {
+        let incomingBytes = Data("incoming-cross-volume-bytes".utf8)
+        let racedBytes = Data("raced-existing-library-bytes".utf8)
+        let stagingPath = try writeFile(path: "_ingest_staging/session-xdev-eexist/Photos/2026/202603/cam/IMG_0409.JPG", bytes: incomingBytes)
+        let finalPath = tempRoot.appendingPathComponent("Photos/2026/202603/cam/IMG_0409.JPG", isDirectory: false).path
+        let suffixedPath = tempRoot.appendingPathComponent("Photos/2026/202603/cam/IMG_0409-1.JPG", isDirectory: false).path
+
+        var injectedRace = false
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0409.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0409.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: finalPath,
+            bytesCopied: Int64(incomingBytes.count),
+            sourceHashSHA256: sha256Hex(incomingBytes)
+        )
+
+        let result = try XCTUnwrap(
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(chunkSize: 16),
+                simulateCrossVolumeRename: true,
+                onBeforeMove: { _, attemptedPath in
+                    if !injectedRace, attemptedPath == finalPath {
+                        injectedRace = true
+                        try racedBytes.write(to: URL(fileURLWithPath: finalPath))
+                    }
+                }
+            ).commit(files: [job]).first
+        )
+
+        XCTAssertTrue(injectedRace)
+        XCTAssertEqual(result.moveStrategy, .copyThenRemove)
+        XCTAssertEqual(result.finalPath, suffixedPath)
+        XCTAssertTrue(result.collisionResolved)
+        XCTAssertEqual(result.collisionSuffix, 1)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: finalPath)), racedBytes)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: suffixedPath)), incomingBytes)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingPath))
+    }
+
     func testCommitReusesExistingLowercaseMediaDirectoryConsistentlyAcrossManyFilesAndListsBucketOnce() throws {
         try FileManager.default.createDirectory(
             at: tempRoot.appendingPathComponent("photos/2026/202603/cam", isDirectory: true),
