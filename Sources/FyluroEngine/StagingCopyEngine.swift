@@ -26,10 +26,28 @@ struct StagingCopyEngine {
         }
     }
 
+    enum CacheControlOutcome: Equatable, Sendable {
+        case applied
+        case unsupported
+        case failed(errno: Int32)
+    }
+
+    enum VolumeSyncOutcome: Equatable, Sendable {
+        case fullSyncApplied
+        case fallbackFsyncApplied
+        case failed(errno: Int32)
+    }
+
+    enum FileSyncOutcome: Equatable, Sendable {
+        case applied
+        case failed(errno: Int32)
+    }
+
     struct FileDescriptorHooks {
-        var disableStagingWriteCache: (Int32) -> Int32
-        var syncStagingVolume: (Int32) -> Int32
-        var disableReadBackCache: (Int32) -> Int32
+        var disableStagingWriteCache: (Int32) -> CacheControlOutcome
+        var syncStagingVolume: (Int32) -> VolumeSyncOutcome
+        var syncStagedFile: (Int32) -> FileSyncOutcome
+        var disableReadBackCache: (Int32) -> CacheControlOutcome
 
         static let system = FileDescriptorHooks(
             disableStagingWriteCache: { fd in
@@ -37,32 +55,62 @@ struct StagingCopyEngine {
             },
             syncStagingVolume: { fd in
                 #if canImport(Darwin)
-                if fcntl(fd, F_FULLFSYNC) == 0 {
-                    return 0
-                }
-                if errno != ENOTSUP && errno != EINVAL && errno != ENOTTY {
-                    return -1
+                while true {
+                    if fcntl(fd, F_FULLFSYNC) == 0 {
+                        return .fullSyncApplied
+                    }
+                    let code = errno
+                    if code == EINTR {
+                        continue
+                    }
+                    if code != ENOTSUP && code != EINVAL && code != ENOTTY {
+                        return .failed(errno: code)
+                    }
+                    break
                 }
                 #endif
-                return fsync(fd)
+                if let code = fsyncWithRetry(fd) {
+                    return .failed(errno: code)
+                }
+                return .fallbackFsyncApplied
+            },
+            syncStagedFile: { fd in
+                if let code = fsyncWithRetry(fd) {
+                    return .failed(errno: code)
+                }
+                return .applied
             },
             disableReadBackCache: { fd in
                 disableOSCache(fd)
             }
         )
 
-        private static func disableOSCache(_ fd: Int32) -> Int32 {
+        private static func disableOSCache(_ fd: Int32) -> CacheControlOutcome {
             #if canImport(Darwin)
             if fcntl(fd, F_NOCACHE, 1) == 0 {
-                return 0
+                return .applied
             }
-            if errno == ENOTSUP || errno == EINVAL || errno == ENOTTY {
-                return 0
+            let code = errno
+            if code == ENOTSUP || code == EINVAL || code == ENOTTY {
+                return .unsupported
             }
-            return -1
+            return .failed(errno: code)
             #else
-            return 0
+            return .unsupported
             #endif
+        }
+
+        private static func fsyncWithRetry(_ fd: Int32) -> Int32? {
+            while true {
+                if fsync(fd) == 0 {
+                    return nil
+                }
+                let code = errno
+                if code == EINTR {
+                    continue
+                }
+                return code
+            }
         }
     }
 
@@ -107,9 +155,54 @@ struct StagingCopyEngine {
         case finished(FileJob)
     }
 
+    struct CopyRunOutput {
+        let results: [FileResult]
+        let hardwareVerificationStatus: HardwareVerificationStatus
+    }
+
     enum EngineError: Error {
         case invalidConfiguration(String)
-        case runFailed(partialResults: [FileResult], failure: FileFailure)
+        case runFailed(
+            partialResults: [FileResult],
+            failure: FileFailure,
+            hardwareVerificationStatus: HardwareVerificationStatus
+        )
+    }
+
+    // Guarded by NSLock so parallel copy and verify workers can safely record fallback reasons.
+    private final class HardwareVerificationTracker: @unchecked Sendable {
+        private let enabled: Bool
+        private let lock = NSLock()
+        private var fallbacks: Set<HardwareVerificationFallbackReason> = []
+
+        init(enabled: Bool) {
+            self.enabled = enabled
+        }
+
+        func record(_ reason: HardwareVerificationFallbackReason) {
+            lock.lock()
+            fallbacks.insert(reason)
+            lock.unlock()
+        }
+
+        func contains(_ reason: HardwareVerificationFallbackReason) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return fallbacks.contains(reason)
+        }
+
+        func status() -> HardwareVerificationStatus {
+            guard enabled else {
+                return .disabled
+            }
+            lock.lock()
+            let recorded = fallbacks
+            lock.unlock()
+            if recorded.isEmpty {
+                return .full
+            }
+            return .degraded(fallbacks: HardwareVerificationFallbackReason.allCases.filter { recorded.contains($0) })
+        }
     }
 
     private struct StagedCopyRecord {
@@ -180,32 +273,45 @@ struct StagingCopyEngine {
         self.shouldCancel = shouldCancel
     }
 
-    func copyToStaging(files: [FileJob]) throws -> [FileResult] {
+    func copyToStaging(files: [FileJob]) throws -> CopyRunOutput {
         guard configuration.maxParallelCopies > 0 else {
             throw EngineError.invalidConfiguration("maxParallelCopies must be greater than 0")
         }
         guard configuration.chunkSize > 0 else {
             throw EngineError.invalidConfiguration("chunkSize must be greater than 0")
         }
+
+        let hardwareTracker = HardwareVerificationTracker(enabled: configuration.hardwareVerification)
         guard !files.isEmpty else {
-            return []
+            return CopyRunOutput(results: [], hardwareVerificationStatus: hardwareTracker.status())
         }
 
-        let stagedRecords = try runCopyPass(files: files)
+        let stagedRecords = try runCopyPass(files: files, hardwareTracker: hardwareTracker)
 
-        // Single hardware barrier: drain the destination drive's write cache once after Pass 1.
-        if configuration.hardwareVerification, let lastStaged = stagedRecords.last {
-            try flushStagingVolume(anchor: lastStaged, allRecords: stagedRecords)
+        // Single hardware barrier when F_NOCACHE and F_FULLFSYNC succeed.
+        // Fall back to per-file fsync on every staged file when either is unsupported (I-5).
+        if configuration.hardwareVerification {
+            try flushStagingVolume(stagedRecords: stagedRecords, hardwareTracker: hardwareTracker)
         }
 
         guard configuration.verifyAfterCopy else {
-            return stagedRecords.map { $0.asUnverifiedResult() }
+            return CopyRunOutput(
+                results: stagedRecords.map { $0.asUnverifiedResult() },
+                hardwareVerificationStatus: hardwareTracker.status()
+            )
         }
 
-        return try runVerifyPass(stagedRecords: stagedRecords)
+        let verifiedResults = try runVerifyPass(stagedRecords: stagedRecords, hardwareTracker: hardwareTracker)
+        return CopyRunOutput(
+            results: verifiedResults,
+            hardwareVerificationStatus: hardwareTracker.status()
+        )
     }
 
-    private func runCopyPass(files: [FileJob]) throws -> [StagedCopyRecord] {
+    private func runCopyPass(
+        files: [FileJob],
+        hardwareTracker: HardwareVerificationTracker
+    ) throws -> [StagedCopyRecord] {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = configuration.maxParallelCopies
         queue.qualityOfService = .utility
@@ -226,7 +332,7 @@ struct StagingCopyEngine {
                 onEvent?(.started(file))
 
                 do {
-                    let record = try copySingleFileToStaging(file)
+                    let record = try copySingleFileToStaging(file, hardwareTracker: hardwareTracker)
                     lock.lock()
                     stagedByIndex[index] = record
                     lock.unlock()
@@ -272,76 +378,192 @@ struct StagingCopyEngine {
         if let firstFailure {
             throw EngineError.runFailed(
                 partialResults: orderedRecords.map { $0.asUnverifiedResult() },
-                failure: firstFailure
+                failure: firstFailure,
+                hardwareVerificationStatus: hardwareTracker.status()
             )
         }
 
         return orderedRecords
     }
 
-    private func flushStagingVolume(anchor: StagedCopyRecord, allRecords: [StagedCopyRecord]) throws {
-        let openResult: ExistingFileOpenResult
-        do {
-            openResult = try fileOpener.openExistingFileForRead(
-                atPath: anchor.job.stagingPath,
-                disableOSCache: false
-            )
-        } catch {
-            let message = "Failed to open staged file for volume flush: \(error.localizedDescription)"
-            throw makeFlushFailure(anchor: anchor, allRecords: allRecords, message: message)
+    private func flushStagingVolume(
+        stagedRecords: [StagedCopyRecord],
+        hardwareTracker: HardwareVerificationTracker
+    ) throws {
+        guard let lastRecord = stagedRecords.last else {
+            return
+        }
+        let lastIndex = stagedRecords.count - 1
+        let writeNoCacheDegraded = hardwareTracker.contains(.writeNoCacheUnsupported)
+
+        // When Pass 1 F_NOCACHE is unsupported, earlier files may sit in OS page cache.
+        // fsync them before F_FULLFSYNC so the volume barrier drains their bytes (man 2 fcntl).
+        if writeNoCacheDegraded {
+            try syncEarlierStagedFiles(stagedRecords: stagedRecords, hardwareTracker: hardwareTracker)
         }
 
-        let opened: OpenedDestinationFile
-        switch openResult {
-        case .missing:
+        if shouldCancel?() == true {
             throw makeFlushFailure(
-                anchor: anchor,
-                allRecords: allRecords,
-                message: "Failed to open staged file for volume flush: missing file"
+                record: lastRecord,
+                failedIndex: lastIndex,
+                allRecords: stagedRecords,
+                message: "Ingest cancelled during copy",
+                hardwareTracker: hardwareTracker
             )
-        case .nonRegular:
-            throw makeFlushFailure(
-                anchor: anchor,
-                allRecords: allRecords,
-                message: "Failed to open staged file for volume flush: staging path is not a regular file"
-            )
-        case .regularFile(let openedFile):
-            opened = openedFile
         }
+
+        let opened = try openStagedFileForFlush(
+            record: lastRecord,
+            failedIndex: lastIndex,
+            allRecords: stagedRecords,
+            hardwareTracker: hardwareTracker
+        )
         defer {
             close(opened.fileDescriptor)
         }
 
-        if fileDescriptorHooks.syncStagingVolume(opened.fileDescriptor) != 0 {
-            let message = "Failed to flush staging volume to disk: \(lastErrnoMessage())"
-            throw makeFlushFailure(anchor: anchor, allRecords: allRecords, message: message)
+        switch fileDescriptorHooks.syncStagingVolume(opened.fileDescriptor) {
+        case .fullSyncApplied:
+            break
+        case .fallbackFsyncApplied:
+            hardwareTracker.record(.fullFsyncUnsupported)
+            // fsync only flushes one descriptor, so flush earlier files when F_FULLFSYNC falls back.
+            if !writeNoCacheDegraded {
+                try syncEarlierStagedFiles(stagedRecords: stagedRecords, hardwareTracker: hardwareTracker)
+            }
+        case .failed(let code):
+            let message = "Failed to flush staging volume to disk: \(errnoMessage(code))"
+            throw makeFlushFailure(
+                record: lastRecord,
+                failedIndex: lastIndex,
+                allRecords: stagedRecords,
+                message: message,
+                hardwareTracker: hardwareTracker
+            )
+        }
+    }
+
+    private func syncEarlierStagedFiles(
+        stagedRecords: [StagedCopyRecord],
+        hardwareTracker: HardwareVerificationTracker
+    ) throws {
+        for (index, record) in stagedRecords.dropLast().enumerated() {
+            if shouldCancel?() == true {
+                throw makeFlushFailure(
+                    record: record,
+                    failedIndex: index,
+                    allRecords: stagedRecords,
+                    message: "Ingest cancelled during copy",
+                    hardwareTracker: hardwareTracker
+                )
+            }
+
+            let opened = try openStagedFileForFlush(
+                record: record,
+                failedIndex: index,
+                allRecords: stagedRecords,
+                hardwareTracker: hardwareTracker
+            )
+            defer {
+                close(opened.fileDescriptor)
+            }
+
+            switch fileDescriptorHooks.syncStagedFile(opened.fileDescriptor) {
+            case .applied:
+                continue
+            case .failed(let code):
+                let message = "Failed to flush staged file to disk: \(errnoMessage(code))"
+                throw makeFlushFailure(
+                    record: record,
+                    failedIndex: index,
+                    allRecords: stagedRecords,
+                    message: message,
+                    hardwareTracker: hardwareTracker
+                )
+            }
+        }
+    }
+
+    private func openStagedFileForFlush(
+        record: StagedCopyRecord,
+        failedIndex: Int,
+        allRecords: [StagedCopyRecord],
+        hardwareTracker: HardwareVerificationTracker
+    ) throws -> OpenedDestinationFile {
+        let openResult: ExistingFileOpenResult
+        do {
+            openResult = try fileOpener.openExistingFileForRead(
+                atPath: record.job.stagingPath,
+                disableOSCache: false
+            )
+        } catch {
+            let message = "Failed to open staged file for volume flush: \(error.localizedDescription)"
+            throw makeFlushFailure(
+                record: record,
+                failedIndex: failedIndex,
+                allRecords: allRecords,
+                message: message,
+                hardwareTracker: hardwareTracker
+            )
+        }
+
+        switch openResult {
+        case .missing:
+            throw makeFlushFailure(
+                record: record,
+                failedIndex: failedIndex,
+                allRecords: allRecords,
+                message: "Failed to open staged file for volume flush: missing file",
+                hardwareTracker: hardwareTracker
+            )
+        case .nonRegular:
+            throw makeFlushFailure(
+                record: record,
+                failedIndex: failedIndex,
+                allRecords: allRecords,
+                message: "Failed to open staged file for volume flush: staging path is not a regular file",
+                hardwareTracker: hardwareTracker
+            )
+        case .regularFile(let openedFile):
+            return openedFile
         }
     }
 
     private func makeFlushFailure(
-        anchor: StagedCopyRecord,
+        record: StagedCopyRecord,
+        failedIndex: Int,
         allRecords: [StagedCopyRecord],
-        message: String
+        message: String,
+        hardwareTracker: HardwareVerificationTracker
     ) -> EngineError {
-        let partialResults = allRecords.dropLast().map { $0.asUnverifiedResult() }
+        let partialResults = allRecords.enumerated().compactMap { index, item in
+            index == failedIndex ? nil : item.asUnverifiedResult()
+        }
         let failure = FileFailure(
-            relativePath: anchor.job.relativePath,
-            sourcePath: anchor.job.sourcePath,
-            stagingPath: anchor.job.stagingPath,
-            finalPath: anchor.job.finalPath,
+            relativePath: record.job.relativePath,
+            sourcePath: record.job.sourcePath,
+            stagingPath: record.job.stagingPath,
+            finalPath: record.job.finalPath,
             phase: .copy,
             message: message,
-            expectedBytes: anchor.job.expectedBytes,
-            actualBytes: anchor.bytesCopied,
-            expectedHashSHA256: anchor.sourceHashSHA256,
+            expectedBytes: record.job.expectedBytes,
+            actualBytes: record.bytesCopied,
+            expectedHashSHA256: record.sourceHashSHA256,
             actualHashSHA256: nil,
-            copyDurationMS: anchor.copyDurationMS,
+            copyDurationMS: record.copyDurationMS,
             verifyDurationMS: 0
         )
-        return .runFailed(partialResults: partialResults, failure: failure)
+        return .runFailed(
+            partialResults: partialResults,
+            failure: failure,
+            hardwareVerificationStatus: hardwareTracker.status()
+        )
     }
 
-    private func runVerifyPass(stagedRecords: [StagedCopyRecord]) throws -> [FileResult] {
+    private func runVerifyPass(
+        stagedRecords: [StagedCopyRecord],
+        hardwareTracker: HardwareVerificationTracker
+    ) throws -> [FileResult] {
         onVerifyPhaseStarted?()
 
         let queue = OperationQueue()
@@ -363,7 +585,7 @@ struct StagingCopyEngine {
                 }
 
                 do {
-                    let result = try verifySingleStagedFile(record)
+                    let result = try verifySingleStagedFile(record, hardwareTracker: hardwareTracker)
                     lock.lock()
                     let recordVerified = firstFailure == nil
                     if recordVerified {
@@ -415,13 +637,20 @@ struct StagingCopyEngine {
                 }
                 return verifiedByIndex[index] ?? record.asUnverifiedResult()
             }
-            throw EngineError.runFailed(partialResults: partialResults, failure: firstFailure)
+            throw EngineError.runFailed(
+                partialResults: partialResults,
+                failure: firstFailure,
+                hardwareVerificationStatus: hardwareTracker.status()
+            )
         }
 
         return stagedRecords.indices.compactMap { verifiedByIndex[$0] }
     }
 
-    private func copySingleFileToStaging(_ job: FileJob) throws -> StagedCopyRecord {
+    private func copySingleFileToStaging(
+        _ job: FileJob,
+        hardwareTracker: HardwareVerificationTracker
+    ) throws -> StagedCopyRecord {
         func elapsedMilliseconds(since start: Date) -> Int {
             Int((Date().timeIntervalSince(start) * 1_000).rounded())
         }
@@ -511,10 +740,15 @@ struct StagingCopyEngine {
         }
 
         if configuration.hardwareVerification {
-            if fileDescriptorHooks.disableStagingWriteCache(tempFD) != 0 {
+            switch fileDescriptorHooks.disableStagingWriteCache(tempFD) {
+            case .applied:
+                break
+            case .unsupported:
+                hardwareTracker.record(.writeNoCacheUnsupported)
+            case .failed(let code):
                 throw SingleFileError(failure: makeFailure(
                     phase: .copy,
-                    message: "Failed to disable staging write cache: \(lastErrnoMessage())"
+                    message: "Failed to disable staging write cache: \(errnoMessage(code))"
                 ))
             }
         }
@@ -596,7 +830,10 @@ struct StagingCopyEngine {
         )
     }
 
-    private func verifySingleStagedFile(_ record: StagedCopyRecord) throws -> FileResult {
+    private func verifySingleStagedFile(
+        _ record: StagedCopyRecord,
+        hardwareTracker: HardwareVerificationTracker
+    ) throws -> FileResult {
         func elapsedMilliseconds(since start: Date) -> Int {
             Int((Date().timeIntervalSince(start) * 1_000).rounded())
         }
@@ -634,7 +871,7 @@ struct StagingCopyEngine {
 
         let verification: (hash: String, bytes: Int64)
         do {
-            verification = try hashFileSHA256(path: job.stagingPath, job: job)
+            verification = try hashFileSHA256(path: job.stagingPath, job: job, hardwareTracker: hardwareTracker)
         } catch let verificationError as SingleFileError {
             let failure = verificationError.failure
             throw SingleFileError(failure: makeVerifyFailure(
@@ -842,7 +1079,11 @@ struct StagingCopyEngine {
         }
     }
 
-    private func hashFileSHA256(path: String, job: FileJob) throws -> (hash: String, bytes: Int64) {
+    private func hashFileSHA256(
+        path: String,
+        job: FileJob,
+        hardwareTracker: HardwareVerificationTracker
+    ) throws -> (hash: String, bytes: Int64) {
         let openResult: ExistingFileOpenResult
         do {
             openResult = try fileOpener.openExistingFileForRead(
@@ -908,14 +1149,19 @@ struct StagingCopyEngine {
         }
 
         if configuration.hardwareVerification {
-            if fileDescriptorHooks.disableReadBackCache(fd) != 0 {
+            switch fileDescriptorHooks.disableReadBackCache(fd) {
+            case .applied:
+                break
+            case .unsupported:
+                hardwareTracker.record(.readNoCacheUnsupported)
+            case .failed(let code):
                 throw SingleFileError(failure: FileFailure(
                     relativePath: job.relativePath,
                     sourcePath: job.sourcePath,
                     stagingPath: job.stagingPath,
                     finalPath: job.finalPath,
                     phase: .verify,
-                    message: "Failed to disable read-back cache: \(lastErrnoMessage())",
+                    message: "Failed to disable read-back cache: \(errnoMessage(code))",
                     expectedBytes: nil,
                     actualBytes: nil,
                     expectedHashSHA256: nil,
@@ -1015,5 +1261,9 @@ private struct SHA256Hasher {
 }
 
 private func lastErrnoMessage() -> String {
-    String(cString: strerror(errno))
+    errnoMessage(errno)
+}
+
+private func errnoMessage(_ code: Int32) -> String {
+    String(cString: strerror(code))
 }

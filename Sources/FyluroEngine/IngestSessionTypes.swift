@@ -102,6 +102,7 @@ struct IngestSessionState {
     var phaseTimings = PhaseTimingTracker()
     var firstErrors: [String] = []
     var commitResultsBySourcePath: [String: StagingCommitEngine.FileResult] = [:]
+    var hardwareVerificationStatus: HardwareVerificationStatus = .full
 
     mutating func rememberError(_ message: String) {
         guard firstErrors.count < 3 else {

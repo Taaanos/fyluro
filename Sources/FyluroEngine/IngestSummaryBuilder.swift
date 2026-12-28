@@ -22,7 +22,8 @@ extension IngestSession {
         pathSchemePreflightNotice: PathSchemePreflightNotice = .none,
         filmModeOverride: FilmModeOverride? = nil,
         filmModeExifApplied: Int = 0,
-        filmModeExifSkipped: Int = 0
+        filmModeExifSkipped: Int = 0,
+        hardwareVerificationStatus: HardwareVerificationStatus = .full
     ) -> [String: Any] {
         let candidates = scanSummary?.candidates ?? []
         let dateRange = buildDateRange(candidates: candidates, formatter: isoFormatter)
@@ -164,6 +165,9 @@ extension IngestSession {
             }
         }
         for (key, value) in pathSchemePreflightNotice.receiptPayload {
+            summary[key] = value
+        }
+        for (key, value) in hardwareVerificationStatus.receiptPayload {
             summary[key] = value
         }
         return summary

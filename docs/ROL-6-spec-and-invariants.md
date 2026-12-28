@@ -66,7 +66,7 @@ Known limitations of Film Mode (accepted 2026-10-04):
 ### I-5. Verification cannot be turned off or skipped
 Verification is defined in Section 8. No user-facing setting may disable or weaken it. No stored state (ledger, manifest or cache) may let a file skip it. See `ADR-001` (`docs/decisions/001-no-verification-opt-out.md`) and `ADR-005` (`docs/decisions/005-hardware-verification-cache-bypass.md`).
 The engine has an internal `verifyAfterCopy` flag. Only tests may set it to `false`. Production code must set it to `true`.
-The engine also has a `hardwareVerification` flag (`true` by default, fixed at run start per `I-10`). When `true`, the code disables OS page caching (`F_NOCACHE`) on staging write descriptors during Pass 1 (copy), issues one hardware flush barrier (`F_FULLFSYNC`, or `fsync` when unsupported) on the destination volume after Pass 1 finishes, and disables OS page caching (`F_NOCACHE`) on read-back descriptors during Pass 2 (verify).
+The engine also has a `hardwareVerification` flag (`true` by default, fixed at run start per `I-10`). When `true`, the code disables OS page caching (`F_NOCACHE`) on staging write descriptors during Pass 1 (copy), issues one hardware flush barrier (`F_FULLFSYNC`) on the destination volume after Pass 1 finishes, and disables OS page caching (`F_NOCACHE`) on read-back descriptors during Pass 2 (verify). If `F_FULLFSYNC` is unsupported (`ENOTSUP`, `EINVAL`, or `ENOTTY`) or Pass 1 `F_NOCACHE` is unsupported, the code calls `fsync` on every staged file from Pass 1 before Pass 2 begins and records degraded hardware verification in `SUMMARY`.
 Pre-copy duplicate skipping requires live SHA-256 verification of both the source file and the existing library file, using `F_NOCACHE` on the library read when `hardwareVerification` is `true` (`ADR-012`).
 
 ### I-6. The receipt is always written
@@ -286,8 +286,11 @@ Rules for the commit step:
 
 ## 8) Verification definition (ROL-10)
 A file is `verified` only when all are true:
-1. Pass 1 (Copy): SHA-256 computed during stream copy of all planned files to staging. When `hardwareVerification` is `true` (the default), the code sets `fcntl(fd, F_NOCACHE, 1)` on each temporary staging write descriptor so written pages do not stay in OS RAM cache. After Pass 1 finishes all files, when `hardwareVerification` is `true`, the code calls `fcntl(fd, F_FULLFSYNC)` (or `fsync(fd)` when unsupported) once on the destination volume to drain the drive write cache before Pass 2 begins.
-2. Pass 2 (Verify): SHA-256 recomputed by re-reading each staged file, after Pass 1 has finished and each file has its staging name. When `hardwareVerification` is `true`, the code sets `fcntl(fd, F_NOCACHE, 1)` on each read-back file descriptor so the read bypasses the OS page cache.
+1. Pass 1 (Copy): SHA-256 computed during stream copy of all planned files to staging. When `hardwareVerification` is `true` (the default), the code sets `fcntl(fd, F_NOCACHE, 1)` on each temporary staging write descriptor so written pages do not stay in OS RAM cache. After Pass 1 finishes all files, when `hardwareVerification` is `true`, the code flushes staged files before Pass 2 begins:
+   - If Pass 1 `F_NOCACHE` was unsupported (`ENOTSUP`, `EINVAL`, or `ENOTTY`), the code calls `fsync(fd)` on every earlier staged file before calling `fcntl(fd, F_FULLFSYNC)` on the last staged file.
+   - If `F_FULLFSYNC` falls back to `fsync(fd)` (`ENOTSUP`, `EINVAL`, or `ENOTTY`), the code calls `fsync(fd)` on every remaining staged file from Pass 1.
+   - If Pass 1 `F_NOCACHE` and `F_FULLFSYNC` both succeed, the code runs `F_FULLFSYNC` once on the last staged file.
+2. Pass 2 (Verify): SHA-256 recomputed by re-reading each staged file, after Pass 1 has finished and each file has its staging name. When `hardwareVerification` is `true`, the code sets `fcntl(fd, F_NOCACHE, 1)` on each read-back file descriptor so the read bypasses the OS page cache. Any `F_NOCACHE` or `F_FULLFSYNC` fallback is recorded as degraded hardware verification in `SUMMARY` (Section 10).
 3. Hashes match and sizes match expected bytes.
 
 The check re-reads the staged file. It does not re-read the final file after a same-volume move. A cross-volume commit fallback re-reads the copied final file (Section 11).
@@ -377,6 +380,12 @@ Plan-time `DUPLICATE_SKIPPED` events record `hash_sha256_source` and `duplicate_
 When `LIBRARY_FILE_HASH_CHANGED` warnings occur, `SUMMARY` adds optional fields `library_file_hash_changed_count` and `library_file_hash_changed`.
 
 `SESSION_STARTED` records `max_parallel_copies`, `destination_medium_type` (`rotational_hdd`, `solid_state`, or `unknown`), and `hardware_verification` (`true` or `false`).
+
+When `hardware_verification` is `true` and a cache-bypass or flush fallback occurred, `SUMMARY` includes optional additive fields:
+- `hardware_verification_degraded`: `true`
+- `hardware_verification_fallbacks`: an ordered subset of `write_nocache_unsupported`, `fullfsync_unsupported`, and `read_nocache_unsupported`
+
+Both fields are omitted when hardware verification completes without fallback or when `hardware_verification` is `false`.
 
 When path-scheme preflight records an override or dry-run warning (Section 11), `SESSION_STARTED` and `SUMMARY` also include optional additive fields:
 - On an overridden real run: `path_scheme_override` (`true`) and `previous_path_scheme` (or `unreadable_receipt_count` and `unreadable_receipt_files`).

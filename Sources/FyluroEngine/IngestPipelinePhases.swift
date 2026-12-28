@@ -632,6 +632,7 @@ extension IngestSession {
                 maxParallelCopies: context.maxParallelCopies
             ),
             fileOpenerHooks: destinationFileOpenerHooks,
+            fileDescriptorHooks: stagingCopyFileDescriptorHooks,
             onEvent: { event in
                 guard case let .started(job) = event else {
                     return
@@ -733,7 +734,15 @@ extension IngestSession {
 
         let copyResults: [StagingCopyEngine.FileResult]
         do {
-            copyResults = try copyEngine.copyToStaging(files: scanPlan.copyJobs)
+            let copyOutput = try copyEngine.copyToStaging(files: scanPlan.copyJobs)
+            copyResults = copyOutput.results
+            state.hardwareVerificationStatus = copyOutput.hardwareVerificationStatus
+            if case .degraded(let fallbacks) = state.hardwareVerificationStatus {
+                logger.warn("hardware_verification_degraded", metadata: [
+                    "session_id": context.sessionID,
+                    "fallbacks": fallbacks.map(\.rawValue).joined(separator: ","),
+                ])
+            }
             if let appendError = readCopyStartEventError() {
                 throw IngestRuntimeError(
                     phase: .copy,
@@ -759,7 +768,14 @@ extension IngestSession {
             switch engineError {
             case .invalidConfiguration(let message):
                 throw IngestRuntimeError(phase: .copy, message: message)
-            case .runFailed(let partialResults, let failure):
+            case .runFailed(let partialResults, let failure, let hardwareVerificationStatus):
+                state.hardwareVerificationStatus = hardwareVerificationStatus
+                if case .degraded(let fallbacks) = hardwareVerificationStatus {
+                    logger.warn("hardware_verification_degraded", metadata: [
+                        "session_id": context.sessionID,
+                        "fallbacks": fallbacks.map(\.rawValue).joined(separator: ","),
+                    ])
+                }
                 copyPhaseDurationMS += partialResults.reduce(0) { $0 + $1.copyDurationMS }
                 copyPhaseDurationMS += failure.copyDurationMS
                 verifyPhaseDurationMS += partialResults.reduce(0) { $0 + $1.verifyDurationMS }

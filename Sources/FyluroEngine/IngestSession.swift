@@ -145,6 +145,7 @@ public final class IngestSession: @unchecked Sendable {
 
     var eventObserver: (@Sendable (IngestEvent) -> Void)?
     var destinationFileOpenerHooks: SafeDestinationFileOpener.Hooks = .system
+    var stagingCopyFileDescriptorHooks: StagingCopyEngine.FileDescriptorHooks = .system
 
     var idleSleepAssertionManager: any IdleSleepAssertionManaging = SystemIdleSleepAssertionManager()
 
@@ -284,6 +285,7 @@ public final class IngestSession: @unchecked Sendable {
 
         let isoFormatter = ISO8601DateFormatter()
         var state = IngestSessionState()
+        state.hardwareVerificationStatus = context.hardwareVerification ? .full : .disabled
         state.touchedPaths.addWrittenReceiptFile(receiptWriter.sink.path)
 
         try logCommandStartedAndWriteSessionStart(

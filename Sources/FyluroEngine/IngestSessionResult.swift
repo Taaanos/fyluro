@@ -78,6 +78,30 @@ public struct IngestIdempotency: Sendable {
     }
 }
 
+public enum HardwareVerificationFallbackReason: String, CaseIterable, Equatable, Hashable, Sendable {
+    case writeNoCacheUnsupported = "write_nocache_unsupported"
+    case fullFsyncUnsupported = "fullfsync_unsupported"
+    case readNoCacheUnsupported = "read_nocache_unsupported"
+}
+
+public enum HardwareVerificationStatus: Equatable, Sendable {
+    case disabled
+    case full
+    case degraded(fallbacks: [HardwareVerificationFallbackReason])
+
+    var receiptPayload: [String: Any] {
+        switch self {
+        case .disabled, .full:
+            return [:]
+        case .degraded(let fallbacks):
+            return [
+                "hardware_verification_degraded": true,
+                "hardware_verification_fallbacks": fallbacks.map(\.rawValue),
+            ]
+        }
+    }
+}
+
 public struct IngestSessionResult: Sendable {
     public let sessionID: String
     public let finalStatus: String
@@ -97,6 +121,7 @@ public struct IngestSessionResult: Sendable {
     public let pathSchemePreflightNotice: PathSchemePreflightNotice
     public let bytesCheckedExisting: Int64
     public let libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning]
+    public let hardwareVerificationStatus: HardwareVerificationStatus
 
     public init(
         sessionID: String,
@@ -116,7 +141,8 @@ public struct IngestSessionResult: Sendable {
         filmModeExifSkipped: Int = 0,
         pathSchemePreflightNotice: PathSchemePreflightNotice = .none,
         bytesCheckedExisting: Int64 = 0,
-        libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning] = []
+        libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning] = [],
+        hardwareVerificationStatus: HardwareVerificationStatus = .full
     ) {
         self.sessionID = sessionID
         self.finalStatus = finalStatus
@@ -136,6 +162,7 @@ public struct IngestSessionResult: Sendable {
         self.pathSchemePreflightNotice = pathSchemePreflightNotice
         self.bytesCheckedExisting = bytesCheckedExisting
         self.libraryFileHashChangedWarnings = libraryFileHashChangedWarnings
+        self.hardwareVerificationStatus = hardwareVerificationStatus
     }
 }
 

@@ -105,7 +105,8 @@ extension IngestSession {
                 pathSchemePreflightNotice: context.pathSchemePreflightNotice,
                 filmModeOverride: context.filmModeOverride,
                 filmModeExifApplied: currentState.filmModeExifApplied,
-                filmModeExifSkipped: currentState.filmModeExifSkipped
+                filmModeExifSkipped: currentState.filmModeExifSkipped,
+                hardwareVerificationStatus: currentState.hardwareVerificationStatus
             )
         }
 
@@ -249,7 +250,8 @@ extension IngestSession {
             filmModeExifSkipped: state.filmModeExifSkipped,
             pathSchemePreflightNotice: context.pathSchemePreflightNotice,
             bytesCheckedExisting: state.bytesCheckedExisting,
-            libraryFileHashChangedWarnings: state.libraryFileHashChangedWarnings
+            libraryFileHashChangedWarnings: state.libraryFileHashChangedWarnings,
+            hardwareVerificationStatus: state.hardwareVerificationStatus
         )
     }
 }

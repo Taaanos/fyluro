@@ -1352,12 +1352,80 @@ final class IngestSimulationTests: XCTestCase {
         XCTAssertGreaterThan(run2.counts.duplicateNotCopied, 0)
     }
 
+    func testHardwareVerificationReceiptRecordsDegradedFallbacksOnlyWhenTriggered() throws {
+        var cleanRNG = SeededRNG(seed: 0x53_0001)
+        let cleanCard = try generateCardAndDestination(seed: 0x53_0001, rng: &cleanRNG)
+
+        let cleanSession = makeBasicSession(
+            source: cleanCard.sourceURL,
+            dest: cleanCard.destURL,
+            scheme: .default,
+            hardwareVerification: true
+        )
+        cleanSession.stagingCopyFileDescriptorHooks = StagingCopyEngine.FileDescriptorHooks(
+            disableStagingWriteCache: { _ in .applied },
+            syncStagingVolume: { _ in .fullSyncApplied },
+            syncStagedFile: { _ in .applied },
+            disableReadBackCache: { _ in .applied }
+        )
+        let cleanResult = try cleanSession.run()
+        XCTAssertEqual(cleanResult.finalStatus, "completed")
+        XCTAssertEqual(cleanResult.hardwareVerificationStatus, .full)
+
+        let cleanEvents = try readReceiptEvents(at: URL(fileURLWithPath: cleanResult.receiptPath))
+        let cleanSummary = try XCTUnwrap(
+            cleanEvents.last { ($0["event_type"] as? String) == "SUMMARY" }?["data"] as? [String: Any]
+        )
+        XCTAssertEqual(cleanSummary["verified_ok"] as? Bool, true)
+        XCTAssertNil(cleanSummary["hardware_verification_degraded"])
+        XCTAssertNil(cleanSummary["hardware_verification_fallbacks"])
+
+        var degradedRNG = SeededRNG(seed: 0x53_0002)
+        let degradedCard = try generateCardAndDestination(seed: 0x53_0002, rng: &degradedRNG)
+
+        let degradedSession = makeBasicSession(
+            source: degradedCard.sourceURL,
+            dest: degradedCard.destURL,
+            scheme: .default,
+            hardwareVerification: true
+        )
+        var syncFileCalls = 0
+        degradedSession.stagingCopyFileDescriptorHooks = StagingCopyEngine.FileDescriptorHooks(
+            disableStagingWriteCache: { _ in .applied },
+            syncStagingVolume: { _ in .fallbackFsyncApplied },
+            syncStagedFile: { _ in
+                syncFileCalls += 1
+                return .applied
+            },
+            disableReadBackCache: { _ in .unsupported }
+        )
+        let degradedResult = try degradedSession.run()
+        XCTAssertEqual(degradedResult.finalStatus, "completed")
+        XCTAssertEqual(syncFileCalls, max(degradedResult.counts.copied - 1, 0))
+        XCTAssertEqual(
+            degradedResult.hardwareVerificationStatus,
+            .degraded(fallbacks: [.fullFsyncUnsupported, .readNoCacheUnsupported])
+        )
+
+        let degradedEvents = try readReceiptEvents(at: URL(fileURLWithPath: degradedResult.receiptPath))
+        let degradedSummary = try XCTUnwrap(
+            degradedEvents.last { ($0["event_type"] as? String) == "SUMMARY" }?["data"] as? [String: Any]
+        )
+        XCTAssertEqual(degradedSummary["verified_ok"] as? Bool, true)
+        XCTAssertEqual(degradedSummary["hardware_verification_degraded"] as? Bool, true)
+        XCTAssertEqual(
+            degradedSummary["hardware_verification_fallbacks"] as? [String],
+            ["fullfsync_unsupported", "read_nocache_unsupported"]
+        )
+    }
+
     private func makeBasicSession(
         source: URL,
         dest: URL,
         scheme: ImportPathScheme,
         dryRun: Bool = false,
-        allowPathSchemeChange: Bool = false
+        allowPathSchemeChange: Bool = false,
+        hardwareVerification: Bool = false
     ) -> IngestSession {
         let request = IngestRequest(
             sourceURL: source,
@@ -1373,7 +1441,7 @@ final class IngestSimulationTests: XCTestCase {
             pickSource: false,
             pickDestination: false,
             useCameraCatalog: false,
-            hardwareVerification: false,
+            hardwareVerification: hardwareVerification,
             allowPathSchemeChange: allowPathSchemeChange
         )
         let session = IngestSession(

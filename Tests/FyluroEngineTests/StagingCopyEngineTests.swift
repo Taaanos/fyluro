@@ -87,7 +87,7 @@ final class StagingCopyEngineTests: XCTestCase {
             XCTFail("Expected copy failure for symlink source")
         } catch let error as StagingCopyEngine.EngineError {
             switch error {
-            case .runFailed(let partialResults, let failure):
+            case .runFailed(let partialResults, let failure, _):
                 XCTAssertTrue(partialResults.isEmpty)
                 XCTAssertEqual(failure.phase, .copy)
                 XCTAssertEqual(failure.relativePath, "DCIM/100/IMG_LINK.JPG")
@@ -127,7 +127,7 @@ final class StagingCopyEngineTests: XCTestCase {
             XCTFail("Expected copy failure for FIFO source")
         } catch let error as StagingCopyEngine.EngineError {
             switch error {
-            case .runFailed(let partialResults, let failure):
+            case .runFailed(let partialResults, let failure, _):
                 XCTAssertTrue(partialResults.isEmpty)
                 XCTAssertEqual(failure.phase, .copy)
                 XCTAssertEqual(failure.message, "non_regular_source: source path is not a regular file")
@@ -159,6 +159,7 @@ final class StagingCopyEngineTests: XCTestCase {
         var timeline: [String] = []
         var writeNoCacheCalls = 0
         var syncVolumeCalls = 0
+        var syncFileCalls = 0
         var readNoCacheCalls = 0
         let systemHooks = StagingCopyEngine.FileDescriptorHooks.system
         let hooks = StagingCopyEngine.FileDescriptorHooks(
@@ -171,6 +172,11 @@ final class StagingCopyEngineTests: XCTestCase {
                 syncVolumeCalls += 1
                 timeline.append("sync_volume")
                 return systemHooks.syncStagingVolume(fd)
+            },
+            syncStagedFile: { fd in
+                syncFileCalls += 1
+                timeline.append("sync_file")
+                return systemHooks.syncStagedFile(fd)
             },
             disableReadBackCache: { fd in
                 readNoCacheCalls += 1
@@ -202,11 +208,14 @@ final class StagingCopyEngineTests: XCTestCase {
                 timeline.append("verified:\(job.relativePath)")
             }
         )
-        let results = try engine.copyToStaging(files: jobs)
+        let output = try engine.copyToStaging(files: jobs)
+        let results = output.results
 
+        XCTAssertEqual(output.hardwareVerificationStatus, .full)
         XCTAssertEqual(results.count, 3)
         XCTAssertEqual(writeNoCacheCalls, 3)
         XCTAssertEqual(syncVolumeCalls, 1)
+        XCTAssertEqual(syncFileCalls, 0)
         XCTAssertEqual(readNoCacheCalls, 3)
         XCTAssertEqual(verifyPhaseStartedCalls, 1)
         XCTAssertEqual(verifiedPaths, jobs.map(\.relativePath))
@@ -233,19 +242,24 @@ final class StagingCopyEngineTests: XCTestCase {
 
         var writeNoCacheCalls = 0
         var syncVolumeCalls = 0
+        var syncFileCalls = 0
         var readNoCacheCalls = 0
         let hooks = StagingCopyEngine.FileDescriptorHooks(
             disableStagingWriteCache: { _ in
                 writeNoCacheCalls += 1
-                return 0
+                return .applied
             },
             syncStagingVolume: { _ in
                 syncVolumeCalls += 1
-                return 0
+                return .fullSyncApplied
+            },
+            syncStagedFile: { _ in
+                syncFileCalls += 1
+                return .applied
             },
             disableReadBackCache: { _ in
                 readNoCacheCalls += 1
-                return 0
+                return .applied
             }
         )
 
@@ -259,7 +273,7 @@ final class StagingCopyEngineTests: XCTestCase {
             ),
             fileDescriptorHooks: hooks
         )
-        let result = try XCTUnwrap(engine.copyToStaging(files: [
+        let output = try engine.copyToStaging(files: [
             .init(
                 relativePath: "DCIM/100/IMG_HW_OFF.JPG",
                 sourcePath: sourcePath,
@@ -267,10 +281,13 @@ final class StagingCopyEngineTests: XCTestCase {
                 finalPath: "/unused/final/IMG_HW_OFF.JPG",
                 expectedBytes: Int64(sourceBytes.count)
             ),
-        ]).first)
+        ])
+        let result = try XCTUnwrap(output.results.first)
 
+        XCTAssertEqual(output.hardwareVerificationStatus, .disabled)
         XCTAssertEqual(writeNoCacheCalls, 0)
         XCTAssertEqual(syncVolumeCalls, 0)
+        XCTAssertEqual(syncFileCalls, 0)
         XCTAssertEqual(readNoCacheCalls, 0)
         XCTAssertEqual(result.sourceHashSHA256, result.verifiedHashSHA256)
     }
@@ -294,12 +311,10 @@ final class StagingCopyEngineTests: XCTestCase {
         }
 
         let hooks = StagingCopyEngine.FileDescriptorHooks(
-            disableStagingWriteCache: { _ in 0 },
-            syncStagingVolume: { _ in
-                errno = EIO
-                return -1
-            },
-            disableReadBackCache: { _ in 0 }
+            disableStagingWriteCache: { _ in .applied },
+            syncStagingVolume: { _ in .failed(errno: EIO) },
+            syncStagedFile: { _ in .applied },
+            disableReadBackCache: { _ in .applied }
         )
 
         let engine = StagingCopyEngine(
@@ -313,7 +328,8 @@ final class StagingCopyEngineTests: XCTestCase {
             XCTFail("Expected copy failure when staging volume flush fails")
         } catch let error as StagingCopyEngine.EngineError {
             switch error {
-            case .runFailed(let partialResults, let failure):
+            case .runFailed(let partialResults, let failure, let status):
+                XCTAssertEqual(status, .full)
                 XCTAssertEqual(partialResults.count, 1)
                 XCTAssertTrue(partialResults[0].verificationSkipped)
                 XCTAssertNil(partialResults[0].verifiedHashSHA256)
@@ -339,12 +355,10 @@ final class StagingCopyEngineTests: XCTestCase {
             .path
 
         let hooks = StagingCopyEngine.FileDescriptorHooks(
-            disableStagingWriteCache: { _ in 0 },
-            syncStagingVolume: { _ in 0 },
-            disableReadBackCache: { _ in
-                errno = EIO
-                return -1
-            }
+            disableStagingWriteCache: { _ in .applied },
+            syncStagingVolume: { _ in .fullSyncApplied },
+            syncStagedFile: { _ in .applied },
+            disableReadBackCache: { _ in .failed(errno: EIO) }
         )
 
         let engine = StagingCopyEngine(
@@ -366,7 +380,7 @@ final class StagingCopyEngineTests: XCTestCase {
             XCTFail("Expected verify failure when F_NOCACHE fails")
         } catch let error as StagingCopyEngine.EngineError {
             switch error {
-            case .runFailed(let partialResults, let failure):
+            case .runFailed(let partialResults, let failure, _):
                 XCTAssertTrue(partialResults.isEmpty)
                 XCTAssertEqual(failure.phase, .verify)
                 XCTAssertTrue(failure.message.contains("Failed to disable read-back cache"))
@@ -411,7 +425,7 @@ final class StagingCopyEngineTests: XCTestCase {
             XCTFail("Expected verify cancellation failure")
         } catch let error as StagingCopyEngine.EngineError {
             switch error {
-            case .runFailed(let partialResults, let failure):
+            case .runFailed(let partialResults, let failure, _):
                 XCTAssertTrue(partialResults.isEmpty)
                 XCTAssertEqual(failure.phase, .verify)
                 XCTAssertEqual(failure.message, "Ingest cancelled during verify")
@@ -457,7 +471,7 @@ final class StagingCopyEngineTests: XCTestCase {
             XCTFail("Expected verify failure on second file")
         } catch let error as StagingCopyEngine.EngineError {
             switch error {
-            case .runFailed(let partialResults, let failure):
+            case .runFailed(let partialResults, let failure, _):
                 XCTAssertEqual(failure.phase, .verify)
                 XCTAssertEqual(failure.relativePath, "DCIM/100/IMG_BATCH_1.JPG")
                 // File 0 was verified; File 2 was copied in Pass 1 but never verified.
@@ -499,7 +513,7 @@ final class StagingCopyEngineTests: XCTestCase {
             )])
             XCTFail("Expected copy failure when _ingest_staging is a symlink")
         } catch let error as StagingCopyEngine.EngineError {
-            guard case .runFailed(_, let failure) = error else {
+            guard case .runFailed(_, let failure, _) = error else {
                 return XCTFail("Unexpected error: \(error)")
             }
             XCTAssertEqual(failure.phase, .copy)
@@ -535,7 +549,7 @@ final class StagingCopyEngineTests: XCTestCase {
             )])
             XCTFail("Expected copy failure for leaf staging symlink")
         } catch let error as StagingCopyEngine.EngineError {
-            guard case .runFailed(_, let failure) = error else {
+            guard case .runFailed(_, let failure, _) = error else {
                 return XCTFail("Unexpected error: \(error)")
             }
             XCTAssertEqual(failure.phase, .copy)
@@ -556,7 +570,7 @@ final class StagingCopyEngineTests: XCTestCase {
             )])
             XCTFail("Expected copy failure for existing staging file")
         } catch let error as StagingCopyEngine.EngineError {
-            guard case .runFailed(_, let failure) = error else {
+            guard case .runFailed(_, let failure, _) = error else {
                 return XCTFail("Unexpected error: \(error)")
             }
             XCTAssertEqual(failure.phase, .copy)
@@ -576,7 +590,7 @@ final class StagingCopyEngineTests: XCTestCase {
             )])
             XCTFail("Expected copy failure for escaped staging path")
         } catch let error as StagingCopyEngine.EngineError {
-            guard case .runFailed(_, let failure) = error else {
+            guard case .runFailed(_, let failure, _) = error else {
                 return XCTFail("Unexpected error: \(error)")
             }
             XCTAssertEqual(failure.phase, .copy)
@@ -619,7 +633,7 @@ final class StagingCopyEngineTests: XCTestCase {
             )])
             XCTFail("Expected verify failure when staged file is swapped with symlink")
         } catch let error as StagingCopyEngine.EngineError {
-            guard case .runFailed(_, let failure) = error else {
+            guard case .runFailed(_, let failure, _) = error else {
                 return XCTFail("Unexpected error: \(error)")
             }
             XCTAssertEqual(failure.phase, .verify)
@@ -627,11 +641,213 @@ final class StagingCopyEngineTests: XCTestCase {
         }
     }
 
+    func testFullFsyncFallbackSyncsAllEarlierStagedFilesAndReportsDegraded() throws {
+        let jobs = try makeJobs(prefix: "IMG_FALLBACK", count: 3, sessionName: "session-fullfsync-fallback")
+        var syncVolumeCalls = 0
+        var syncFileCalls = 0
+        var timeline: [String] = []
+        let hooks = StagingCopyEngine.FileDescriptorHooks(
+            disableStagingWriteCache: { _ in .applied },
+            syncStagingVolume: { _ in
+                syncVolumeCalls += 1
+                timeline.append("sync_volume")
+                return .fallbackFsyncApplied
+            },
+            syncStagedFile: { _ in
+                syncFileCalls += 1
+                timeline.append("sync_file")
+                return .applied
+            },
+            disableReadBackCache: { _ in .applied }
+        )
+
+        let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 256),
+            fileDescriptorHooks: hooks,
+            onVerifyPhaseStarted: { timeline.append("verify_phase_started") }
+        )
+
+        let output = try engine.copyToStaging(files: jobs)
+
+        XCTAssertEqual(output.results.count, 3)
+        XCTAssertEqual(syncVolumeCalls, 1)
+        XCTAssertEqual(syncFileCalls, 2)
+        XCTAssertEqual(timeline, ["sync_volume", "sync_file", "sync_file", "verify_phase_started"])
+        XCTAssertEqual(output.hardwareVerificationStatus, .degraded(fallbacks: [.fullFsyncUnsupported]))
+    }
+
+    func testWriteNoCacheUnsupportedSyncsEarlierFilesBeforeFullFsyncBarrier() throws {
+        let jobs = try makeJobs(prefix: "IMG_WNOCACHE", count: 3, sessionName: "session-write-nocache-unsupported")
+        var syncVolumeCalls = 0
+        var syncFileCalls = 0
+        var timeline: [String] = []
+        let hooks = StagingCopyEngine.FileDescriptorHooks(
+            disableStagingWriteCache: { _ in .unsupported },
+            syncStagingVolume: { _ in
+                syncVolumeCalls += 1
+                timeline.append("sync_volume")
+                return .fullSyncApplied
+            },
+            syncStagedFile: { _ in
+                syncFileCalls += 1
+                timeline.append("sync_file")
+                return .applied
+            },
+            disableReadBackCache: { _ in .applied }
+        )
+
+        let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 256),
+            fileDescriptorHooks: hooks,
+            onVerifyPhaseStarted: { timeline.append("verify_phase_started") }
+        )
+
+        let output = try engine.copyToStaging(files: jobs)
+
+        XCTAssertEqual(output.results.count, 3)
+        XCTAssertEqual(syncFileCalls, 2)
+        XCTAssertEqual(syncVolumeCalls, 1)
+        XCTAssertEqual(timeline, ["sync_file", "sync_file", "sync_volume", "verify_phase_started"])
+        XCTAssertEqual(output.hardwareVerificationStatus, .degraded(fallbacks: [.writeNoCacheUnsupported]))
+    }
+
+    func testWriteNoCacheUnsupportedAndFullFsyncFallbackSyncsEachFileOnce() throws {
+        let jobs = try makeJobs(prefix: "IMG_BOTH", count: 3, sessionName: "session-both-unsupported")
+        var syncVolumeCalls = 0
+        var syncFileCalls = 0
+        var timeline: [String] = []
+        let hooks = StagingCopyEngine.FileDescriptorHooks(
+            disableStagingWriteCache: { _ in .unsupported },
+            syncStagingVolume: { _ in
+                syncVolumeCalls += 1
+                timeline.append("sync_volume")
+                return .fallbackFsyncApplied
+            },
+            syncStagedFile: { _ in
+                syncFileCalls += 1
+                timeline.append("sync_file")
+                return .applied
+            },
+            disableReadBackCache: { _ in .applied }
+        )
+
+        let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 256),
+            fileDescriptorHooks: hooks,
+            onVerifyPhaseStarted: { timeline.append("verify_phase_started") }
+        )
+
+        let output = try engine.copyToStaging(files: jobs)
+
+        XCTAssertEqual(output.results.count, 3)
+        XCTAssertEqual(syncFileCalls, 2)
+        XCTAssertEqual(syncVolumeCalls, 1)
+        XCTAssertEqual(timeline, ["sync_file", "sync_file", "sync_volume", "verify_phase_started"])
+        XCTAssertEqual(
+            output.hardwareVerificationStatus,
+            .degraded(fallbacks: [.writeNoCacheUnsupported, .fullFsyncUnsupported])
+        )
+    }
+
+    func testReadBackNoCacheUnsupportedReportsDegradedWithoutExtraPass1Fsyncs() throws {
+        let jobs = try makeJobs(prefix: "IMG_RNOCACHE", count: 3, sessionName: "session-read-nocache-unsupported")
+        var syncVolumeCalls = 0
+        var syncFileCalls = 0
+        let hooks = StagingCopyEngine.FileDescriptorHooks(
+            disableStagingWriteCache: { _ in .applied },
+            syncStagingVolume: { _ in
+                syncVolumeCalls += 1
+                return .fullSyncApplied
+            },
+            syncStagedFile: { _ in
+                syncFileCalls += 1
+                return .applied
+            },
+            disableReadBackCache: { _ in .unsupported }
+        )
+
+        let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 256),
+            fileDescriptorHooks: hooks
+        )
+
+        let output = try engine.copyToStaging(files: jobs)
+
+        XCTAssertEqual(output.results.count, 3)
+        XCTAssertEqual(syncVolumeCalls, 1)
+        XCTAssertEqual(syncFileCalls, 0)
+        XCTAssertEqual(output.hardwareVerificationStatus, .degraded(fallbacks: [.readNoCacheUnsupported]))
+    }
+
+    func testPerFileFallbackFsyncErrorFailsCopyPhaseAndRetainsEvidence() throws {
+        let jobs = try makeJobs(prefix: "IMG_PERFILE_ERR", count: 3, sessionName: "session-perfile-fsync-error")
+        var syncFileCalls = 0
+        let hooks = StagingCopyEngine.FileDescriptorHooks(
+            disableStagingWriteCache: { _ in .applied },
+            syncStagingVolume: { _ in .fallbackFsyncApplied },
+            syncStagedFile: { _ in
+                syncFileCalls += 1
+                return syncFileCalls == 2 ? .failed(errno: EIO) : .applied
+            },
+            disableReadBackCache: { _ in .applied }
+        )
+
+        let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 256),
+            fileDescriptorHooks: hooks
+        )
+
+        do {
+            _ = try engine.copyToStaging(files: jobs)
+            XCTFail("Expected copy failure when per-file fallback fsync fails")
+        } catch let error as StagingCopyEngine.EngineError {
+            guard case .runFailed(let partialResults, let failure, let status) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(failure.phase, .copy)
+            XCTAssertEqual(failure.relativePath, "DCIM/100/IMG_PERFILE_ERR_1.JPG")
+            XCTAssertTrue(failure.message.contains("Failed to flush staged file to disk"))
+            XCTAssertEqual(partialResults.map(\.relativePath), [
+                "DCIM/100/IMG_PERFILE_ERR_0.JPG",
+                "DCIM/100/IMG_PERFILE_ERR_2.JPG",
+            ])
+            XCTAssertEqual(status, .degraded(fallbacks: [.fullFsyncUnsupported]))
+            for job in jobs {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: job.stagingPath))
+            }
+        }
+    }
+
+    private func makeJobs(prefix: String, count: Int, sessionName: String) throws -> [StagingCopyEngine.FileJob] {
+        let stagingDir = tempRoot
+            .appendingPathComponent("_ingest_staging", isDirectory: true)
+            .appendingPathComponent(sessionName, isDirectory: true)
+        var jobs: [StagingCopyEngine.FileJob] = []
+        for index in 0..<count {
+            let name = "\(prefix)_\(index).JPG"
+            let bytes = Data((0..<1024).map { UInt8(($0 + index) % 233) })
+            let sourcePath = try writeSourceFile(named: name, bytes: bytes)
+            jobs.append(.init(
+                relativePath: "DCIM/100/\(name)",
+                sourcePath: sourcePath,
+                stagingPath: stagingDir.appendingPathComponent(name, isDirectory: false).path,
+                finalPath: "/unused/final/\(name)",
+                expectedBytes: Int64(bytes.count)
+            ))
+        }
+        return jobs
+    }
+
     private func runCopy(
         jobs: [StagingCopyEngine.FileJob],
         configuration: StagingCopyEngine.Configuration
     ) throws -> [StagingCopyEngine.FileResult] {
-        try StagingCopyEngine(destinationRoot: tempRoot, configuration: configuration).copyToStaging(files: jobs)
+        try StagingCopyEngine(destinationRoot: tempRoot, configuration: configuration).copyToStaging(files: jobs).results
     }
 
     private func writeSourceFile(named name: String, bytes: Data) throws -> String {
