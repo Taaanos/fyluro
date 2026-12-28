@@ -1,5 +1,10 @@
 import Foundation
 import FyluroCore
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 public struct DestinationReceiptsFingerprint: Codable, Equatable, Sendable {
     public let receiptsDirectoryExists: Bool
@@ -42,6 +47,7 @@ public struct ArchivePathSchemeInspector: ArchivePathSchemeInspecting {
     private static let receiptsDirectoryName = "_ingest_receipts"
     private static let headerReadChunkSize = 4_096
     private static let headerMaxBytes = 65_536
+    private static let bodyReadBufferBytes = 65_536
 
     public init() {}
 
@@ -95,16 +101,12 @@ public struct ArchivePathSchemeInspector: ArchivePathSchemeInspecting {
 
         var latestQualifying: HeaderCandidate?
         var latestQualifyingIndex: Int?
+        var readBuffer = sortedCandidates.isEmpty
+            ? []
+            : [UInt8](repeating: 0, count: Self.bodyReadBufferBytes)
 
         searchLatest: for (index, candidate) in sortedCandidates.enumerated() {
-            guard let bodyData = try? Data(contentsOf: candidate.url) else {
-                return ArchivePathSchemeInspection(
-                    resolution: .unreadableReceipts(unreadableFiles: [candidate.fileName]),
-                    fingerprint: listing.fingerprint
-                )
-            }
-
-            switch ReceiptPathSchemeParser.parseReceiptBody(bodyData) {
+            switch parseReceiptBody(at: candidate.url, readBuffer: &readBuffer) {
             case .parsed(let impact):
                 if impact.qualifiesAsLibraryEvidence {
                     latestQualifying = candidate
@@ -132,14 +134,7 @@ public struct ArchivePathSchemeInspector: ArchivePathSchemeInspecting {
 
         var historyContainsMultipleSchemes = false
         searchHistory: for candidate in olderDifferentSchemeCandidates {
-            guard let bodyData = try? Data(contentsOf: candidate.url) else {
-                return ArchivePathSchemeInspection(
-                    resolution: .unreadableReceipts(unreadableFiles: [candidate.fileName]),
-                    fingerprint: listing.fingerprint
-                )
-            }
-
-            switch ReceiptPathSchemeParser.parseReceiptBody(bodyData) {
+            switch parseReceiptBody(at: candidate.url, readBuffer: &readBuffer) {
             case .parsed(let impact):
                 if impact.qualifiesAsLibraryEvidence {
                     historyContainsMultipleSchemes = true
@@ -256,6 +251,44 @@ public struct ArchivePathSchemeInspector: ArchivePathSchemeInspecting {
             ),
             files: entries
         )
+    }
+
+    private func parseReceiptBody(at url: URL, readBuffer: inout [UInt8]) -> ReceiptBodyParseResult {
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else {
+            return .unreadable(reason: "failed to open receipt")
+        }
+        defer { close(fd) }
+
+        var parser = ReceiptBodyStreamParser()
+
+        while true {
+            let bytesRead = readBuffer.withUnsafeMutableBytes { rawBuffer -> Int in
+                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+                return read(fd, baseAddress, rawBuffer.count)
+            }
+
+            if bytesRead < 0 {
+                if errno == EINTR {
+                    continue
+                }
+                return .unreadable(reason: "failed to read receipt")
+            }
+
+            if bytesRead == 0 {
+                break
+            }
+
+            let shouldContinue = readBuffer.withUnsafeBufferPointer { buffer -> Bool in
+                guard let baseAddress = buffer.baseAddress else { return true }
+                return parser.feed(UnsafeBufferPointer(start: baseAddress, count: bytesRead))
+            }
+            if !shouldContinue {
+                break
+            }
+        }
+
+        return parser.finish()
     }
 
     private func readFirstLine(at url: URL) -> Data? {

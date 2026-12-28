@@ -1599,6 +1599,105 @@ final class IngestSimulationTests: XCTestCase {
         return try! JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
     }
 
+    func testArchivePathSchemeInspectorStreamsLargeReceiptsAndDetectsMidFileCorruption() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("fyluro-o1-inspector-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let receiptsDir = tempRoot.appendingPathComponent("_ingest_receipts", isDirectory: true)
+        try fm.createDirectory(at: receiptsDir, withIntermediateDirectories: true)
+
+        let scheme = ImportPathScheme.default
+        let largeBlob = String(repeating: "x", count: 270_000)
+        let paddingEvent = syntheticReceiptLine(
+            eventType: "SCAN_PROGRESS",
+            sessionID: "pad",
+            data: ["blob": String(repeating: "p", count: 140_000)]
+        )
+
+        // 1. Large receipt with > 256 KiB PLAN_COMPUTED and > 256 KiB SUMMARY qualifies.
+        try writeSyntheticReceipt(
+            to: receiptsDir.appendingPathComponent("large-valid.ndjson"),
+            sessionID: "large-valid",
+            timestamp: "2026-12-28T10:00:00Z",
+            scheme: scheme,
+            dryRun: false,
+            extraLines: [
+                syntheticReceiptLine(eventType: "PLAN_COMPUTED", sessionID: "large-valid", data: ["blob": largeBlob]),
+                syntheticReceiptLine(
+                    eventType: "SUMMARY",
+                    sessionID: "large-valid",
+                    data: [
+                        "status": "completed",
+                        "blob": largeBlob,
+                        "totals_by_outcome": ["committed": 3, "duplicate_not_copied": 0],
+                    ]
+                ),
+                syntheticReceiptLine(eventType: "SESSION_FINISHED", sessionID: "large-valid", data: ["status": "completed"]),
+            ],
+            mtime: Date(timeIntervalSince1970: 1_766_916_000)
+        )
+
+        if case let .detected(detectedScheme, _, sessionID, _, _) = ArchivePathSchemeInspector().inspect(destinationURL: tempRoot).resolution {
+            XCTAssertEqual(detectedScheme, scheme.receiptPathSchemeString)
+            XCTAssertEqual(sessionID, "large-valid")
+        } else {
+            XCTFail("Expected detected resolution for large valid receipt")
+        }
+
+        // 2. Corrupt middle line beyond 128 KiB from start and end must return unreadableReceipts (ROL-6 Section 11).
+        try writeSyntheticReceipt(
+            to: receiptsDir.appendingPathComponent("mid-corrupt.ndjson"),
+            sessionID: "mid-corrupt",
+            timestamp: "2026-12-28T11:00:00Z",
+            scheme: scheme,
+            dryRun: false,
+            extraLines: [
+                paddingEvent,
+                Data("{corrupt-middle".utf8),
+                paddingEvent,
+                syntheticReceiptLine(
+                    eventType: "SUMMARY",
+                    sessionID: "mid-corrupt",
+                    data: [
+                        "status": "completed",
+                        "totals_by_outcome": ["committed": 1, "duplicate_not_copied": 0],
+                    ]
+                ),
+                syntheticReceiptLine(eventType: "SESSION_FINISHED", sessionID: "mid-corrupt", data: ["status": "completed"]),
+            ],
+            mtime: Date(timeIntervalSince1970: 1_766_919_600)
+        )
+
+        XCTAssertEqual(
+            ArchivePathSchemeInspector().inspect(destinationURL: tempRoot).resolution,
+            .unreadableReceipts(unreadableFiles: ["mid-corrupt.ndjson"])
+        )
+
+        // 3. Crashed receipt (> 128 KiB) with executed FILE_COMMITTED and truncated tail still detects scheme.
+        try fm.removeItem(at: receiptsDir.appendingPathComponent("mid-corrupt.ndjson"))
+        try writeSyntheticReceipt(
+            to: receiptsDir.appendingPathComponent("large-crashed.ndjson"),
+            sessionID: "large-crashed",
+            timestamp: "2026-12-28T12:00:00Z",
+            scheme: scheme,
+            dryRun: false,
+            extraLines: [
+                paddingEvent,
+                syntheticReceiptLine(eventType: "FILE_COMMITTED", sessionID: "large-crashed", data: ["executed": true]),
+                Data("{\"event_type\":\"FILE_COMMIT".utf8),
+            ],
+            mtime: Date(timeIntervalSince1970: 1_766_923_200)
+        )
+
+        if case let .detected(detectedScheme, _, sessionID, _, _) = ArchivePathSchemeInspector().inspect(destinationURL: tempRoot).resolution {
+            XCTAssertEqual(detectedScheme, scheme.receiptPathSchemeString)
+            XCTAssertEqual(sessionID, "large-crashed")
+        } else {
+            XCTFail("Expected detected resolution for large crashed receipt")
+        }
+    }
+
     private func writeSyntheticReceipt(
         to url: URL,
         sessionID: String,

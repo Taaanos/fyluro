@@ -162,98 +162,9 @@ public enum ReceiptPathSchemeParser {
     }
 
     public static func parseReceiptBody(_ receiptData: Data) -> ReceiptBodyParseResult {
-        let lines = nonEmptyLines(in: receiptData)
-        guard let firstLine = lines.first else {
-            return .unreadable(reason: "empty receipt")
-        }
-
-        let header: ReceiptHeaderEvidence
-        switch parseHeaderLine(firstLine) {
-        case .parsed(let parsedHeader):
-            header = parsedHeader
-        case .unreadable(let reason):
-            return .unreadable(reason: reason)
-        }
-
-        var sawCommitEvent = false
-        var sawSummary = false
-        var summaryCommitted = 0
-        var summaryDuplicateNotCopied = 0
-        var summaryStatus: String?
-        var sawSessionFinished = false
-        var finishedStatus: String?
-
-        if lines.count > 1 {
-            let lastIndex = lines.count - 1
-            for index in 1..<lines.count {
-                let lineData = trimTrailingLineEndings(lines[index])
-                guard !lineData.isEmpty else {
-                    continue
-                }
-
-                guard let object = try? JSONSerialization.jsonObject(with: lineData),
-                      let dictionary = object as? [String: Any] else {
-                    // A process crash can truncate the final NDJSON line before SESSION_FINISHED.
-                    if index == lastIndex && !sawSessionFinished {
-                        break
-                    }
-                    return .unreadable(reason: "malformed JSON line")
-                }
-
-                guard let eventType = dictionary["event_type"] as? String else {
-                    if index == lastIndex && !sawSessionFinished {
-                        break
-                    }
-                    return .unreadable(reason: "missing event_type in receipt line")
-                }
-
-                if eventType == "FILE_COMMIT_STARTED" || eventType == "FILE_COMMITTED" {
-                    let phase = dictionary["phase"] as? String
-                    let executed = strictBool((dictionary["data"] as? [String: Any])?["executed"])
-                    if phase == "commit" && executed == true {
-                        sawCommitEvent = true
-                    }
-                } else if eventType == "SUMMARY",
-                          let data = dictionary["data"] as? [String: Any],
-                          let totals = data["totals_by_outcome"] as? [String: Any] {
-                    summaryCommitted = strictInt(totals["committed"]) ?? 0
-                    summaryDuplicateNotCopied = strictInt(totals["duplicate_not_copied"]) ?? 0
-                    summaryStatus = data["status"] as? String
-                    sawSummary = true
-                } else if eventType == "SESSION_FINISHED" {
-                    sawSessionFinished = true
-                    finishedStatus = (dictionary["data"] as? [String: Any])?["status"] as? String
-                }
-            }
-        }
-
-        if header.dryRun {
-            return .parsed(ReceiptBodyImpact(
-                qualifiesAsLibraryEvidence: false,
-                crashedWithCommit: false
-            ))
-        }
-
-        let isCompleted: Bool
-        if let finishedStatus {
-            isCompleted = finishedStatus == "completed" && (summaryStatus == nil || summaryStatus == "completed")
-        } else {
-            isCompleted = summaryStatus == "completed"
-        }
-        let summaryImpact = summaryCommitted > 0 || (isCompleted && summaryDuplicateNotCopied > 0)
-
-        let crashedWithCommit = !sawSessionFinished && sawCommitEvent
-        let qualifies: Bool
-        if sawSummary {
-            qualifies = summaryImpact || crashedWithCommit
-        } else {
-            qualifies = sawCommitEvent
-        }
-
-        return .parsed(ReceiptBodyImpact(
-            qualifiesAsLibraryEvidence: qualifies,
-            crashedWithCommit: crashedWithCommit
-        ))
+        var parser = ReceiptBodyStreamParser()
+        _ = parser.feed(receiptData)
+        return parser.finish()
     }
 
     private static func trimTrailingLineEndings(_ data: Data) -> Data {
@@ -268,32 +179,6 @@ public enum ReceiptPathSchemeParser {
             }
         }
         return data[data.startIndex..<endIndex]
-    }
-
-    private static func nonEmptyLines(in data: Data) -> [Data] {
-        var lines: [Data] = []
-        var lineStart = data.startIndex
-        var cursor = data.startIndex
-
-        while cursor < data.endIndex {
-            if data[cursor] == 0x0A {
-                let slice = trimTrailingLineEndings(data[lineStart..<cursor])
-                if !slice.isEmpty {
-                    lines.append(Data(slice))
-                }
-                lineStart = data.index(after: cursor)
-            }
-            cursor = data.index(after: cursor)
-        }
-
-        if lineStart < data.endIndex {
-            let tail = trimTrailingLineEndings(data[lineStart..<data.endIndex])
-            if !tail.isEmpty {
-                lines.append(Data(tail))
-            }
-        }
-
-        return lines
     }
 
     private static func parseISO8601Timestamp(_ raw: String) -> Date? {
@@ -316,16 +201,6 @@ public enum ReceiptPathSchemeParser {
             return nil
         }
         return number.boolValue
-    }
-
-    private static func strictInt(_ value: Any?) -> Int? {
-        guard let number = value as? NSNumber else {
-            return nil
-        }
-        guard CFGetTypeID(number) != CFBooleanGetTypeID() else {
-            return nil
-        }
-        return number.intValue
     }
 }
 

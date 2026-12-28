@@ -21,7 +21,7 @@
 | [S-4](#s-4-apply-source-dates-before-the-atomic-rename-ki-3) | Safety | Apply source dates before the atomic rename (`KI-3`) | `unverified suggestion` | `I-2`, `I-7`, `I-8` | No (check first) |
 | [S-5](#s-5-guard-app-termination-during-active-runs-and-prevent-concurrent-ingests) | Safety | Guard app termination during active runs and prevent concurrent ingests | `unverified suggestion` | `I-6`, `I-7`, `I-9` | No (check first) |
 | [S-6](#s-6-guard-preflight-receipt-reads-and-tighten-film-mode-temp-writes-ki-15) | Safety | Guard preflight receipt reads and tighten Film Mode temp writes (`KI-15`) | `unverified suggestion` | `I-4`, `I-9`, `ROL-6` §3, §5, §10 | Maybe (for re-hash) |
-| [O-1](#o-1-stream-receipts-in-archivepathschemeinspector) | Optimization | Stream receipts in `ArchivePathSchemeInspector` | `unverified suggestion` | `I-9`, `ADR-010`, `ROL-6` §11 | No (check first) |
+| [O-1](#o-1-stream-receipts-in-archivepathschemeinspector) | Optimization | Stream receipts in `ArchivePathSchemeInspector` | `fixed` | `I-9`, `ADR-010`, `ROL-6` §11 | No |
 | [O-2](#o-2-cache-open-directory-descriptors-in-stagingcommitengine) | Optimization | Cache open directory descriptors in `StagingCommitEngine` | `unverified suggestion` | `I-2`, `I-9`, `ROL-6` §7 | No (check first) |
 | [O-3](#o-3-reuse-io-buffers-and-preallocate-large-staging-files) | Optimization | Reuse I/O buffers and preallocate large staging files | `unverified suggestion` | `I-3`, `I-5`, `ROL-6` §1 | No (check first) |
 | [O-4](#o-4-make-source-scans-cancellable-per-file-ki-5) | Optimization | Make source scans cancellable per file (`KI-5`) | `fixed` | `I-1`, `I-6`, `I-7`, `ROL-6` §9 | Yes (updated) |
@@ -119,16 +119,19 @@
 
 ### O-1. Stream receipts in `ArchivePathSchemeInspector`
 
-- **Status:** `unverified suggestion`
+- **Status:** `fixed` (2026-12-28)
 - **Invariants / References:** `I-9`, [ADR-010](../decisions/010-path-scheme-mismatch-preflight-and-cache.md), [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 11
 - **Files:**
+  - [ReceiptBodyStreamParser.swift](../../Sources/FyluroCore/ReceiptBodyStreamParser.swift)
+  - [ArchivePathSchemeEvidence.swift](../../Sources/FyluroCore/ArchivePathSchemeEvidence.swift)
   - [ArchivePathSchemeInspector.swift](../../Sources/FyluroEngine/ArchivePathSchemeInspector.swift)
-  - [ArchiveReceiptHashLookup.swift](../../Sources/FyluroEngine/ArchiveReceiptHashLookup.swift)
-- **Observation:** `inspect(destinationURL:)` loads entire `.ndjson` receipt files into memory via `Data(contentsOf:)`.
-- **Suggested direction:** Inspect the last 64 KiB for `SUMMARY` first. Stream line-by-line only for crashed receipts without `SESSION_FINISHED`.
-- **Verify before changing:**
-  - Measure preflight memory and latency on a large receipt file.
-  - Verify that unreadable-receipt detection (`ROL-6` Section 11) stays identical for truncated or corrupt files.
+  - [ArchivePathSchemeEvidenceTests.swift](../../Tests/fyluroTests/ArchivePathSchemeEvidenceTests.swift)
+  - [IngestSimulationTests.swift](../../Tests/FyluroEngineTests/IngestSimulationTests.swift)
+- **Resolution:** Replaced `Data(contentsOf:)` and `JSONSerialization` body parsing with a pure, constant-memory streaming parser (`ReceiptBodyStreamParser`) fed by a reused 64 KiB POSIX `read` loop. A 64 KiB tail read was rejected because `SUMMARY` exceeds 64 KiB above ~100 files and skipping middle lines would weaken corrupt-receipt detection (`ROL-6` Section 11). `ArchiveReceiptHashLookup.swift` already streams receipts and needed no change.
+- **Measured impact (release `fyluro` preflight on synthetic receipts):**
+  - 1,000 files (4.15 MiB): 0.05 s / 22.2 MB peak memory -> 0.02 s / 4.49 MB peak memory.
+  - 5,000 files (20.75 MiB): 0.23 s / 93.3 MB peak memory -> 0.05 s / 4.47 MB peak memory.
+  - 10,000 files (41.50 MiB): 0.42 s / 183.0 MB peak memory -> 0.08 s / 4.46 MB peak memory.
 
 ### O-2. Cache open directory descriptors in `StagingCommitEngine`
 
