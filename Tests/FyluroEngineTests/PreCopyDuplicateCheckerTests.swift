@@ -417,6 +417,55 @@ final class PreCopyDuplicateCheckerTests: XCTestCase {
         XCTAssertTrue(intactResult.libraryFileHashChangedWarnings.isEmpty)
     }
 
+    func testSuffixChainHeadMatchTailMismatchWithPriorReceiptWarnsOnlyWhenReceiptDiffersFromDisk() throws {
+        let size = 128 * 1024
+        let sourceBytes = makePatternData(size: size, seedByte: 0x61)
+        var headCorruptedBytes = sourceBytes
+        headCorruptedBytes[0] ^= 0xFF
+        var tailCorruptedBytes = sourceBytes
+        tailCorruptedBytes[size - 19] ^= 0x01
+
+        let sourceURL = sourceRoot.appendingPathComponent("CHAIN.JPG")
+        try sourceBytes.write(to: sourceURL)
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        // Suffix 0 fails head probe, setting sourceHeadSlice while leaving sourceHashesByPath empty.
+        try headCorruptedBytes.write(to: leaf.appendingPathComponent("CHAIN.JPG"))
+        // Suffix 1 matches the 64 KiB head slice and fails full-hash equality in branch 3.
+        let destFileSuffix1 = leaf.appendingPathComponent("CHAIN-1.JPG")
+        try tailCorruptedBytes.write(to: destFileSuffix1)
+
+        try writePriorReceipt(
+            sessionID: "prior-chain-rot",
+            entries: [(finalPath: destFileSuffix1.path, hash: sha256Hex(sourceBytes), eventType: "FILE_COMMITTED")]
+        )
+        let baselineFDs = countOpenFileDescriptors()
+        let target = makeTarget(sourceURL: sourceURL, relativePath: "CHAIN.JPG", bytes: size)
+        let rotatedResult = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            priorReceiptHashLookup: ArchiveReceiptHashLookup(destinationRoot: destRoot, excludedSessionID: "current")
+        ).probe(targets: [target])
+
+        XCTAssertEqual(rotatedResult.duplicatesDetected, 0)
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.count, 1)
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.first?.finalPath, destFileSuffix1.path)
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.first?.receiptHashSHA256, sha256Hex(sourceBytes))
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.first?.diskHashSHA256, sha256Hex(tailCorruptedBytes))
+        XCTAssertEqual(rotatedResult.libraryFileHashChangedWarnings.first?.receiptSessionID, "prior-chain-rot")
+        XCTAssertEqual(countOpenFileDescriptors(), baselineFDs)
+
+        try writePriorReceipt(
+            sessionID: "prior-chain-intact",
+            timestamp: "2026-07-02T10:00:00Z",
+            entries: [(finalPath: destFileSuffix1.path, hash: sha256Hex(tailCorruptedBytes), eventType: "FILE_COMMITTED")]
+        )
+        let intactResult = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            priorReceiptHashLookup: ArchiveReceiptHashLookup(destinationRoot: destRoot, excludedSessionID: "current")
+        ).probe(targets: [target])
+        XCTAssertTrue(intactResult.libraryFileHashChangedWarnings.isEmpty)
+    }
+
     func testPriorReceiptLookupDeduplicatesWarningsAndSkipsBadReceiptEntries() throws {
         let dirA = sourceRoot.appendingPathComponent("DCIM/100", isDirectory: true)
         let dirB = sourceRoot.appendingPathComponent("DCIM/101", isDirectory: true)

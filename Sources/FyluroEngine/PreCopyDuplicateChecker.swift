@@ -694,6 +694,13 @@ struct PreCopyDuplicateChecker {
                                 suffix = configuration.maxCollisionSuffix + 1
                                 continue
                             }
+                            try recordLibraryHashChangeIfNeeded(
+                                target: target,
+                                filename: candidateFilename,
+                                finalPath: candidatePath,
+                                expectedBytes: expectedBytes,
+                                diskHash: streamed.dest.hash
+                            )
                             suffix += 1
                             continue
                         }

@@ -201,7 +201,7 @@ struct EmbeddedPhotoMetadataTextParser {
 
     func parse(rawText: String) -> EmbeddedPhotoMetadataSnapshot {
         let productName = sanitize(firstMatch(in: rawText, regexes: Self.productNameRegexes))
-        let cameraSerial = sanitize(firstMatch(in: rawText, regexes: Self.cameraSerialRegexes))
+        let cameraSerial = sanitizeSerial(firstMatch(in: rawText, regexes: Self.cameraSerialRegexes))
         return EmbeddedPhotoMetadataSnapshot(productName: productName, cameraSerial: cameraSerial)
     }
 
@@ -257,10 +257,26 @@ struct EmbeddedPhotoMetadataTextParser {
         return String(text[range])
     }
 
+    private static let maxSanitizedValueLength = 128
+
     private func sanitize(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty
+              !trimmed.isEmpty,
+              trimmed.utf8.count <= Self.maxSanitizedValueLength
         else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private func sanitizeSerial(_ value: String?) -> String? {
+        guard let trimmed = sanitize(value) else {
+            return nil
+        }
+        if trimmed == "0" || trimmed == "4294967295" {
+            return nil
+        }
+        if trimmed.allSatisfy(\.isNumber), Set(trimmed).count == 1 {
             return nil
         }
         return trimmed

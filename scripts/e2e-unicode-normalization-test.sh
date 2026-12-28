@@ -70,7 +70,23 @@ function attach_volume() {
     local image_path="$temp_root/${label}.dmg"
     local mount_point="$temp_root/${label}_mount"
     mkdir -p "$mount_point"
-    hdiutil create -size 64m -fs "$fs_type" -volname "$label" "$image_path" -quiet
+    # hdiutil's exFAT/FAT-family disk-image creation can fail intermittently
+    # with "Operation not permitted" on macOS. Retry rather than fail the
+    # whole check on a transient hiccup.
+    local attempt
+    local created=0
+    for attempt in 1 2 3 4 5; do
+        if hdiutil create -size 64m -fs "$fs_type" -volname "$label" "$image_path" -quiet 2>/dev/null; then
+            created=1
+            break
+        fi
+        rm -f "$image_path"
+        if (( attempt < 5 )); then
+            release_note "hdiutil create attempt $attempt failed for $fs_type ($label), retrying..."
+            sleep 2
+        fi
+    done
+    (( created )) || release_die "hdiutil create failed after 5 attempts for $fs_type ($label) (transient environment issue, not a fyluro bug)"
     hdiutil attach "$image_path" -mountpoint "$mount_point" -quiet
     # attach_volume's stdout is captured via $(...), which runs this whole
     # function in a subshell — an in-memory array append here would never be

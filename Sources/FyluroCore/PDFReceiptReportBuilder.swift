@@ -208,13 +208,17 @@ public struct PDFReceiptReportBuilder {
         let isSidecar: Bool
     }
 
+    private let fractionalISOFormatter: ISO8601DateFormatter
     private let isoFormatter: ISO8601DateFormatter
     private let displayDateFormatter: DateFormatter
     private let byteFormatter: ByteCountFormatter
     private let countFormatter: NumberFormatter
 
     public init() {
+        self.fractionalISOFormatter = ISO8601DateFormatter()
+        self.fractionalISOFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         self.isoFormatter = ISO8601DateFormatter()
+        self.isoFormatter.formatOptions = [.withInternetDateTime]
         self.displayDateFormatter = DateFormatter()
         self.displayDateFormatter.dateStyle = .medium
         self.displayDateFormatter.timeStyle = .medium
@@ -363,9 +367,8 @@ public struct PDFReceiptReportBuilder {
         outcomes: [PlannedFile],
         hashChangedEntries: [[String: Any]]
     ) -> AppendixGroups {
-        let root = input.destinationPath.hasSuffix("/") ? input.destinationPath : input.destinationPath + "/"
         func libraryRelative(_ path: String) -> String {
-            path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path
+            self.libraryRelative(path, destinationPath: input.destinationPath)
         }
 
         var lookItems: [PDFReceiptReport.NeedsLookItem] = input.scanSummary.errors.map { error in
@@ -561,9 +564,36 @@ public struct PDFReceiptReportBuilder {
         return true
     }
 
+    private func libraryRelative(_ path: String, destinationPath: String) -> String {
+        guard path.hasPrefix("/"), destinationPath.hasPrefix("/") else {
+            let root = destinationPath.hasSuffix("/") ? destinationPath : destinationPath + "/"
+            return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path
+        }
+        let rootComponents = Self.strippingPrivatePrefix(
+            URL(fileURLWithPath: destinationPath, isDirectory: true).standardized.pathComponents
+        )
+        let pathComponents = Self.strippingPrivatePrefix(
+            URL(fileURLWithPath: path, isDirectory: false).standardized.pathComponents
+        )
+        guard !rootComponents.isEmpty,
+              pathComponents.count > rootComponents.count,
+              Array(pathComponents.prefix(rootComponents.count)) == rootComponents else {
+            return path
+        }
+        return pathComponents.dropFirst(rootComponents.count).joined(separator: "/")
+    }
+
+    private static func strippingPrivatePrefix(_ components: [String]) -> [String] {
+        // KI-16: macOS Foundation strips /private inconsistently between /var, /tmp, and /private/...
+        if components.count >= 3, components[0] == "/", components[1] == "private" {
+            return ["/"] + Array(components.dropFirst(2))
+        }
+        return components
+    }
+
     private func dateRangeText(start: String, end: String) -> String {
         guard start != "unknown" || end != "unknown" else { return "Unknown" }
-        guard let startDate = isoFormatter.date(from: start), let endDate = isoFormatter.date(from: end) else {
+        guard let startDate = parseISO8601Date(start), let endDate = parseISO8601Date(end) else {
             return "\(displayDate(start)) to \(displayDate(end))"
         }
         let dayFormatter = DateFormatter()
@@ -734,9 +764,13 @@ public struct PDFReceiptReportBuilder {
         return "unknown"
     }
 
+    private func parseISO8601Date(_ rawValue: String) -> Date? {
+        fractionalISOFormatter.date(from: rawValue) ?? isoFormatter.date(from: rawValue)
+    }
+
     private func displayDate(_ rawValue: String) -> String {
         guard rawValue != "unknown" else { return "Unknown" }
-        if let date = isoFormatter.date(from: rawValue) {
+        if let date = parseISO8601Date(rawValue) {
             return displayDateFormatter.string(from: date)
         }
         return rawValue

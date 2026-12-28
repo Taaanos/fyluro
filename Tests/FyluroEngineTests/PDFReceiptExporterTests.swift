@@ -478,6 +478,200 @@ final class PDFReceiptExporterTests: XCTestCase {
         XCTAssertEqual(warnedReport.needsLook[0].note, "hash differs from prior receipt prior-sess")
     }
 
+    func testPDFReportParsesFractionalSecondISO8601DateRange() {
+        let builder = PDFReceiptReportBuilder()
+        let scan = ScanSummary(
+            candidates: [],
+            photoCount: 1,
+            videoCount: 0,
+            photoBytes: 1024,
+            videoBytes: 0,
+            filesInTypicalLocations: 1,
+            filesOutsideTypicalLocations: 0,
+            errors: []
+        )
+
+        func dateRangeValue(start: String, end: String) -> String? {
+            let report = builder.build(input: PDFReceiptReportInput(
+                sessionID: "frac-date-test",
+                sourcePath: "/source",
+                destinationPath: "/dest",
+                dryRun: false,
+                receiptPath: "/dest/_ingest_receipts/frac-date-test.ndjson",
+                receiptSinkKind: "destination",
+                generatedAt: Date(),
+                finalStatus: "completed",
+                failurePhase: nil,
+                failureReason: nil,
+                summary: [
+                    "totals_by_outcome": ["copied": 1, "verified": 1, "committed": 1, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
+                    "date_range": ["start": start, "end": end],
+                    "per_file_outcomes": [],
+                ],
+                scanSummary: scan
+            ))
+            return report.inventoryRows.first { $0.0 == "Date range" }?.1
+        }
+
+        let sameDay = dateRangeValue(
+            start: "2026-11-22T11:36:24.123Z",
+            end: "2026-11-22T15:45:00.987Z"
+        )
+        XCTAssertNotNil(sameDay)
+        XCTAssertTrue(sameDay?.contains("–") ?? false)
+        XCTAssertFalse(sameDay?.contains("T11:36:24") ?? true)
+        XCTAssertFalse(sameDay?.contains("T15:45:00") ?? true)
+
+        let identical = dateRangeValue(
+            start: "2026-11-22T11:36:24.123Z",
+            end: "2026-11-22T11:36:24.123Z"
+        )
+        XCTAssertNotNil(identical)
+        XCTAssertFalse(identical?.contains("–") ?? true)
+        XCTAssertFalse(identical?.contains("T11:36:24") ?? true)
+
+        let multiDay = dateRangeValue(
+            start: "2026-11-22T11:36:24.123Z",
+            end: "2026-11-23T19:51:06.456Z"
+        )
+        XCTAssertNotNil(multiDay)
+        XCTAssertTrue(multiDay?.contains(" to ") ?? false)
+        XCTAssertFalse(multiDay?.contains("T11:36:24") ?? true)
+        XCTAssertFalse(multiDay?.contains("T19:51:06") ?? true)
+
+        let mixed = dateRangeValue(
+            start: "2026-11-22T11:36:24.500Z",
+            end: "2026-11-23T19:51:06Z"
+        )
+        XCTAssertNotNil(mixed)
+        XCTAssertTrue(mixed?.contains(" to ") ?? false)
+        XCTAssertFalse(mixed?.contains("T11:36:24") ?? true)
+        XCTAssertFalse(mixed?.contains("T19:51:06") ?? true)
+    }
+
+    func testPDFReportStripsPrivatePrefixSymmetricallyForRelativePaths() {
+        let builder = PDFReceiptReportBuilder()
+        let scan = ScanSummary(
+            candidates: [],
+            photoCount: 3,
+            videoCount: 0,
+            photoBytes: 3072,
+            videoBytes: 0,
+            filesInTypicalLocations: 3,
+            filesOutsideTypicalLocations: 0,
+            errors: []
+        )
+
+        // Case 1: destinationPath lacks /private, final_path has /private.
+        let report1 = builder.build(input: PDFReceiptReportInput(
+            sessionID: "private-case-1",
+            sourcePath: "/source",
+            destinationPath: "/var/folders/xx/dest",
+            dryRun: false,
+            receiptPath: "/var/folders/xx/dest/_ingest_receipts/private-case-1.ndjson",
+            receiptSinkKind: "destination",
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: [
+                "totals_by_outcome": ["copied": 2, "verified": 2, "committed": 1, "duplicate_not_copied": 0, "conflicts_renamed": 1, "errors": 1],
+                "library_file_hash_changed_count": 1,
+                "library_file_hash_changed": [
+                    [
+                        "path": "DCIM/IMG_0001.JPG",
+                        "final_path": "/private/var/folders/xx/dest/2026/202611/cam/Photos/IMG_0001.JPG",
+                        "receipt_session_id": "prior-1",
+                    ],
+                ],
+                "per_file_outcomes": [
+                    [
+                        "path": "DCIM/IMG_0001.JPG",
+                        "media_type": "photo",
+                        "outcome": "committed",
+                        "executed": true,
+                        "final_path": "/private/var/folders/xx/dest/2026/202611/cam/Photos/IMG_0001-1.JPG",
+                        "collision_suffix": "-1",
+                    ],
+                    [
+                        "path": "DCIM/IMG_0002.JPG",
+                        "media_type": "photo",
+                        "outcome": "failed",
+                        "executed": false,
+                        "final_path": "/private/var/folders/xx/dest/2026/202611/cam/Photos/IMG_0002.JPG",
+                    ],
+                ],
+            ],
+            scanSummary: scan
+        ))
+        XCTAssertEqual(report1.landed.first?.folder, "2026/202611/cam/Photos")
+        XCTAssertEqual(report1.renamed.first?.finalPath, "2026/202611/cam/Photos/IMG_0001-1.JPG")
+        XCTAssertEqual(
+            report1.needsLook.first { $0.label == "Library file changed" }?.path,
+            "2026/202611/cam/Photos/IMG_0001.JPG"
+        )
+        XCTAssertTrue(
+            report1.needsLook.first { $0.label == "Not completed" }?.note?
+                .contains("planned for 2026/202611/cam/Photos/IMG_0002.JPG") ?? false
+        )
+
+        // Case 2: destinationPath has /private and trailing slash, final_path lacks /private.
+        let report2 = builder.build(input: PDFReceiptReportInput(
+            sessionID: "private-case-2",
+            sourcePath: "/source",
+            destinationPath: "/private/tmp/dest/",
+            dryRun: false,
+            receiptPath: "/private/tmp/dest/_ingest_receipts/private-case-2.ndjson",
+            receiptSinkKind: "destination",
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: [
+                "totals_by_outcome": ["copied": 1, "verified": 1, "committed": 1, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
+                "per_file_outcomes": [
+                    [
+                        "path": "DCIM/IMG_0003.JPG",
+                        "media_type": "photo",
+                        "outcome": "committed",
+                        "executed": true,
+                        "final_path": "/tmp/dest/2026/202611/cam/Photos/IMG_0003.JPG",
+                    ],
+                ],
+            ],
+            scanSummary: scan
+        ))
+        XCTAssertEqual(report2.landed.first?.folder, "2026/202611/cam/Photos")
+
+        // Case 3: sibling path sharing prefix must not be stripped.
+        let report3 = builder.build(input: PDFReceiptReportInput(
+            sessionID: "private-case-3",
+            sourcePath: "/source",
+            destinationPath: "/tmp/dest",
+            dryRun: false,
+            receiptPath: "/tmp/dest/_ingest_receipts/private-case-3.ndjson",
+            receiptSinkKind: "destination",
+            generatedAt: Date(),
+            finalStatus: "completed",
+            failurePhase: nil,
+            failureReason: nil,
+            summary: [
+                "totals_by_outcome": ["copied": 1, "verified": 1, "committed": 1, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
+                "per_file_outcomes": [
+                    [
+                        "path": "DCIM/IMG_0004.JPG",
+                        "media_type": "photo",
+                        "outcome": "committed",
+                        "executed": true,
+                        "final_path": "/private/tmp/dest-other/2026/Photos/IMG_0004.JPG",
+                    ],
+                ],
+            ],
+            scanSummary: scan
+        ))
+        XCTAssertEqual(report3.landed.first?.folder, "/private/tmp/dest-other/2026/Photos")
+    }
+
     func testWriteRejectsSymlinksExistingPDFAndEscape() throws {
         let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("fyluro-pdf-safety-\(UUID().uuidString.lowercased())", isDirectory: true)
