@@ -9,6 +9,7 @@ final class LauncherWindowCoordinatorTests: XCTestCase {
         var isMiniaturized = false
         private(set) var deminiaturizeCallCount = 0
         private(set) var bringToFrontCallCount = 0
+        private(set) var closeWindowCallCount = 0
 
         func deminiaturize() {
             deminiaturizeCallCount += 1
@@ -17,6 +18,38 @@ final class LauncherWindowCoordinatorTests: XCTestCase {
 
         func bringToFront() {
             bringToFrontCallCount += 1
+        }
+
+        func closeWindow() {
+            closeWindowCallCount += 1
+        }
+    }
+
+    private final class StubActiveImportController: LauncherActiveImportControlling {
+        var hasActiveImport: Bool
+        private(set) var stopRequestCount = 0
+
+        init(hasActiveImport: Bool) {
+            self.hasActiveImport = hasActiveImport
+        }
+
+        func requestStopActiveImport() {
+            stopRequestCount += 1
+        }
+    }
+
+    private final class RecordingWindowDelegate: NSObject, NSWindowDelegate {
+        var shouldCloseResult = true
+        private(set) var shouldCloseCallCount = 0
+        private(set) var didBecomeKeyCallCount = 0
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            shouldCloseCallCount += 1
+            return shouldCloseResult
+        }
+
+        func windowDidBecomeKey(_ notification: Notification) {
+            didBecomeKeyCallCount += 1
         }
     }
 
@@ -234,6 +267,242 @@ final class LauncherWindowCoordinatorTests: XCTestCase {
         XCTAssertEqual(window.contentMinSize, NSSize(width: LauncherWindowMetrics.idealWidth, height: 380))
         XCTAssertEqual(window.contentMaxSize, NSSize(width: LauncherWindowMetrics.idealWidth, height: 380))
         XCTAssertEqual(window.frame.maxY, initialTopEdge, accuracy: 1.0)
+    }
+
+    func testTerminationPromptCopyMatchesHIGWording() {
+        let quit = LauncherTerminationPromptContent.make(for: .quit)
+        XCTAssertEqual(quit.title, "Stop import and quit Fyluro?")
+        XCTAssertEqual(quit.continueButtonTitle, "Continue Import")
+        XCTAssertEqual(quit.destructiveButtonTitle, "Stop and Quit")
+        XCTAssertTrue(quit.informativeText.contains("receipt and staging folder are kept"))
+
+        let close = LauncherTerminationPromptContent.make(for: .closeWindow)
+        XCTAssertEqual(close.title, "Stop import and close window?")
+        XCTAssertEqual(close.continueButtonTitle, "Continue Import")
+        XCTAssertEqual(close.destructiveButtonTitle, "Stop and Close")
+        XCTAssertTrue(close.informativeText.contains("receipt and staging folder are kept"))
+    }
+
+    func testIdleQuitAndCloseAllowImmediateActionWithoutPrompt() {
+        var promptCount = 0
+        let controller = StubActiveImportController(hasActiveImport: false)
+        let coordinator = LauncherMainWindowCoordinator(
+            activateAppHandler: {},
+            presentTerminationPrompt: { _, _, _ in
+                promptCount += 1
+                return {}
+            }
+        )
+        coordinator.importController = controller
+
+        let window = StubManagedWindow()
+        let windowID = ObjectIdentifier(window)
+        coordinator.register(window: window, id: windowID)
+
+        let delegate = FyluroAppDelegate()
+        delegate.windowCoordinator = coordinator
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateNow)
+        XCTAssertTrue(coordinator.handleWindowShouldClose(windowID: windowID))
+        XCTAssertEqual(promptCount, 0)
+    }
+
+    func testActiveImportQuitContinueRepliesFalseWithoutStopping() {
+        var replies: [Bool] = []
+        var capturedChoiceHandler: (@MainActor (LauncherTerminationPromptChoice) -> Void)?
+        var capturedKind: LauncherTerminationPromptKind?
+        let controller = StubActiveImportController(hasActiveImport: true)
+        let coordinator = LauncherMainWindowCoordinator(
+            activateAppHandler: {},
+            replyToApplicationShouldTerminate: { replies.append($0) },
+            presentTerminationPrompt: { kind, _, handler in
+                capturedKind = kind
+                capturedChoiceHandler = handler
+                return {}
+            }
+        )
+        coordinator.importController = controller
+        let window = StubManagedWindow()
+        coordinator.register(window: window, id: ObjectIdentifier(window))
+
+        XCTAssertEqual(coordinator.handleApplicationShouldTerminate(), .terminateLater)
+        XCTAssertEqual(capturedKind, .quit)
+        XCTAssertEqual(replies, [])
+
+        capturedChoiceHandler?(.continueImport)
+        XCTAssertEqual(replies, [false])
+        XCTAssertEqual(controller.stopRequestCount, 0)
+    }
+
+    func testActiveImportQuitStopWaitsForFinishBeforeReplyingTrue() {
+        var replies: [Bool] = []
+        var capturedChoiceHandler: (@MainActor (LauncherTerminationPromptChoice) -> Void)?
+        let controller = StubActiveImportController(hasActiveImport: true)
+        let coordinator = LauncherMainWindowCoordinator(
+            activateAppHandler: {},
+            replyToApplicationShouldTerminate: { replies.append($0) },
+            presentTerminationPrompt: { _, _, handler in
+                capturedChoiceHandler = handler
+                return {}
+            }
+        )
+        coordinator.importController = controller
+        let window = StubManagedWindow()
+        coordinator.register(window: window, id: ObjectIdentifier(window))
+
+        XCTAssertEqual(coordinator.handleApplicationShouldTerminate(), .terminateLater)
+        capturedChoiceHandler?(.stopAndProceed)
+        XCTAssertEqual(controller.stopRequestCount, 1)
+        XCTAssertEqual(replies, [])
+
+        controller.hasActiveImport = false
+        coordinator.handleActiveImportDidFinish()
+        XCTAssertEqual(replies, [true])
+    }
+
+    func testActiveImportCloseContinueAndStopBehaviors() {
+        var capturedChoiceHandler: (@MainActor (LauncherTerminationPromptChoice) -> Void)?
+        var capturedKind: LauncherTerminationPromptKind?
+        let controller = StubActiveImportController(hasActiveImport: true)
+        let coordinator = LauncherMainWindowCoordinator(
+            activateAppHandler: {},
+            presentTerminationPrompt: { kind, _, handler in
+                capturedKind = kind
+                capturedChoiceHandler = handler
+                return {}
+            }
+        )
+        coordinator.importController = controller
+        let window = StubManagedWindow()
+        let windowID = ObjectIdentifier(window)
+        coordinator.register(window: window, id: windowID)
+
+        XCTAssertFalse(coordinator.handleWindowShouldClose(windowID: windowID))
+        XCTAssertEqual(capturedKind, .closeWindow)
+        capturedChoiceHandler?(.continueImport)
+        XCTAssertEqual(window.closeWindowCallCount, 0)
+        XCTAssertEqual(controller.stopRequestCount, 0)
+
+        XCTAssertFalse(coordinator.handleWindowShouldClose(windowID: windowID))
+        capturedChoiceHandler?(.stopAndProceed)
+        XCTAssertEqual(controller.stopRequestCount, 1)
+        XCTAssertEqual(window.closeWindowCallCount, 0)
+
+        controller.hasActiveImport = false
+        coordinator.handleActiveImportDidFinish()
+        XCTAssertEqual(window.closeWindowCallCount, 1)
+    }
+
+    func testImportFinishingDuringPromptDismissesAndProceeds() {
+        var replies: [Bool] = []
+        var dismissCount = 0
+        let controller = StubActiveImportController(hasActiveImport: true)
+        let coordinator = LauncherMainWindowCoordinator(
+            activateAppHandler: {},
+            replyToApplicationShouldTerminate: { replies.append($0) },
+            presentTerminationPrompt: { _, _, _ in
+                return { dismissCount += 1 }
+            }
+        )
+        coordinator.importController = controller
+        let window = StubManagedWindow()
+        let windowID = ObjectIdentifier(window)
+        coordinator.register(window: window, id: windowID)
+
+        XCTAssertEqual(coordinator.handleApplicationShouldTerminate(), .terminateLater)
+        controller.hasActiveImport = false
+        coordinator.handleActiveImportDidFinish()
+        XCTAssertEqual(dismissCount, 1)
+        XCTAssertEqual(replies, [true])
+
+        controller.hasActiveImport = true
+        XCTAssertFalse(coordinator.handleWindowShouldClose(windowID: windowID))
+        controller.hasActiveImport = false
+        coordinator.handleActiveImportDidFinish()
+        XCTAssertEqual(dismissCount, 2)
+        XCTAssertEqual(window.closeWindowCallCount, 1)
+    }
+
+    func testQuitDuringClosePromptAndDuringStoppingForClose() {
+        var replies: [Bool] = []
+        var kinds: [LauncherTerminationPromptKind] = []
+        var handlers: [@MainActor (LauncherTerminationPromptChoice) -> Void] = []
+        var dismissCount = 0
+        let controller = StubActiveImportController(hasActiveImport: true)
+        let coordinator = LauncherMainWindowCoordinator(
+            activateAppHandler: {},
+            replyToApplicationShouldTerminate: { replies.append($0) },
+            presentTerminationPrompt: { kind, _, handler in
+                kinds.append(kind)
+                handlers.append(handler)
+                return { dismissCount += 1 }
+            }
+        )
+        coordinator.importController = controller
+        let window = StubManagedWindow()
+        let windowID = ObjectIdentifier(window)
+        coordinator.register(window: window, id: windowID)
+
+        XCTAssertFalse(coordinator.handleWindowShouldClose(windowID: windowID))
+        XCTAssertEqual(kinds, [.closeWindow])
+
+        XCTAssertEqual(coordinator.handleApplicationShouldTerminate(), .terminateLater)
+        XCTAssertEqual(dismissCount, 1)
+        XCTAssertEqual(kinds, [.closeWindow, .quit])
+
+        handlers[1](.continueImport)
+        XCTAssertEqual(replies, [false])
+
+        XCTAssertFalse(coordinator.handleWindowShouldClose(windowID: windowID))
+        handlers[2](.stopAndProceed)
+        XCTAssertEqual(controller.stopRequestCount, 1)
+        XCTAssertEqual(coordinator.handleApplicationShouldTerminate(), .terminateLater)
+
+        controller.hasActiveImport = false
+        coordinator.handleActiveImportDidFinish()
+        XCTAssertEqual(replies, [false, true])
+        XCTAssertEqual(window.closeWindowCallCount, 0)
+    }
+
+    func testCloseGuardDelegateForwardsOtherCallbacksAndRestoresOriginalDelegate() {
+        let notificationCenter = NotificationCenter()
+        let originalDelegate = RecordingWindowDelegate()
+        let controller = StubActiveImportController(hasActiveImport: false)
+        let coordinator = LauncherMainWindowCoordinator(
+            notificationCenter: notificationCenter,
+            activateAppHandler: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 612),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.delegate = originalDelegate
+
+        coordinator.register(nsWindow: window, importController: controller)
+        XCTAssertTrue(window.delegate is LauncherWindowCloseGuardDelegate)
+        XCTAssertTrue(window.delegate?.responds(to: #selector(NSWindowDelegate.windowDidBecomeKey(_:))) == true)
+
+        window.delegate?.windowDidBecomeKey?(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
+        XCTAssertEqual(originalDelegate.didBecomeKeyCallCount, 1)
+
+        originalDelegate.shouldCloseResult = false
+        XCTAssertFalse(window.delegate?.windowShouldClose?(window) ?? true)
+        XCTAssertEqual(originalDelegate.shouldCloseCallCount, 1)
+
+        originalDelegate.shouldCloseResult = true
+        controller.hasActiveImport = true
+        var promptCount = 0
+        coordinator.presentTerminationPrompt = { _, _, _ in
+            promptCount += 1
+            return {}
+        }
+        XCTAssertFalse(window.delegate?.windowShouldClose?(window) ?? true)
+        XCTAssertEqual(promptCount, 1)
+        XCTAssertEqual(originalDelegate.shouldCloseCallCount, 1)
+
+        notificationCenter.post(name: NSWindow.willCloseNotification, object: window)
+        XCTAssertTrue(window.delegate === originalDelegate)
     }
 
     private func flushMainQueue() async {

@@ -299,6 +299,7 @@ final class LauncherScreenshotDriver: ObservableObject {
         fixtures?.cleanup()
         try? Data().write(to: outputURL.appendingPathComponent("done"), options: .atomic)
         phase = .finished
+        mainViewModel?.runState = .idle
         try? await Task.sleep(nanoseconds: 150_000_000)
         NSApp.terminate(nil)
     }

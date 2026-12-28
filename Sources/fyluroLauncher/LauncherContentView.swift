@@ -105,6 +105,7 @@ struct LauncherContentView: View {
             }
         )
         .task {
+            viewModel.windowCoordinator = windowCoordinator
             #if FYLURO_DEV_HOOKS
             if let screenshotDriver, screenshotDriver.hasConfiguration {
                 viewModel.hasPreparedLaunchDefaults = true
@@ -125,7 +126,8 @@ struct LauncherContentView: View {
                 targetContentHeight: measuredContentHeight,
                 windowSubtitle: viewModel.windowSubtitle
             ) { window in
-                windowCoordinator?.register(nsWindow: window)
+                viewModel.windowCoordinator = windowCoordinator
+                windowCoordinator?.register(nsWindow: window, importController: viewModel)
                 #if FYLURO_DEV_HOOKS
                 screenshotDriver?.registerMainWindow(window)
                 #endif

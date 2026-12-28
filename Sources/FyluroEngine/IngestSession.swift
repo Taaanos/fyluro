@@ -91,6 +91,7 @@ public enum IngestPreflightError: LocalizedError, Equatable, Sendable {
         historyContainsMultipleSchemes: Bool
     )
     case unreadableReceipts(unreadableFiles: [String])
+    case destinationLocked(destination: String)
 
     public var errorDescription: String? {
         switch self {
@@ -131,6 +132,8 @@ public enum IngestPreflightError: LocalizedError, Equatable, Sendable {
             let preview = unreadableFiles.prefix(5).joined(separator: ", ")
             let suffix = unreadableFiles.count > 5 ? " (and \(unreadableFiles.count - 5) more)" : ""
             return "Cannot verify the archive path scheme because _ingest_receipts/ contains unreadable receipt files: \(preview)\(suffix). Pass --allow-path-scheme-change to proceed for this run only."
+        case .destinationLocked(let destination):
+            return "Another Fyluro import is already running for \(destination). Wait for it to finish before starting a new import."
         }
     }
 }
@@ -148,6 +151,7 @@ public final class IngestSession: @unchecked Sendable {
     var stagingCopyFileDescriptorHooks: StagingCopyEngine.FileDescriptorHooks = .system
 
     var idleSleepAssertionManager: any IdleSleepAssertionManaging = SystemIdleSleepAssertionManager()
+    var destinationLockManager: any DestinationIngestLocking = SystemDestinationIngestLockManager()
 
     private let cancellation = CancellationFlag()
 
@@ -197,6 +201,19 @@ public final class IngestSession: @unchecked Sendable {
                 relation: pairAnalysis.relation
             )
         }
+
+        let destinationLock: any DestinationIngestLockToken
+        switch destinationLockManager.acquire(
+            destinationURL: request.destinationURL,
+            canonicalPath: pairAnalysis.destinationPath,
+            logger: logger
+        ) {
+        case .acquired(let token):
+            destinationLock = token
+        case .alreadyLocked:
+            throw IngestPreflightError.destinationLocked(destination: pairAnalysis.destinationPath)
+        }
+        defer { destinationLock.release() }
 
         let schemeInspection = pathSchemeInspector.inspect(destinationURL: request.destinationURL)
         let schemeDecision = ArchivePathSchemeEvaluator.evaluate(
@@ -321,6 +338,7 @@ public final class IngestSession: @unchecked Sendable {
             receiptWriter: receiptWriter
         )
 
+        destinationLock.release()
         emit(.finished(result))
         return result
     }

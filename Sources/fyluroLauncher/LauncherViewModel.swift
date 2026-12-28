@@ -228,6 +228,7 @@ final class LauncherViewModel: ObservableObject {
     private let workspaceNotificationCenter: NotificationCenter
     private var workspaceObservers: [NSObjectProtocol] = []
     let ingestRunnerFactory: (IngestRequest, (any SourceScanMetadataCaching)?) -> IngestRunHandle
+    weak var windowCoordinator: LauncherMainWindowCoordinator?
     var activeRun: IngestRunHandle?
     var ingestTask: Task<Void, Never>?
     @Published var pdfSummaryPath = ""
@@ -421,6 +422,7 @@ final class LauncherViewModel: ObservableObject {
     }
 
     deinit {
+        activeRun?.cancel()
         ingestTask?.cancel()
         throughputTickTask?.cancel()
         sourceScanTask?.cancel()
@@ -431,5 +433,18 @@ final class LauncherViewModel: ObservableObject {
         for observer in workspaceObservers {
             workspaceNotificationCenter.removeObserver(observer)
         }
+    }
+}
+
+extension LauncherViewModel: LauncherActiveImportControlling {
+    var hasActiveImport: Bool {
+        if case .running = runState {
+            return activeRun != nil
+        }
+        return false
+    }
+
+    func requestStopActiveImport() {
+        stopIngest()
     }
 }

@@ -315,6 +315,7 @@ Failure policy:
   - if a single file is unreadable: record error, skip the file and continue scanning
 - Preflight failure:
   - if the source and destination overlap (Section 11): reject before any write
+  - if another Fyluro run holds the lock for the same destination (Section 11): reject before any write (`I-9`, CLI exit code `1`)
   - if the chosen path scheme differs from the latest qualifying archive receipt (or `_ingest_receipts/` contains unreadable `.ndjson` receipts): reject a real run before any write unless explicitly overridden for that run (Section 11). Dry runs warn and proceed.
   - if the destination has less free space than the bytes to copy: fail in the `copy` phase before any file is copied. If the app cannot read the free space, it logs a warning and continues.
 - Plan failure:
@@ -448,6 +449,20 @@ The source and the destination must be different folders with no nesting. The ch
 - The message says: "Source and destination must be different folders, and neither can be inside the other."
 - The check runs in the engine (`IngestSession`), as well as in the CLI and the app before they start a session. Direct engine callers cannot bypass it.
 
+#### Concurrent ingest lock
+`IngestSession` acquires a non-blocking exclusive advisory lock (`flock`) before path-scheme inspection or any write (`I-9`).
+- When the destination directory exists, the engine locks its directory descriptor with zero writes to the destination drive.
+- This lock blocks concurrent app and CLI runs across the App Sandbox boundary.
+- When the destination directory does not exist or `flock` is unsupported, the engine falls back to a local temp lock file keyed by canonical destination path.
+- Both real runs and dry runs hold the lock.
+- The lock releases when the session finishes, fails, or exits. The kernel also releases it on a crash.
+
+#### App quit and window-close guard
+`Fyluro.app` asks for confirmation before quitting or closing the main window during an active import.
+- The safe action (`Continue Import`) is the default button.
+- Choosing `Stop and Quit` or `Stop and Close` cancels the run cooperatively.
+- The app waits for the receipt to flush (`I-6`) while keeping staging (`I-7`) before it quits or closes.
+
 #### Path-scheme preflight
 Before starting a session, the engine inspects `<DEST>/_ingest_receipts/*.ndjson` (ignoring hidden entries such as `._*` AppleDouble files).
 - A receipt counts as library evidence only when `dry_run` is `false` and it proves library impact (`committed > 0`, a completed run with `duplicate_not_copied > 0`, or a crashed receipt without `SESSION_FINISHED` that contains `FILE_COMMIT_STARTED` or `FILE_COMMITTED` with `phase == "commit"` and `executed == true`).
@@ -510,6 +525,8 @@ This spec explicitly covers:
 | Crash and restart | 11 | `scripts/e2e-crash-restart-recovery-test.sh` |
 | Dry run | 11 | `scripts/e2e-dry-run-truthfulness-test.sh` |
 | Overlap preflight | 11 | `scripts/e2e-overlap-preflight-test.sh` |
+| Concurrent ingest lock | 9, 11, I-9 | `Tests/FyluroEngineTests/DestinationIngestLockTests.swift` |
+| App quit and close guard | 11, I-6, I-7 | `Tests/fyluroLauncherTests/LauncherWindowCoordinatorTests.swift` |
 | Path-scheme preflight | 9, 10, 11 | `Tests/FyluroEngineTests/IngestSimulationTests.swift`, `scripts/e2e-path-scheme-preflight-test.sh` |
 | Custom folder schemes (`ST-20`, `ADR-011`) | 4, 5, 10, 11 | `FolderTemplate` property tests, `Tests/FyluroEngineTests/IngestSimulationTests.swift`, `LauncherAppE2E*` |
 | Live-hash pre-copy duplicate skip (`ST-25`, `ADR-012`) | 3, 7, 8, 9, 10, 11 | `Tests/fyluroTests/LibraryReceiptHashEvidenceTests.swift`, `Tests/FyluroEngineTests/PreCopyDuplicateCheckerTests.swift`, `Tests/FyluroEngineTests/PreCopyDuplicateSkipSimulationTests.swift`, E2E scripts |

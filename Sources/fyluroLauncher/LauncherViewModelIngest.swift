@@ -362,6 +362,8 @@ extension LauncherViewModel {
                 ]
             )
         }
+
+        windowCoordinator?.handleActiveImportDidFinish()
     }
 
     func resetRunState() {
