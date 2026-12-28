@@ -12,7 +12,7 @@ The `fyluro` command-line tool runs the same engine for scripts and terminal use
 - **User documentation:** [fyluro.thanosam.com/docs](https://fyluro.thanosam.com/docs)
 - **Product spec:** [ROL-6-spec-and-invariants.md](docs/ROL-6-spec-and-invariants.md)
 
-![The Fyluro main window showing Source, Destination, Scan Preview for 89 photos, 11 videos, and 11 sidecars, Camera Inventory, Film Mode, and the Import button.](assets/macos/main-window.png)
+![Fyluro main window showing Source, Destination, Scan Preview for 24 photos, 4 videos, 1 audio file, and 3 sidecars, Camera Inventory, Film Mode, and Import.](assets/macos/main-window.png)
 
 ## Install
 

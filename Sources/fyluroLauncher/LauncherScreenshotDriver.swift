@@ -696,7 +696,7 @@ final class LauncherScreenshotDriver: ObservableObject {
             viewModel.copiedCount = 18
             viewModel.bytesToCopy = 1_200_000_000
             viewModel.runStartedAt = Date().addingTimeInterval(-8)
-            viewModel.currentFilePath = fixtures.sourceURL.appendingPathComponent("DCIM/100SONY/DSC00018.ARW").path
+            viewModel.currentFilePath = "\(Self.displaySourcePath)/DCIM/100SONY/DSC00018.ARW"
             seedThroughputTelemetry(on: viewModel, finalized: false)
             viewModel.showThroughputGraph = true
 
@@ -713,18 +713,6 @@ final class LauncherScreenshotDriver: ObservableObject {
             viewModel.finalizedConflictsRenamedCount = 1
             viewModel.scannedTotalBytes = 1_420_000_000
             viewModel.finalizedTotalDurationMs = 12_200
-            viewModel.finalizedFilmModeExifSkippedCount = 2
-            viewModel.filmModeState = .enabled(
-                FilmModeOverride(
-                    year: 2026,
-                    month: 10,
-                    camera: "Pentax K1000",
-                    filmStock: "Portra 400",
-                    iso: 400,
-                    creator: nil,
-                    copyright: nil
-                )
-            )
             viewModel.lastPreviewSummary = sampleSummary
             seedThroughputTelemetry(on: viewModel, finalized: true)
             viewModel.showThroughputGraph = true
@@ -755,9 +743,9 @@ final class LauncherScreenshotDriver: ObservableObject {
                     phase: .scan,
                     message: "File is not readable",
                     paths: [
-                        fixtures.sourceURL.appendingPathComponent("DCIM/IMG_0001.DNG").path,
-                        fixtures.sourceURL.appendingPathComponent("DCIM/IMG_0002.DNG").path,
-                        fixtures.sourceURL.appendingPathComponent("DCIM/IMG_0003.DNG").path,
+                        "\(Self.displaySourcePath)/DCIM/IMG_0001.DNG",
+                        "\(Self.displaySourcePath)/DCIM/IMG_0002.DNG",
+                        "\(Self.displaySourcePath)/DCIM/IMG_0003.DNG",
                     ]
                 ),
             ]
@@ -766,7 +754,7 @@ final class LauncherScreenshotDriver: ObservableObject {
             viewModel.runState = .failed(stoppedByUser: true)
             viewModel.receiptPath = fixtures.receiptURL.path
             viewModel.stagingPath = fixtures.stagingURL.path
-            seedThroughputTelemetry(on: viewModel, finalized: true)
+            seedThroughputTelemetry(on: viewModel, finalized: true, includeVerify: false)
             viewModel.showThroughputGraph = true
 
         case .failed:
@@ -919,32 +907,44 @@ final class LauncherScreenshotDriver: ObservableObject {
         )
     }
 
-    private func seedThroughputTelemetry(on viewModel: LauncherViewModel, finalized: Bool) {
+    private func seedThroughputTelemetry(
+        on viewModel: LauncherViewModel,
+        finalized: Bool,
+        includeVerify: Bool = true
+    ) {
         var tracker = LauncherThroughputTracker()
-        let start = Date(timeIntervalSince1970: 1_785_000_000)
+        let start = finalized
+            ? Date(timeIntervalSince1970: 1_785_000_000)
+            : Date().addingTimeInterval(-5.5)
         tracker.enterPhase(.copy, at: start)
 
         var copied: Int64 = 0
+        var lastCopyTimestamp = start
         for second in 1...6 {
             copied += 85_000_000 + Int64(second * 5_000_000)
             let timestamp = start.addingTimeInterval(TimeInterval(second))
             tracker.recordCopiedBytes(copied, at: timestamp)
             tracker.recordTick(at: timestamp)
+            lastCopyTimestamp = timestamp
         }
 
         if finalized {
-            let verifyStart = start.addingTimeInterval(6.5)
-            tracker.enterPhase(.verify, at: verifyStart)
-            var verified: Int64 = 0
-            var lastVerifyTimestamp = verifyStart
-            for step in 1...5 {
-                verified += copied / 5
-                let timestamp = verifyStart.addingTimeInterval(TimeInterval(step))
-                tracker.recordVerifiedBytes(min(copied, verified), at: timestamp)
-                tracker.recordTick(at: timestamp)
-                lastVerifyTimestamp = timestamp
+            if includeVerify {
+                let verifyStart = start.addingTimeInterval(6.5)
+                tracker.enterPhase(.verify, at: verifyStart)
+                var verified: Int64 = 0
+                var lastVerifyTimestamp = verifyStart
+                for step in 1...5 {
+                    verified += copied / 5
+                    let timestamp = verifyStart.addingTimeInterval(TimeInterval(step))
+                    tracker.recordVerifiedBytes(min(copied, verified), at: timestamp)
+                    tracker.recordTick(at: timestamp)
+                    lastVerifyTimestamp = timestamp
+                }
+                tracker.finalize(at: lastVerifyTimestamp, copyDurationMs: 6_500, verifyDurationMs: 5_700)
+            } else {
+                tracker.finalize(at: lastCopyTimestamp, copyDurationMs: 6_000)
             }
-            tracker.finalize(at: lastVerifyTimestamp, copyDurationMs: 6_500, verifyDurationMs: 5_700)
         }
 
         viewModel.throughputTracker = tracker
