@@ -1,6 +1,29 @@
 import Foundation
 import FyluroCore
 
+enum LauncherCameraCatalogFileLocation {
+    static func fileURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        devHooksState: LauncherDevHooks.State = .disabled,
+        fileManager: FileManager = .default
+    ) -> URL {
+        if let override = environment[CameraUserCatalogFileLocation.environmentOverrideKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+
+        if case let .enabled(configuration) = devHooksState,
+           let suiteName = configuration.defaultsSuiteName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !suiteName.isEmpty {
+            return fileManager.temporaryDirectory
+                .appendingPathComponent("fyluro-dev-camera-catalog-\(suiteName).json", isDirectory: false)
+        }
+
+        return CameraUserCatalogFileLocation.fileURL(environment: environment, fileManager: fileManager)
+    }
+}
+
 protocol LauncherCameraCatalogRemembering {
     func load() -> CameraUserCatalogLoadResult
 

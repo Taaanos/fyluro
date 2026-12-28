@@ -6,7 +6,40 @@ struct LauncherContentView: View {
     @State private var measuredContentHeight: CGFloat = 0
     @ObservedObject private var cameraCatalogStore: LauncherCameraCatalogStore
     private let windowCoordinator: LauncherMainWindowCoordinator?
+    #if FYLURO_DEV_HOOKS
+    private let screenshotDriver: LauncherScreenshotDriver?
+    #endif
 
+    #if FYLURO_DEV_HOOKS
+    init(
+        pathSchemeSettingsStore: LauncherPathSchemeSettingsStore? = nil,
+        cameraCatalogStore: LauncherCameraCatalogStore? = nil,
+        windowCoordinator: LauncherMainWindowCoordinator? = nil,
+        userDefaults: UserDefaults = .standard,
+        devHooksState: LauncherDevHooks.State = LauncherDevHooks.current(),
+        appLogger: LauncherAppLogger = LauncherAppLogger(),
+        screenshotDriver: LauncherScreenshotDriver? = nil
+    ) {
+        let store = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore(
+            pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: userDefaults)
+        )
+        _viewModel = StateObject(
+            wrappedValue: LauncherViewModel(
+                pathSchemeSettingsStore: store,
+                userDefaults: userDefaults,
+                devHooksState: devHooksState,
+                appLogger: appLogger
+            )
+        )
+        _cameraCatalogStore = ObservedObject(
+            wrappedValue: cameraCatalogStore ?? LauncherCameraCatalogStore(
+                preference: LauncherCameraLabelsPreference(userDefaults: userDefaults)
+            )
+        )
+        self.windowCoordinator = windowCoordinator
+        self.screenshotDriver = screenshotDriver
+    }
+    #else
     init(
         pathSchemeSettingsStore: LauncherPathSchemeSettingsStore? = nil,
         cameraCatalogStore: LauncherCameraCatalogStore? = nil,
@@ -33,6 +66,7 @@ struct LauncherContentView: View {
         )
         self.windowCoordinator = windowCoordinator
     }
+    #endif
 
     @MainActor
     init(
@@ -43,6 +77,9 @@ struct LauncherContentView: View {
         _viewModel = StateObject(wrappedValue: viewModel)
         _cameraCatalogStore = ObservedObject(wrappedValue: cameraCatalogStore ?? LauncherCameraCatalogStore())
         self.windowCoordinator = windowCoordinator
+        #if FYLURO_DEV_HOOKS
+        self.screenshotDriver = nil
+        #endif
     }
 
     var body: some View {
@@ -68,6 +105,19 @@ struct LauncherContentView: View {
             }
         )
         .task {
+            #if FYLURO_DEV_HOOKS
+            if let screenshotDriver, screenshotDriver.hasConfiguration {
+                viewModel.hasPreparedLaunchDefaults = true
+                screenshotDriver.registerMainViewModel(
+                    viewModel,
+                    setFilmModeSheetPresented: { isPresented in
+                        isFilmModeSheetPresented = isPresented
+                    }
+                )
+                screenshotDriver.startIfReady()
+                return
+            }
+            #endif
             viewModel.prepareDefaultsOnLaunch()
         }
         .background(
@@ -76,6 +126,9 @@ struct LauncherContentView: View {
                 windowSubtitle: viewModel.windowSubtitle
             ) { window in
                 windowCoordinator?.register(nsWindow: window)
+                #if FYLURO_DEV_HOOKS
+                screenshotDriver?.registerMainWindow(window)
+                #endif
             }
         )
         .onPreferenceChange(LauncherContentHeightPreferenceKey.self) { height in

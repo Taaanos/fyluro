@@ -1,11 +1,44 @@
 import Foundation
 
 enum LauncherDevHooks {
+    enum ScreenshotPreset: String, Equatable, Sendable {
+        case all
+        case site
+    }
+
+    enum ScreenshotAppearance: String, Equatable, Sendable {
+        case dark
+        case light
+        case both
+    }
+
+    struct ScreenshotConfiguration: Equatable, Sendable {
+        let outputDirectory: String
+        let preset: ScreenshotPreset
+        let appearance: ScreenshotAppearance
+        let filterNames: [String]
+    }
+
     struct Configuration: Equatable, Sendable {
         let sourcePath: String?
         let destinationPath: String?
         let defaultsSuiteName: String?
         let stateLogPath: String?
+        let screenshots: ScreenshotConfiguration?
+
+        init(
+            sourcePath: String?,
+            destinationPath: String?,
+            defaultsSuiteName: String?,
+            stateLogPath: String?,
+            screenshots: ScreenshotConfiguration? = nil
+        ) {
+            self.sourcePath = sourcePath
+            self.destinationPath = destinationPath
+            self.defaultsSuiteName = defaultsSuiteName
+            self.stateLogPath = stateLogPath
+            self.screenshots = screenshots
+        }
     }
 
     enum State: Equatable, Sendable {
@@ -27,17 +60,23 @@ enum LauncherDevHooks {
     private static let destinationKey = "FYLURO_DEV_DESTINATION"
     private static let defaultsSuiteKey = "FYLURO_DEV_DEFAULTS_SUITE"
     private static let stateLogKey = "FYLURO_DEV_STATE_LOG"
+    private static let screenshotsDirKey = "FYLURO_DEV_SCREENSHOTS_DIR"
+    private static let screenshotsPresetKey = "FYLURO_DEV_SCREENSHOTS_PRESET"
+    private static let screenshotsAppearanceKey = "FYLURO_DEV_SCREENSHOTS_APPEARANCE"
+    private static let screenshotsShotsKey = "FYLURO_DEV_SCREENSHOTS_SHOTS"
 
     static func parse(environment: [String: String]) -> State {
         let sourcePath = normalizedValue(for: sourceKey, in: environment)
         let destinationPath = normalizedValue(for: destinationKey, in: environment)
         let defaultsSuiteName = normalizedValue(for: defaultsSuiteKey, in: environment)
         let stateLogPath = normalizedValue(for: stateLogKey, in: environment)
+        let screenshots = parseScreenshotConfiguration(in: environment)
 
         if sourcePath == nil,
            destinationPath == nil,
            defaultsSuiteName == nil,
-           stateLogPath == nil {
+           stateLogPath == nil,
+           screenshots == nil {
             return .disabled
         }
 
@@ -46,8 +85,38 @@ enum LauncherDevHooks {
                 sourcePath: sourcePath,
                 destinationPath: destinationPath,
                 defaultsSuiteName: defaultsSuiteName,
-                stateLogPath: stateLogPath
+                stateLogPath: stateLogPath,
+                screenshots: screenshots
             )
+        )
+    }
+
+    private static func parseScreenshotConfiguration(in environment: [String: String]) -> ScreenshotConfiguration? {
+        guard let outputDirectory = normalizedValue(for: screenshotsDirKey, in: environment) else {
+            return nil
+        }
+
+        let rawPreset = normalizedValue(for: screenshotsPresetKey, in: environment)?.lowercased()
+        let preset = rawPreset.flatMap(ScreenshotPreset.init(rawValue:)) ?? .all
+
+        let rawAppearance = normalizedValue(for: screenshotsAppearanceKey, in: environment)?.lowercased()
+        let appearance = rawAppearance.flatMap(ScreenshotAppearance.init(rawValue:)) ?? .dark
+
+        let filterNames: [String]
+        if let rawShots = normalizedValue(for: screenshotsShotsKey, in: environment) {
+            filterNames = rawShots
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        } else {
+            filterNames = []
+        }
+
+        return ScreenshotConfiguration(
+            outputDirectory: outputDirectory,
+            preset: preset,
+            appearance: appearance,
+            filterNames: filterNames
         )
     }
 

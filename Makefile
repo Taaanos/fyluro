@@ -4,7 +4,7 @@ VERSION ?= $(shell tr -d '[:space:]' < VERSION)
 INSTALL_DIR ?= /Applications
 INSTALL_DIR_RESOLVED = $(patsubst ~%,$(HOME)%,$(INSTALL_DIR))
 
-.PHONY: help build dev package install clean test test-fast test-changed test-quiet e2e e2e-fast check smoke fixtures fixtures-check hig-test hig-test-main hig-snapshots hig-snapshots-main
+.PHONY: help build dev package install clean test test-fast test-changed test-quiet e2e e2e-fast check smoke fixtures fixtures-check hig-test hig-test-main hig-snapshots hig-snapshots-main screenshots
 
 ##@ Help
 
@@ -75,3 +75,13 @@ hig-snapshots: ## Render Dark Mode HIG PNG snapshots (complete suite)
 
 hig-snapshots-main: ## Render Dark Mode HIG PNG snapshots (main window only)
 	FYLURO_RENDER_HIG_SCREENSHOTS=1 swift test --filter LauncherHIGMainWindowTests/testRenderMainWindowHIGSnapshotsIfRequested
+
+screenshots: ## Capture real macOS window screenshots (OUT=, PRESET=all|site, APPEARANCE=dark|light|both, SHOTS=, SHADOW=0|1, OPTIMIZE=0|1, SKIP_BUILD=0|1)
+	./scripts/capture-screenshots.sh \
+		$(if $(OUT),--out "$(OUT)",) \
+		$(if $(PRESET),--preset "$(PRESET)",) \
+		$(if $(APPEARANCE),--appearance "$(APPEARANCE)",) \
+		$(if $(SHOTS),--shots "$(SHOTS)",) \
+		$(if $(filter 1,$(SHADOW)),--shadow,--no-shadow) \
+		$(if $(filter 1,$(OPTIMIZE)),--optimize,) \
+		$(if $(filter 1,$(SKIP_BUILD)),--skip-build,)

@@ -9,37 +9,66 @@ struct FyluroLauncherApp: App {
     @StateObject private var pathSchemeSettingsStore: LauncherPathSchemeSettingsStore
     @StateObject private var pathTemplatesStore: LauncherPathTemplatesStore
     @StateObject private var cameraCatalogStore: LauncherCameraCatalogStore
+    @StateObject private var settingsNavigationState = LauncherSettingsNavigationState()
     @StateObject private var windowCoordinator = LauncherMainWindowCoordinator()
+    #if FYLURO_DEV_HOOKS
+    @StateObject private var screenshotDriver: LauncherScreenshotDriver
+    #endif
     @Environment(\.openWindow) private var openWindow
 
     init() {
         let resolvedHooks = LauncherDevHooks.current()
         let resolvedDefaults = LauncherDevHooks.resolveUserDefaults(for: resolvedHooks)
+        let resolvedPathSchemeStore = LauncherPathSchemeSettingsStore(
+            pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: resolvedDefaults)
+        )
+        let resolvedPathTemplatesStore = LauncherPathTemplatesStore(
+            remembering: LauncherPathTemplatesFileStore(
+                fileURL: LauncherPathTemplatesFileLocation.fileURL(devHooksState: resolvedHooks)
+            )
+        )
+        let resolvedCameraCatalogStore = LauncherCameraCatalogStore(
+            remembering: LauncherCameraCatalogFileStore(
+                fileURL: LauncherCameraCatalogFileLocation.fileURL(devHooksState: resolvedHooks)
+            ),
+            preference: LauncherCameraLabelsPreference(userDefaults: resolvedDefaults)
+        )
+        let resolvedSettingsNavigationState = LauncherSettingsNavigationState()
+
         devHooksState = resolvedHooks
         userDefaults = resolvedDefaults
-        _pathSchemeSettingsStore = StateObject(
-            wrappedValue: LauncherPathSchemeSettingsStore(
-                pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: resolvedDefaults)
+        _pathSchemeSettingsStore = StateObject(wrappedValue: resolvedPathSchemeStore)
+        _pathTemplatesStore = StateObject(wrappedValue: resolvedPathTemplatesStore)
+        _cameraCatalogStore = StateObject(wrappedValue: resolvedCameraCatalogStore)
+        _settingsNavigationState = StateObject(wrappedValue: resolvedSettingsNavigationState)
+        #if FYLURO_DEV_HOOKS
+        _screenshotDriver = StateObject(
+            wrappedValue: LauncherScreenshotDriver(
+                configuration: resolvedHooks.configuration?.screenshots,
+                pathSchemeSettingsStore: resolvedPathSchemeStore,
+                pathTemplatesStore: resolvedPathTemplatesStore,
+                cameraCatalogStore: resolvedCameraCatalogStore,
+                settingsNavigationState: resolvedSettingsNavigationState
             )
         )
-        _pathTemplatesStore = StateObject(
-            wrappedValue: LauncherPathTemplatesStore(
-                remembering: LauncherPathTemplatesFileStore(
-                    fileURL: LauncherPathTemplatesFileLocation.fileURL(devHooksState: resolvedHooks)
-                )
-            )
-        )
-        _cameraCatalogStore = StateObject(
-            wrappedValue: LauncherCameraCatalogStore(
-                preference: LauncherCameraLabelsPreference(userDefaults: resolvedDefaults)
-            )
-        )
+        #endif
     }
 
     var body: some Scene {
         let _ = configureWindowHandling()
 
         WindowGroup(id: LauncherSceneID.main) {
+            #if FYLURO_DEV_HOOKS
+            LauncherContentView(
+                pathSchemeSettingsStore: pathSchemeSettingsStore,
+                cameraCatalogStore: cameraCatalogStore,
+                windowCoordinator: windowCoordinator,
+                userDefaults: userDefaults,
+                devHooksState: devHooksState,
+                appLogger: appLogger,
+                screenshotDriver: screenshotDriver
+            )
+            #else
             LauncherContentView(
                 pathSchemeSettingsStore: pathSchemeSettingsStore,
                 cameraCatalogStore: cameraCatalogStore,
@@ -48,6 +77,7 @@ struct FyluroLauncherApp: App {
                 devHooksState: devHooksState,
                 appLogger: appLogger
             )
+            #endif
         }
         .windowResizability(.contentSize)
         .commands {
@@ -66,11 +96,22 @@ struct FyluroLauncherApp: App {
         }
 
         Settings {
+            #if FYLURO_DEV_HOOKS
             LauncherSettingsRootView(
                 pathSchemeSettingsStore: pathSchemeSettingsStore,
                 pathTemplatesStore: pathTemplatesStore,
-                cameraCatalogStore: cameraCatalogStore
+                cameraCatalogStore: cameraCatalogStore,
+                navigationState: settingsNavigationState,
+                screenshotDriver: screenshotDriver
             )
+            #else
+            LauncherSettingsRootView(
+                pathSchemeSettingsStore: pathSchemeSettingsStore,
+                pathTemplatesStore: pathTemplatesStore,
+                cameraCatalogStore: cameraCatalogStore,
+                navigationState: settingsNavigationState
+            )
+            #endif
         }
         .windowResizability(.contentSize)
     }

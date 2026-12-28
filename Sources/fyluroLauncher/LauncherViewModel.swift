@@ -260,6 +260,10 @@ final class LauncherViewModel: ObservableObject {
     var lastPreviewSummary: LauncherSourceScopeSummary?
     var lastPreviewPreparation: IngestPreparation?
     var previewMetadataCache: (any SourceScanMetadataCaching)?
+    #if FYLURO_DEV_HOOKS
+    @Published var screenshotSourceDisplayPath: String?
+    @Published var screenshotDestinationDisplayPath: String?
+    #endif
 
     init(
         sourceDefaulting: LauncherSourceDefaulting = LauncherSourceAutoPicker(),

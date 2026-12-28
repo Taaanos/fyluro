@@ -1,0 +1,194 @@
+# Safety and Optimization Suggestions (2026-12-27)
+
+- **Status:** Unverified suggestions
+- **Date:** 2026-12-27
+- **Scope:** Static code review of `FyluroCore`, `FyluroEngine`, and `fyluroLauncher`
+
+> [!IMPORTANT]
+> Every item in this document is a suggestion from a static code review.
+> None of these items is approved for implementation yet.
+> Verify each item against current code, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md), and tests before you make any change.
+> Check whether an item needs a spec update or Plan Handshake approval before you write code.
+> Follow the priority order in [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 1: data integrity (`I-1` to `I-10`), storage medium safety, then raw speed.
+
+## Summary
+
+| ID | Category | Suggestion | Status | Invariants / Spec | Spec update needed? |
+| --- | --- | --- | --- | --- | --- |
+| [S-1](#s-1-extend-o_nofollow-containment-to-staging-receipts-pdf-export-and-cleanup) | Safety | Extend `O_NOFOLLOW` containment to staging, receipts, PDF export, and cleanup | `unverified suggestion` | `I-9` | No (check first) |
+| [S-2](#s-2-harden-the-cross-volume-commit-fallback) | Safety | Harden the cross-volume commit fallback | `unverified suggestion` | `I-2`, `I-5`, `I-7`, `ROL-6` §11 | Maybe |
+| [S-3](#s-3-close-the-f_nocache-and-f_fullfsync-fallback-gap-in-hardware-verification) | Safety | Close the `F_NOCACHE` and `F_FULLFSYNC` fallback gap in hardware verification | `unverified suggestion` | `I-5`, `ADR-005`, `ROL-6` §8 | Maybe |
+| [S-4](#s-4-apply-source-dates-before-the-atomic-rename-ki-3) | Safety | Apply source dates before the atomic rename (`KI-3`) | `unverified suggestion` | `I-2`, `I-7`, `I-8` | No (check first) |
+| [S-5](#s-5-guard-app-termination-during-active-runs-and-prevent-concurrent-ingests) | Safety | Guard app termination during active runs and prevent concurrent ingests | `unverified suggestion` | `I-6`, `I-7`, `I-9` | No (check first) |
+| [S-6](#s-6-guard-preflight-receipt-reads-and-tighten-film-mode-temp-writes-ki-15) | Safety | Guard preflight receipt reads and tighten Film Mode temp writes (`KI-15`) | `unverified suggestion` | `I-4`, `I-9`, `ROL-6` §3, §5, §10 | Maybe (for re-hash) |
+| [O-1](#o-1-stream-receipts-in-archivepathschemeinspector) | Optimization | Stream receipts in `ArchivePathSchemeInspector` | `unverified suggestion` | `I-9`, `ADR-010`, `ROL-6` §11 | No (check first) |
+| [O-2](#o-2-cache-open-directory-descriptors-in-stagingcommitengine) | Optimization | Cache open directory descriptors in `StagingCommitEngine` | `unverified suggestion` | `I-2`, `I-9`, `ROL-6` §7 | No (check first) |
+| [O-3](#o-3-reuse-io-buffers-and-preallocate-large-staging-files) | Optimization | Reuse I/O buffers and preallocate large staging files | `unverified suggestion` | `I-3`, `I-5`, `ROL-6` §1 | No (check first) |
+| [O-4](#o-4-make-source-scans-cancellable-per-file-ki-5) | Optimization | Make source scans cancellable per file (`KI-5`) | `unverified suggestion` | `I-1`, `I-6`, `I-7`, `ROL-6` §9 | Yes |
+| [O-5](#o-5-finish-remaining-low-risk-scan-and-ui-hot-path-wins) | Optimization | Finish remaining low-risk scan and UI hot-path wins | `unverified suggestion` | `performance-audit` docs | No (check first) |
+
+---
+
+## Safety Suggestions (Unverified)
+
+### S-1. Extend `O_NOFOLLOW` containment to staging, receipts, PDF export, and cleanup
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** `I-9`
+- **Files:**
+  - [SafeDestinationFileOpener.swift](../../Sources/FyluroEngine/SafeDestinationFileOpener.swift)
+  - [StagingCopyEngine.swift](../../Sources/FyluroEngine/StagingCopyEngine.swift)
+  - [ReceiptWriter.swift](../../Sources/FyluroEngine/ReceiptWriter.swift)
+  - [PDFReceiptExporter.swift](../../Sources/FyluroEngine/PDFReceiptExporter.swift)
+  - [StagingSessionCleanup.swift](../../Sources/FyluroEngine/StagingSessionCleanup.swift)
+- **Observation:** `SafeDestinationFileOpener` guards final library writes and duplicate probes. Staging copy and verify, receipt open, PDF export, and staging cleanup bypass it.
+- **Suggested direction:** Route staging, receipt, PDF temp-write, and staging cleanup operations through `SafeDestinationFileOpener`. Use `O_CREAT | O_EXCL | O_NOFOLLOW` and `renameatx_np(..., RENAME_EXCL)` where applicable.
+- **Verify before changing:**
+  - Confirm that current code still bypasses `SafeDestinationFileOpener` in all four places.
+  - Confirm that the sandboxed temp-fallback receipt path still works.
+  - Confirm that existing symlink and write-audit tests cover the edge cases.
+
+### S-2. Harden the cross-volume commit fallback
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** `I-2`, `I-5`, `I-7`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 11
+- **Files:**
+  - [StagingCommitEngine.swift](../../Sources/FyluroEngine/StagingCommitEngine.swift) (`copyAcrossVolumesNoFollow`)
+- **Observation:** The cross-volume fallback copies staging to final and immediately unlinks staging. It does not check `close(destFD) == 0`, does not flush or re-verify the copied file, and lacks `EINTR` retries.
+- **Suggested direction:** Retry `EINTR` on read and write calls. Flush and check `close(destFD) == 0`. Run `F_NOCACHE` read-back SHA-256 verification on the copied file. Unlink staging last.
+- **Verify before changing:**
+  - Confirm cross-volume commit behavior in `StagingCommitEngineTests`.
+  - Check whether `ROL-6` Section 11 needs wording updates.
+  - Check failure handling on simulated `EXDEV`, write errors, and close errors.
+
+### S-3. Close the `F_NOCACHE` and `F_FULLFSYNC` fallback gap in hardware verification
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** `I-5`, [ADR-005](../decisions/005-hardware-verification-cache-bypass.md), [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 8
+- **Files:**
+  - [StagingCopyEngine.swift](../../Sources/FyluroEngine/StagingCopyEngine.swift) (`FileDescriptorHooks`, `flushStagingVolume`)
+- **Observation:** Pass 1 calls `F_FULLFSYNC` on only the last staged file. It treats `ENOTSUP`, `EINVAL`, and `ENOTTY` for `F_NOCACHE` as success, and falls back to `fsync` on one file.
+- **Suggested direction:** Track whether `F_NOCACHE` and `F_FULLFSYNC` succeeded. If `F_FULLFSYNC` falls back to `fsync` or `F_NOCACHE` is unsupported, call `fsync` on every staged file from Pass 1. Record degraded hardware verification in the receipt.
+- **Verify before changing:**
+  - Check `ADR-005` and `ROL-6` Section 8 for contract limits.
+  - Verify macOS kernel behavior for `F_FULLFSYNC` and `F_NOCACHE` on APFS, exFAT, and SMB volumes.
+  - Confirm owner approval before adding any receipt field.
+
+### S-4. Apply source dates before the atomic rename (`KI-3`)
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** `I-2`, `I-7`, `I-8`, `KI-3` in [bugs.md](../work/bugs.md)
+- **Files:**
+  - [StagingCommitEngine.swift](../../Sources/FyluroEngine/StagingCommitEngine.swift) (`commitSingle`, `applySourceDates`)
+- **Observation:** `applySourceDates` runs after `moveStagingToFinal`. A modification-date failure leaves an unrecorded file in the library.
+- **Suggested direction:** Apply source `mtime` and `creationDate` to the staged file before same-volume `renameatx_np`. On cross-volume fallback, apply dates before unlinking staging.
+- **Verify before changing:**
+  - Verify on APFS, HFS+, and exFAT that `renameatx_np` preserves both `mtime` and birth time.
+  - Check whether Film Mode EXIF rewrite (`ImageIOPhotoMetadataWriter`) resets timestamps right before the move.
+
+### S-5. Guard app termination during active runs and prevent concurrent ingests
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** `I-6`, `I-7`, `I-9`
+- **Files:**
+  - [LauncherWindowCoordinator.swift](../../Sources/fyluroLauncher/LauncherWindowCoordinator.swift) (`FyluroAppDelegate`)
+  - [IngestSession.swift](../../Sources/FyluroEngine/IngestSession.swift)
+- **Observation:** `FyluroAppDelegate` has no `applicationShouldTerminate(_:)` or window-close guard during active runs. `IngestSession` has no local advisory lock to prevent concurrent app and CLI writes to the same destination.
+- **Suggested direction:** Add a quit and close confirmation prompt in `Fyluro.app` while an import runs. Add a local advisory lock keyed by canonical destination path, stored off the destination drive (`I-9`).
+- **Verify before changing:**
+  - Confirm macOS HIG alert wording for quit confirmation.
+  - Confirm App Sandbox compatibility for local lock files.
+  - Check whether `LauncherAppE2E` UI tests quit the app programmatically during runs.
+
+### S-6. Guard preflight receipt reads and tighten Film Mode temp writes (`KI-15`)
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** `I-4`, `I-9`, `KI-15` in [bugs.md](../work/bugs.md), [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Sections 3, 5, and 10
+- **Files:**
+  - [ArchivePathSchemeInspector.swift](../../Sources/FyluroEngine/ArchivePathSchemeInspector.swift)
+  - [ImageIOPhotoMetadataWriter.swift](../../Sources/FyluroCore/ImageIOPhotoMetadataWriter.swift)
+- **Observation:** `ArchivePathSchemeInspector` reads receipts without `O_NOFOLLOW` or `SF_DATALESS` checks. `ImageIOPhotoMetadataWriter` uses `.<filename>.filmmode-tmp`, which hits the 255-byte limit on long names, and does not re-hash rewritten bytes.
+- **Suggested direction:** Use `SafeDestinationFileOpener` in `ArchivePathSchemeInspector`. Switch the Film Mode temp name to `.fyluro-filmmode-<uuid>.tmp`. Evaluate recording post-rewrite SHA-256 in the receipt.
+- **Verify before changing:**
+  - Confirm `ArchivePathSchemeInspector` tests and `SF_DATALESS` handling.
+  - Confirm whether re-hashing Film Mode files requires updates to `ROL-6` Section 3 (`I-4`) and Section 10.
+
+---
+
+## Optimization Suggestions (Unverified)
+
+### O-1. Stream receipts in `ArchivePathSchemeInspector`
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** `I-9`, [ADR-010](../decisions/010-path-scheme-mismatch-preflight-and-cache.md), [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 11
+- **Files:**
+  - [ArchivePathSchemeInspector.swift](../../Sources/FyluroEngine/ArchivePathSchemeInspector.swift)
+  - [ArchiveReceiptHashLookup.swift](../../Sources/FyluroEngine/ArchiveReceiptHashLookup.swift)
+- **Observation:** `inspect(destinationURL:)` loads entire `.ndjson` receipt files into memory via `Data(contentsOf:)`.
+- **Suggested direction:** Inspect the last 64 KiB for `SUMMARY` first. Stream line-by-line only for crashed receipts without `SESSION_FINISHED`.
+- **Verify before changing:**
+  - Measure preflight memory and latency on a large receipt file.
+  - Verify that unreadable-receipt detection (`ROL-6` Section 11) stays identical for truncated or corrupt files.
+
+### O-2. Cache open directory descriptors in `StagingCommitEngine`
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** `I-2`, `I-9`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 7
+- **Files:**
+  - [StagingCommitEngine.swift](../../Sources/FyluroEngine/StagingCommitEngine.swift) (`resolveCommitPath`)
+  - [PreCopyDuplicateChecker.swift](../../Sources/FyluroEngine/PreCopyDuplicateChecker.swift) (`DirectoryFDLRUCache`)
+- **Observation:** `resolveCommitPath` walks path components from `destinationRoot` multiple times per file. It mixes `validateExistingDestinationPath` with `FileManager.fileExists`.
+- **Suggested direction:** Reuse a bounded `DirectoryFDLRUCache` during commit. Share one verified directory descriptor across existence checks, duplicate opens, and `renameatx_np`.
+- **Verify before changing:**
+  - Confirm that open descriptor counts stay bounded under App Sandbox limits.
+  - Confirm that symlink rejection and collision-suffix retry behavior stay identical in `StagingCommitEngineTests`.
+
+### O-3. Reuse I/O buffers and preallocate large staging files
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** `I-3`, `I-5`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 1 (storage medium longevity)
+- **Files:**
+  - [StagingCopyEngine.swift](../../Sources/FyluroEngine/StagingCopyEngine.swift)
+  - [PreCopyDuplicateChecker.swift](../../Sources/FyluroEngine/PreCopyDuplicateChecker.swift)
+- **Observation:** Copy, verify, and plan-hashing loops allocate and zero-fill a new 1–2 MiB `[UInt8]` buffer for every file. Staging writes do not preallocate contiguous blocks on disk.
+- **Suggested direction:** Reuse one buffer per worker or pass. Issue best-effort `fcntl(tempFD, F_PREALLOCATE, ...)` for large files (for example, `>= 4 MiB`).
+- **Verify before changing:**
+  - Benchmark heap churn on a batch of many small files.
+  - Test `F_PREALLOCATE` fallback on APFS, HFS+, exFAT, and SMB so unsupported volumes never fail.
+
+### O-4. Make source scans cancellable per file (`KI-5`)
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** `I-1`, `I-6`, `I-7`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 9, `KI-5` in [bugs.md](../work/bugs.md), [INV-1-stop-import-latency.md](../investigations/INV-1-stop-import-latency.md)
+- **Files:**
+  - [SourceScanner.swift](../../Sources/FyluroCore/SourceScanner.swift)
+- **Observation:** `SourceScanner.scan` does not check a cancel flag. Stopping during scan waits for the entire card scan.
+- **Suggested direction:** Pass `shouldCancel` into `SourceScanner.scan`. Check it once for each enumerated entry.
+- **Verify before changing:**
+  - Review Option A in `INV-1-stop-import-latency.md`.
+  - Get approval to update `ROL-6` Section 9 to add `scan file` as a cancel boundary in the same commit.
+
+### O-5. Finish remaining low-risk scan and UI hot-path wins
+
+- **Status:** `unverified suggestion`
+- **Invariants / References:** [performance-audit-2026-07-16.md](performance-audit-2026-07-16.md) (Finding 3), [performance-audit-2026-07-16-part2.md](performance-audit-2026-07-16-part2.md) (Findings B, E, F, G)
+- **Files:**
+  - [CameraIdentityLabelNormalizer.swift](../../Sources/FyluroCore/CameraIdentityLabelNormalizer.swift)
+  - [SourceScanner.swift](../../Sources/FyluroCore/SourceScanner.swift)
+  - [StagingCopyEngine.swift](../../Sources/FyluroEngine/StagingCopyEngine.swift)
+  - [LauncherViewModelReceiptPipeline.swift](../../Sources/fyluroLauncher/LauncherViewModelReceiptPipeline.swift)
+- **Observation:** Normalizer rules still compile regexes per call. `ScanSummary` repeats camera inference. Video sidecar fallback bypasses `siblingURLCache`. The copy loop calls `createDirectory` per file. The launcher re-joins `receiptPreviewLines` per line and republishes unchanged counters.
+- **Suggested direction:** Hoist regexes to `static let`, reuse scan assessment, and thread `siblingURLCache`. Deduplicate `createDirectory` calls, and gate or throttle launcher UI publishes.
+- **Verify before changing:**
+  - Confirm that each hot spot is still unaddressed when you start work.
+  - Benchmark before and after on realistic card batches.
+
+---
+
+## Suggested Verification Order
+
+Verify each item against code, spec, and tests before you write any code.
+
+- **Highest safety impact:** `S-1` (`O_NOFOLLOW` containment), `S-2` (cross-volume fallback hardening), and `S-3` (`F_FULLFSYNC` and `F_NOCACHE` fallback handling).
+- **Highest user-safety impact:** `S-5` (quit confirmation and destination lock) and `O-4` (per-file scan cancellation, `KI-5`).
+- **Highest performance-per-effort wins:** `O-1` (streaming receipt preflight), `O-2` (commit directory FD cache), `O-3` (buffer reuse and preallocation), and `O-5` (normalizer regexes and remaining hot-path wins).

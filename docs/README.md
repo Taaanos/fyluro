@@ -21,6 +21,7 @@ This folder holds the product spec, guides, decisions, test plans, and work trac
 | [Tests/e2e-ingest-matrix.md](../Tests/e2e-ingest-matrix.md) | End-to-end test matrix and fixture mapping. |
 | [audits/performance-audit-2026-07-16.md](audits/performance-audit-2026-07-16.md) | Performance audit of the scan and plan phase. |
 | [audits/performance-audit-2026-07-16-part2.md](audits/performance-audit-2026-07-16-part2.md) | Performance audit of copy, verify, commit, receipts, and UI. |
+| [audits/safety-and-optimization-suggestions-2026-12-27.md](audits/safety-and-optimization-suggestions-2026-12-27.md) | Unverified safety and optimization suggestions for review before changes. |
 
 ## Work tracking
 

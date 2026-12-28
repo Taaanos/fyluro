@@ -619,19 +619,41 @@ extension LauncherViewModel {
     }
 
     var importSourceDisplayName: String {
-        Self.displayName(forImportPath: sourcePath, fallback: "Source")
+        Self.displayName(forImportPath: effectiveSourceDisplayPath, fallback: "Source")
     }
 
     var importDestinationDisplayName: String {
-        Self.displayName(forImportPath: destinationPath, fallback: "Destination")
+        Self.displayName(forImportPath: effectiveDestinationDisplayPath, fallback: "Destination")
     }
 
     var importSourceDisplayPath: String {
-        Self.normalizedImportPath(sourcePath)
+        Self.normalizedImportPath(effectiveSourceDisplayPath)
     }
 
     var importDestinationDisplayPath: String {
-        Self.normalizedImportPath(destinationPath)
+        Self.normalizedImportPath(effectiveDestinationDisplayPath)
+    }
+
+    private var effectiveSourceDisplayPath: String {
+        #if FYLURO_DEV_HOOKS
+        if !sourcePath.isEmpty,
+           let override = screenshotSourceDisplayPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            return override
+        }
+        #endif
+        return sourcePath
+    }
+
+    private var effectiveDestinationDisplayPath: String {
+        #if FYLURO_DEV_HOOKS
+        if !destinationPath.isEmpty,
+           let override = screenshotDestinationDisplayPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            return override
+        }
+        #endif
+        return destinationPath
     }
 
     var committedOutcomeCount: Int {

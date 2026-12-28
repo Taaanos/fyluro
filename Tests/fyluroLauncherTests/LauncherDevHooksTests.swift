@@ -320,6 +320,93 @@ final class LauncherDevHooksTests: XCTestCase {
         XCTAssertEqual(event["video_count"] as? String, "10")
         XCTAssertEqual(event["audio_count"] as? String, "0")
     }
+
+    func testParseEnvironmentExtractsScreenshotConfigurationWithDefaults() {
+        let parsed = LauncherDevHooks.parse(environment: [
+            "FYLURO_DEV_SCREENSHOTS_DIR": "  /tmp/fyluro-shots  ",
+        ])
+
+        XCTAssertEqual(
+            parsed,
+            .enabled(
+                LauncherDevHooks.Configuration(
+                    sourcePath: nil,
+                    destinationPath: nil,
+                    defaultsSuiteName: nil,
+                    stateLogPath: nil,
+                    screenshots: LauncherDevHooks.ScreenshotConfiguration(
+                        outputDirectory: "/tmp/fyluro-shots",
+                        preset: .all,
+                        appearance: .dark,
+                        filterNames: []
+                    )
+                )
+            )
+        )
+    }
+
+    func testParseEnvironmentParsesScreenshotOptionsAndFilters() {
+        let parsed = LauncherDevHooks.parse(environment: [
+            "FYLURO_DEV_SCREENSHOTS_DIR": "/tmp/fyluro-shots",
+            "FYLURO_DEV_SCREENSHOTS_PRESET": " SITE ",
+            "FYLURO_DEV_SCREENSHOTS_APPEARANCE": "Both",
+            "FYLURO_DEV_SCREENSHOTS_SHOTS": " setup-ready , Settings-Paths , , ",
+        ])
+
+        XCTAssertEqual(
+            parsed,
+            .enabled(
+                LauncherDevHooks.Configuration(
+                    sourcePath: nil,
+                    destinationPath: nil,
+                    defaultsSuiteName: nil,
+                    stateLogPath: nil,
+                    screenshots: LauncherDevHooks.ScreenshotConfiguration(
+                        outputDirectory: "/tmp/fyluro-shots",
+                        preset: .site,
+                        appearance: .both,
+                        filterNames: ["setup-ready", "settings-paths"]
+                    )
+                )
+            )
+        )
+    }
+
+    func testParseEnvironmentReturnsDisabledWhenScreenshotDirIsWhitespace() {
+        let parsed = LauncherDevHooks.parse(environment: [
+            "FYLURO_DEV_SCREENSHOTS_DIR": "   \t ",
+            "FYLURO_DEV_SCREENSHOTS_PRESET": "site",
+            "FYLURO_DEV_SCREENSHOTS_APPEARANCE": "light",
+            "FYLURO_DEV_SCREENSHOTS_SHOTS": "setup-ready",
+        ])
+
+        XCTAssertEqual(parsed, .disabled)
+    }
+
+    func testCameraCatalogFileLocationIsolatesUnderDevHooksDefaultsSuite() {
+        let suiteName = "com.thanosam.fyluro.shots.\(UUID().uuidString)"
+        let devHooksState = LauncherDevHooks.State.enabled(
+            LauncherDevHooks.Configuration(
+                sourcePath: nil,
+                destinationPath: nil,
+                defaultsSuiteName: suiteName,
+                stateLogPath: nil
+            )
+        )
+
+        let isolatedURL = LauncherCameraCatalogFileLocation.fileURL(
+            environment: [:],
+            devHooksState: devHooksState
+        )
+        XCTAssertEqual(isolatedURL.lastPathComponent, "fyluro-dev-camera-catalog-\(suiteName).json")
+        XCTAssertTrue(isolatedURL.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+
+        let defaultURL = LauncherCameraCatalogFileLocation.fileURL(
+            environment: [:],
+            devHooksState: .disabled
+        )
+        XCTAssertEqual(defaultURL, CameraUserCatalogFileLocation.fileURL(environment: [:]))
+    }
     #else
     func testDevHooksRemainDisabledWithoutCompileFlag() {
         let state = LauncherDevHooks.current(environment: [
