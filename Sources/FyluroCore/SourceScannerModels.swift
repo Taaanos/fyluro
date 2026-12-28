@@ -320,6 +320,7 @@ public struct ScanSummary: Equatable, Sendable {
 public enum SourceScannerError: Error, Equatable, Sendable {
     case unreadableSourceRoot(String)
     case sourceBoundaryViolation(path: String, sourceRoot: String)
+    case cancelled
 }
 
 public enum SourceScanMode: String, Sendable {

@@ -240,6 +240,7 @@ protocol LauncherSourceScanning: Sendable {
         sourcePath: String,
         mode: SourceScanMode,
         metadataCache: (any SourceScanMetadataCaching)?,
+        shouldCancel: () -> Bool,
         progress: (@Sendable (ScanProgressSnapshot) -> Void)?
     ) throws -> IngestPreparation
 }
@@ -251,6 +252,7 @@ struct LauncherSharedSourceScanner: LauncherSourceScanning {
         sourcePath: String,
         mode: SourceScanMode = .deep,
         metadataCache: (any SourceScanMetadataCaching)? = nil,
+        shouldCancel: () -> Bool = { false },
         progress: (@Sendable (ScanProgressSnapshot) -> Void)? = nil
     ) throws -> IngestPreparation {
         let cameraLabeler = CameraLabeler.forRun(usingUserCatalog: cameraLabelsPreference.isEnabled)
@@ -261,6 +263,7 @@ struct LauncherSharedSourceScanner: LauncherSourceScanning {
             sourceRoot: URL(fileURLWithPath: sourcePath, isDirectory: true),
             mode: mode,
             metadataCache: metadataCache,
+            shouldCancel: shouldCancel,
             progress: progress
         )
     }

@@ -37,8 +37,12 @@ public struct SourceScanner {
         sourceRoot: URL,
         mode: SourceScanMode = .deep,
         metadataCache: (any SourceScanMetadataCaching)? = nil,
+        shouldCancel: () -> Bool = { false },
         progress: (@Sendable (ScanProgressSnapshot) -> Void)? = nil
     ) throws -> ScanSummary {
+        if shouldCancel() {
+            throw SourceScannerError.cancelled
+        }
         let rootContext = try traversal.makeRootContext(sourceRoot: sourceRoot, fileManager: fileManager)
 
         var candidates: [MediaCandidate] = []
@@ -112,6 +116,9 @@ public struct SourceScanner {
         )
 
         while let url = enumerator.nextObject() as? URL {
+            if shouldCancel() {
+                throw SourceScannerError.cancelled
+            }
             do {
                 let resourceValues = try url.resourceValues(forKeys: SourceScannerTraversal.resourceKeys)
                 let traversalDecision = try traversal.evaluate(
@@ -263,6 +270,10 @@ public struct SourceScanner {
             } catch {
                 errors.append(ScanErrorRecord(path: url.path, message: error.localizedDescription))
             }
+        }
+
+        if shouldCancel() {
+            throw SourceScannerError.cancelled
         }
 
         candidates.sort { lhs, rhs in

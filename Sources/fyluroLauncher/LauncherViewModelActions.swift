@@ -377,6 +377,7 @@ extension LauncherViewModel {
 
         let newMetadataCache = InMemorySourceScanMetadataCache()
         previewMetadataCache = newMetadataCache
+        let cancelToken = PreviewScanCancelToken()
 
         sourceScanTask = Task { [weak self] in
             guard let self else {
@@ -384,28 +385,42 @@ extension LauncherViewModel {
             }
 
             let scanner = sourceScanner
-            let result = await Task.detached(priority: .utility) {
-                Result {
-                    try scanner.scan(sourcePath: trimmedSourcePath, mode: .preview, metadataCache: newMetadataCache) { snapshot in
-                        Task { @MainActor [weak self] in
-                            guard let self,
-                                  self.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedSourcePath,
-                                  self.uiState != .running else {
-                                return
-                            }
-
-                            let summary = LauncherSourceScopeSummary(snapshot: snapshot)
-                            self.sourceScanState = .scanning(summary)
-                            self.scannedPhotoCount = summary.photoCount
-                            self.scannedVideoCount = summary.videoCount
-                            self.scannedAudioCount = summary.audioCount
-                            self.scannedTotalBytes = summary.totalBytes
-                            self.scannedFilesCheckedCount = max(self.scannedFilesCheckedCount, snapshot.filesChecked)
-                            self.scannedCheckedBytes = max(self.scannedCheckedBytes, snapshot.bytesChecked)
-                        }
-                    }
+            let onProgress: @Sendable (ScanProgressSnapshot) -> Void = { [weak self] snapshot in
+                guard !cancelToken.shouldCancel(), let viewModel = self else {
+                    return
                 }
-            }.value
+                Task { @MainActor in
+                    guard !cancelToken.shouldCancel(),
+                          viewModel.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedSourcePath,
+                          viewModel.uiState != .running else {
+                        return
+                    }
+
+                    let summary = LauncherSourceScopeSummary(snapshot: snapshot)
+                    viewModel.sourceScanState = .scanning(summary)
+                    viewModel.scannedPhotoCount = summary.photoCount
+                    viewModel.scannedVideoCount = summary.videoCount
+                    viewModel.scannedAudioCount = summary.audioCount
+                    viewModel.scannedTotalBytes = summary.totalBytes
+                    viewModel.scannedFilesCheckedCount = max(viewModel.scannedFilesCheckedCount, snapshot.filesChecked)
+                    viewModel.scannedCheckedBytes = max(viewModel.scannedCheckedBytes, snapshot.bytesChecked)
+                }
+            }
+            let result = await withTaskCancellationHandler {
+                await Task.detached(priority: .utility) {
+                    Result {
+                        try scanner.scan(
+                            sourcePath: trimmedSourcePath,
+                            mode: .preview,
+                            metadataCache: newMetadataCache,
+                            shouldCancel: { cancelToken.shouldCancel() },
+                            progress: onProgress
+                        )
+                    }
+                }.value
+            } onCancel: {
+                cancelToken.cancel()
+            }
 
             guard !Task.isCancelled,
                   self.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedSourcePath else {
@@ -427,6 +442,19 @@ extension LauncherViewModel {
                 scheduleDestinationSpaceCheckIfNeeded()
                 schedulePlannedFolderTreeIfNeeded()
             case .failure(let error):
+                let failureMessage: String
+                if let scopeError = error as? SourceScannerError {
+                    switch scopeError {
+                    case .cancelled:
+                        return
+                    case .unreadableSourceRoot:
+                        failureMessage = "Source must be a readable folder."
+                    case .sourceBoundaryViolation:
+                        failureMessage = "Could not scan source because an item points outside the folder."
+                    }
+                } else {
+                    failureMessage = "Source scan failed."
+                }
                 appLogger.logApp(
                     .error,
                     "source_scan_failed",
@@ -440,16 +468,7 @@ extension LauncherViewModel {
                 previewMetadataCache = nil
                 plannedFolderTreeTask?.cancel()
                 plannedFolderTreeState = .idle
-                if let scopeError = error as? SourceScannerError {
-                    switch scopeError {
-                    case .unreadableSourceRoot:
-                        sourceScanState = .failed("Source must be a readable folder.")
-                    case .sourceBoundaryViolation:
-                        sourceScanState = .failed("Could not scan source because an item points outside the folder.")
-                    }
-                } else {
-                    sourceScanState = .failed("Source scan failed.")
-                }
+                sourceScanState = .failed(failureMessage)
                 scheduleDestinationSpaceCheckIfNeeded()
             }
         }
@@ -745,5 +764,28 @@ extension LauncherViewModel {
         }
 
         return panel.url
+    }
+}
+
+// Guarded by NSLock so task cancellation handlers and the detached scan thread can safely share cancel state.
+private final class PreviewScanCancelToken: @unchecked Sendable {
+    private enum State {
+        case active
+        case cancelled
+    }
+
+    private let lock = NSLock()
+    private var state: State = .active
+
+    func cancel() {
+        lock.lock()
+        state = .cancelled
+        lock.unlock()
+    }
+
+    func shouldCancel() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return state == .cancelled
     }
 }

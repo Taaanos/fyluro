@@ -122,6 +122,41 @@ final class LauncherDevHooksTests: XCTestCase {
         XCTAssertEqual(viewModel.sourceScanState, .ready(expectedFinalSummary))
     }
 
+    func testPreviewSourceScanPropagatesCancellationAndDoesNotFail() async throws {
+        let (suiteName, suiteDefaults) = makeIsolatedDefaults()
+        defer { suiteDefaults.removePersistentDomain(forName: suiteName) }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fyluro-preview-cancel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let scanner = CancellingStubLauncherSourceScanner()
+        let viewModel = LauncherViewModel(
+            sourceDefaulting: StubLauncherSourceDefaulting(path: nil),
+            destinationDefaulting: StubLauncherDestinationDefaulting(path: nil),
+            sourceScanner: scanner,
+            userDefaults: suiteDefaults,
+            devHooksState: .disabled
+        )
+
+        viewModel.sourcePath = tempRoot.path
+        let entered = await scanner.waitForScanStart(timeout: 2.0)
+        XCTAssertTrue(entered, "Expected preview scan to start")
+
+        viewModel.sourceScanTask?.cancel()
+        let sawCancelled = await scanner.waitForCancellationObserved(timeout: 2.0)
+        XCTAssertTrue(sawCancelled, "Expected preview scan shouldCancel() to observe cancellation")
+
+        let finished = await scanner.waitForScanExit(timeout: 2.0)
+        XCTAssertTrue(finished, "Expected preview scan to exit after cancellation")
+        await viewModel.sourceScanTask?.value
+
+        if case .failed = viewModel.sourceScanState {
+            XCTFail("Cancelled preview scan must not transition sourceScanState to .failed")
+        }
+    }
+
     #if FYLURO_DEV_HOOKS
     func testParseEnvironmentReturnsDisabledWhenEmptyOrWhitespace() {
         XCTAssertEqual(LauncherDevHooks.parse(environment: [:]), .disabled)
@@ -420,4 +455,82 @@ final class LauncherDevHooksTests: XCTestCase {
         XCTAssertTrue(LauncherDevHooks.resolveUserDefaults(for: state) === UserDefaults.standard)
     }
     #endif
+}
+
+private final class CancellingStubLauncherSourceScanner: LauncherSourceScanning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var started = false
+    private var observedCancellation = false
+    private var exited = false
+
+    private func waitUntil(timeout: TimeInterval, _ predicate: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock()
+            let done = predicate()
+            lock.unlock()
+            if done {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return predicate()
+    }
+
+    func waitForScanStart(timeout: TimeInterval) async -> Bool {
+        await waitUntil(timeout: timeout) { started }
+    }
+
+    func waitForCancellationObserved(timeout: TimeInterval) async -> Bool {
+        await waitUntil(timeout: timeout) { observedCancellation }
+    }
+
+    func waitForScanExit(timeout: TimeInterval) async -> Bool {
+        await waitUntil(timeout: timeout) { exited }
+    }
+
+    func scan(
+        sourcePath: String,
+        mode: SourceScanMode,
+        metadataCache: (any SourceScanMetadataCaching)?,
+        shouldCancel: () -> Bool,
+        progress: (@Sendable (ScanProgressSnapshot) -> Void)?
+    ) throws -> IngestPreparation {
+        lock.lock()
+        started = true
+        lock.unlock()
+        defer {
+            lock.lock()
+            exited = true
+            lock.unlock()
+        }
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            if shouldCancel() {
+                lock.lock()
+                observedCancellation = true
+                lock.unlock()
+                throw SourceScannerError.cancelled
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+
+        return IngestPreparation(
+            scanSummary: ScanSummary(
+                candidates: [],
+                photoCount: 0,
+                videoCount: 0,
+                photoBytes: 0,
+                videoBytes: 0,
+                filesInTypicalLocations: 0,
+                filesOutsideTypicalLocations: 0,
+                errors: []
+            ),
+            cameraInferenceByPath: [:],
+            plan: nil
+        )
+    }
 }

@@ -135,6 +135,9 @@ extension IngestSession {
         let scannedPreparation = try preparationService.scan(
             sourceRoot: context.sourceURL,
             metadataCache: previewMetadataCache,
+            shouldCancel: { [weak self] in
+                self?.isCancelled ?? false
+            },
             progress: { snapshot in
                 var data: [String: Any] = [
                     "files_checked": snapshot.filesChecked,

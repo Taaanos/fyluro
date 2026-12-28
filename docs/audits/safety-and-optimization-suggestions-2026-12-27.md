@@ -24,7 +24,7 @@
 | [O-1](#o-1-stream-receipts-in-archivepathschemeinspector) | Optimization | Stream receipts in `ArchivePathSchemeInspector` | `unverified suggestion` | `I-9`, `ADR-010`, `ROL-6` §11 | No (check first) |
 | [O-2](#o-2-cache-open-directory-descriptors-in-stagingcommitengine) | Optimization | Cache open directory descriptors in `StagingCommitEngine` | `unverified suggestion` | `I-2`, `I-9`, `ROL-6` §7 | No (check first) |
 | [O-3](#o-3-reuse-io-buffers-and-preallocate-large-staging-files) | Optimization | Reuse I/O buffers and preallocate large staging files | `unverified suggestion` | `I-3`, `I-5`, `ROL-6` §1 | No (check first) |
-| [O-4](#o-4-make-source-scans-cancellable-per-file-ki-5) | Optimization | Make source scans cancellable per file (`KI-5`) | `unverified suggestion` | `I-1`, `I-6`, `I-7`, `ROL-6` §9 | Yes |
+| [O-4](#o-4-make-source-scans-cancellable-per-file-ki-5) | Optimization | Make source scans cancellable per file (`KI-5`) | `fixed` | `I-1`, `I-6`, `I-7`, `ROL-6` §9 | Yes (updated) |
 | [O-5](#o-5-finish-remaining-low-risk-scan-and-ui-hot-path-wins) | Optimization | Finish remaining low-risk scan and UI hot-path wins | `unverified suggestion` | `performance-audit` docs | No (check first) |
 
 ---
@@ -158,15 +158,17 @@
 
 ### O-4. Make source scans cancellable per file (`KI-5`)
 
-- **Status:** `unverified suggestion`
+- **Status:** `fixed` (2026-12-28)
 - **Invariants / References:** `I-1`, `I-6`, `I-7`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 9, `KI-5` in [bugs.md](../work/bugs.md), [INV-1-stop-import-latency.md](../investigations/INV-1-stop-import-latency.md)
 - **Files:**
   - [SourceScanner.swift](../../Sources/FyluroCore/SourceScanner.swift)
-- **Observation:** `SourceScanner.scan` does not check a cancel flag. Stopping during scan waits for the entire card scan.
-- **Suggested direction:** Pass `shouldCancel` into `SourceScanner.scan`. Check it once for each enumerated entry.
-- **Verify before changing:**
-  - Review Option A in `INV-1-stop-import-latency.md`.
-  - Get approval to update `ROL-6` Section 9 to add `scan file` as a cancel boundary in the same commit.
+  - [SourceScannerModels.swift](../../Sources/FyluroCore/SourceScannerModels.swift)
+  - [IngestPreparationService.swift](../../Sources/FyluroCore/IngestPreparationService.swift)
+  - [IngestPipelinePhases.swift](../../Sources/FyluroEngine/IngestPipelinePhases.swift)
+  - [IngestFailureContextResolver.swift](../../Sources/FyluroEngine/IngestFailureContextResolver.swift)
+  - [LauncherSourceScanning.swift](../../Sources/fyluroLauncher/LauncherSourceScanning.swift)
+  - [LauncherViewModelActions.swift](../../Sources/fyluroLauncher/LauncherViewModelActions.swift)
+- **Resolution:** Added `SourceScannerError.cancelled`, wired `shouldCancel` through import scans and Setup preview scans, and updated `ROL-6` Section 9 to list scan per file as a cancel boundary.
 
 ### O-5. Finish remaining low-risk scan and UI hot-path wins
 

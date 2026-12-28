@@ -311,6 +311,7 @@ Failure policy:
 ## 9) Failure rules
 - Scan failure:
   - if source root unreadable: fail session
+  - if cancelled during scan: fail session in phase `scan` before creating a staging folder (`I-7`)
   - if per-file metadata extraction fails: record error and continue scanning
   - if a single file is unreadable: record error, skip the file and continue scanning
 - Preflight failure:
@@ -333,7 +334,7 @@ Failure policy:
   - fail session immediately, do not overwrite, retain staging and receipt for recovery
   - files committed before the failure stay in the library. Files not yet committed stay in staging. The receipt records both groups.
 - Cancel:
-  - the user can cancel a run. The run stops at the next phase, file or chunk boundary (including during plan per file and per read buffer, copy, and verify) and ends as a failed session with the reason "cancelled".
+  - the user can cancel a run. The run stops at the next phase, file or chunk boundary (including during scan per file, plan per file and per read buffer, copy, and verify) and ends as a failed session with the reason "cancelled".
   - the code keeps staging and the receipt (I-7). Files already committed stay.
 - Skipped-duplicate re-check failure:
   - if the end-of-run `fstatat` re-check detects that a plan-skipped library file disappeared or changed during the run, fail the session. The session is never `VERIFIED`.

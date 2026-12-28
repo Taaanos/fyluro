@@ -279,6 +279,126 @@ final class IngestSimulationTests: XCTestCase {
         }
     }
 
+    /// Cancels an ingest during the scan phase on the first SCAN_PROGRESS event and
+    /// verifies it stops before scanning the full card while preserving I-1, I-6, I-7, and I-9.
+    func testCancelDuringScanStopsEarlyAndPreservesInvariants() throws {
+        let totalFiles = 40
+        let sandboxURL = tempRoot.appendingPathComponent("scan-cancel-sandbox", isDirectory: true)
+        let sourceURL = sandboxURL.appendingPathComponent("source", isDirectory: true)
+        let destURL = sandboxURL.appendingPathComponent("dest", isDirectory: true)
+        let dcimURL = sourceURL.appendingPathComponent("DCIM/100TEST", isDirectory: true)
+
+        try FileManager.default.createDirectory(at: dcimURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: true)
+
+        for index in 1...totalFiles {
+            let fileURL = dcimURL.appendingPathComponent(String(format: "IMG_%04d.JPG", index))
+            try writeTinyJPEG(
+                to: fileURL,
+                make: "Canon",
+                model: "EOS R5",
+                dateTimeOriginal: "2025:06:15 12:00:00",
+                seedByte: UInt8(truncatingIfNeeded: index)
+            )
+        }
+
+        let sourceBefore = try TreeSnapshot.capture(rootURL: sourceURL)
+        let sandboxBefore = try TreeSnapshot.capture(rootURL: sandboxURL)
+        let destBefore = try TreeSnapshot.capture(rootURL: destURL)
+
+        let request = IngestRequest(
+            sessionID: "sim-\(invocationTag)-scan-cancel",
+            sourceURL: sourceURL,
+            destinationURL: destURL,
+            sourceResolution: "explicit",
+            destinationResolution: "explicit",
+            pathScheme: .default,
+            dryRun: false,
+            writePDF: false,
+            maxParallelCopies: 1,
+            jsonSummaryRequested: false,
+            detectTimeoutSeconds: 60,
+            pickSource: false,
+            pickDestination: false,
+            useCameraCatalog: false
+        )
+
+        let session = IngestSession(
+            request: request,
+            logger: NoopIngestLogger(),
+            faultInjection: .none,
+            destinationMediumDetector: FixedMediumDetector(medium: .solidState)
+        )
+        session.idleSleepAssertionManager = NoopSleepAssertionManager()
+
+        let collector = SimulationEventCollector()
+        let tracker = SimulationMutationTracker()
+        session.eventObserver = { [weak session] event in
+            collector.record(event)
+            if case .scanProgress = event, tracker.claimCancel() {
+                session?.cancel()
+            }
+        }
+
+        let result = try session.run()
+
+        let sourceAfter = try TreeSnapshot.capture(rootURL: sourceURL)
+        let sandboxAfter = try TreeSnapshot.capture(rootURL: sandboxURL)
+        let destAfter = try TreeSnapshot.capture(rootURL: destURL)
+
+        XCTAssertEqual(result.finalStatus, "aborted")
+        XCTAssertEqual(result.failurePhase, .scan)
+        XCTAssertEqual(result.failureReason, "Ingest cancelled by user")
+        XCTAssertEqual(result.counts.copied, 0)
+        XCTAssertEqual(result.counts.committed, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: result.stagingSessionPath))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: result.receiptPath))
+
+        let maxFilesChecked = collector.snapshot.compactMap { event -> Int? in
+            if case let .scanProgress(filesChecked, _, _, _, _, _, _, _, _, _) = event {
+                return filesChecked
+            }
+            return nil
+        }.max() ?? 0
+        XCTAssertGreaterThan(maxFilesChecked, 0)
+        XCTAssertLessThan(maxFilesChecked, totalFiles)
+
+        let receiptLines = try String(contentsOfFile: result.receiptPath, encoding: .utf8)
+            .split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] ?? [:] }
+        XCTAssertTrue(receiptLines.contains { ($0["event_type"] as? String) == "SESSION_STARTED" })
+        XCTAssertTrue(receiptLines.contains {
+            ($0["event_type"] as? String) == "ERROR" && ($0["phase"] as? String) == "scan"
+        })
+        XCTAssertTrue(receiptLines.contains { ($0["event_type"] as? String) == "SUMMARY" })
+        XCTAssertTrue(receiptLines.contains {
+            ($0["event_type"] as? String) == "SESSION_FINISHED"
+                && ($0["data"] as? [String: Any])?["status"] as? String == "aborted"
+                && ($0["data"] as? [String: Any])?["failure_phase"] as? String == "scan"
+        })
+        XCTAssertFalse(receiptLines.contains { ($0["event_type"] as? String) == "SCAN_SUMMARY" })
+
+        IngestInvariantOracle.verify(.init(
+            seed: 0xF660_0001,
+            runIndex: 0,
+            sandboxRoot: sandboxURL,
+            sourceRoot: sourceURL,
+            destinationRoot: destURL,
+            request: request,
+            faultInjection: .none,
+            result: result,
+            observedEvents: collector.snapshot,
+            sourceBefore: sourceBefore,
+            sourceAfter: sourceAfter,
+            sandboxBefore: sandboxBefore,
+            sandboxAfter: sandboxAfter,
+            destBefore: destBefore,
+            destAfter: destAfter,
+            externalLibraryWrites: [],
+            expectedSymlinkTargetsOutsideSource: []
+        ))
+    }
+
     // MARK: - Scenario Engine
 
     private enum ScenarioMode {
@@ -291,6 +411,7 @@ final class IngestSimulationTests: XCTestCase {
     private enum CancelTrigger {
         case none
         case beforeRun
+        case onScanProgress
         case onPlanPhase
         case onCopyStarted(nth: Int)
         case onVerifyPhase
@@ -672,6 +793,8 @@ final class IngestSimulationTests: XCTestCase {
 
             // Deterministic cancellation triggered at exact lifecycle boundaries.
             switch (cancelTrigger, event) {
+            case (.onScanProgress, .scanProgress):
+                if tracker.claimCancel() { session?.cancel() }
             case (.onPlanPhase, .phaseChanged(.plan)):
                 if tracker.claimCancel() { session?.cancel() }
             case let (.onCopyStarted(nth), .fileCopyStarted):

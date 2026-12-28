@@ -83,12 +83,22 @@ public struct IngestPreparationService {
         sourceRoot: URL,
         mode: SourceScanMode = .deep,
         metadataCache: (any SourceScanMetadataCaching)? = nil,
+        shouldCancel: () -> Bool = { false },
         progress: (@Sendable (ScanProgressSnapshot) -> Void)? = nil
     ) throws -> IngestPreparation {
-        let summary = try sourceScanner.scan(sourceRoot: sourceRoot, mode: mode, metadataCache: metadataCache, progress: progress)
+        let summary = try sourceScanner.scan(
+            sourceRoot: sourceRoot,
+            mode: mode,
+            metadataCache: metadataCache,
+            shouldCancel: shouldCancel,
+            progress: progress
+        )
         var cameraInferenceByPath: [String: CameraInference] = [:]
         var cameraEvidenceByPath: [String: CameraIdentityEvidence] = [:]
         for candidate in summary.candidates {
+            if shouldCancel() {
+                throw SourceScannerError.cancelled
+            }
             let inference = cameraLabeler.infer(for: candidate)
             cameraInferenceByPath[candidate.absolutePath] = inference
 
@@ -124,11 +134,17 @@ public struct IngestPreparationService {
         destRoot: URL,
         sessionID: String,
         metadataCache: (any SourceScanMetadataCaching)? = nil,
+        shouldCancel: () -> Bool = { false },
         progress: (@Sendable (ScanProgressSnapshot) -> Void)? = nil,
         existingFinalFiles: [String: String?] = [:],
         filmModeOverride: FilmModeOverride? = nil
     ) throws -> IngestPreparation {
-        let scanned = try scan(sourceRoot: sourceRoot, metadataCache: metadataCache, progress: progress)
+        let scanned = try scan(
+            sourceRoot: sourceRoot,
+            metadataCache: metadataCache,
+            shouldCancel: shouldCancel,
+            progress: progress
+        )
         return plan(
             preparation: scanned,
             destRoot: destRoot,

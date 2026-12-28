@@ -334,6 +334,41 @@ final class SourceScannerTests: XCTestCase {
         XCTAssertEqual(keptPhotoMetadata.planBucket, "dated")
     }
 
+    func testScanThrowsCancelledImmediatelyWhenFlagStartsTrue() throws {
+        try createFile(path: "DCIM/100MEDIA/IMG_0001.JPG", bytes: 10)
+        let extractor = CountingPhotoMetadataExtractor()
+
+        XCTAssertThrowsError(
+            try SourceScanner(photoMetadataExtractor: extractor).scan(
+                sourceRoot: tempRoot,
+                shouldCancel: { true }
+            )
+        ) { error in
+            XCTAssertEqual(error as? SourceScannerError, .cancelled)
+        }
+        XCTAssertEqual(extractor.callCount, 0)
+    }
+
+    func testScanStopsAtNextEntryWhenCancelledMidScan() throws {
+        let totalFiles = 25
+        for index in 1...totalFiles {
+            try createFile(path: String(format: "DCIM/100MEDIA/IMG_%04d.JPG", index), bytes: 16)
+        }
+
+        let cancelThreshold = 3
+        let extractor = CountingPhotoMetadataExtractor()
+        XCTAssertThrowsError(
+            try SourceScanner(photoMetadataExtractor: extractor).scan(
+                sourceRoot: tempRoot,
+                shouldCancel: { extractor.callCount >= cancelThreshold }
+            )
+        ) { error in
+            XCTAssertEqual(error as? SourceScannerError, .cancelled)
+        }
+        XCTAssertEqual(extractor.callCount, cancelThreshold)
+        XCTAssertLessThan(extractor.callCount, totalFiles)
+    }
+
     private func makeExternalDirectory() throws -> URL {
         let external = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("fyluro-tests-external-\(UUID().uuidString.lowercased())", isDirectory: true)
@@ -376,6 +411,21 @@ private struct StubVideoMetadataExtractor: VideoMetadataExtracting {
             captureDateTime: fallbackMtime,
             captureDateSource: .mtimeFallback,
             usedFallback: true
+        )
+    }
+}
+
+private final class CountingPhotoMetadataExtractor: PhotoMetadataExtracting {
+    private(set) var callCount = 0
+
+    func extract(from fileURL: URL) -> PhotoMetadata {
+        callCount += 1
+        return PhotoMetadata(
+            captureDateTime: nil,
+            captureDateSource: .missing,
+            cameraMake: nil,
+            cameraModel: nil,
+            cameraSerial: nil
         )
     }
 }

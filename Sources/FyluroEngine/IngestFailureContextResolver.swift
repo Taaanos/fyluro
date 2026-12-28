@@ -15,6 +15,11 @@ enum IngestFailureContextResolver {
                     phase: .scan,
                     message: "Source scan boundary violation: \(path) escapes \(sourceRoot)"
                 )
+            case .cancelled:
+                return FailureContext(
+                    phase: .scan,
+                    message: "Ingest cancelled by user"
+                )
             }
         }
 

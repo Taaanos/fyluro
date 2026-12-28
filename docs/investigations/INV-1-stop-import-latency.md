@@ -1,6 +1,6 @@
 # INV-1: Stop Import is slow during the scan
 
-**Status:** Cause confirmed by receipts (2026-10-04). Fix not decided. · **Opened:** 2026-10-04 · **Reported by:** owner
+**Status:** Option A implemented (2026-12-28). Fixed in `KI-5` for both import scans and Setup preview scans. · **Opened:** 2026-10-04 · **Reported by:** owner
 **Kind:** Investigation. It is not part of the UI overhaul. It touches the engine, so it needs its own branch and the owner's approval.
 
 ## Symptom

@@ -11,7 +11,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `accepted`, `fixed`
 
 | ID | Issue | Status | Found |
 | --- | --- | --- | --- |
-| KI-5 | Stop Import is slow during the scan | `open` | 2026-10-04 |
+| KI-5 | Stop Import is slow during the scan | `fixed` | 2026-10-04 |
 | KI-6 | One inventory row can cover files with different camera model codes | `open` | 2026-10-05 |
 | KI-15 | Film Mode temp name exceeds 255 bytes on long filenames | `open` | 2026-10-04 |
 | KI-16 | Commit aborts when destination path uses `/private/var` or `/private/tmp` | `open` | 2026-12-20 |
@@ -31,26 +31,6 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `accepted`, `fixed`
 ---
 
 ## Open bugs
-
-### KI-5. Stop Import is slow during the scan
-
-- **Status:** `open` (cause confirmed, fix not decided)
-- **Found:** 2026-10-04 (reported by owner)
-- **Spec / Invariants:** ROL-6 Section 9 (Cancel), I-1, I-6, I-7
-- **Investigation:** [INV-1-stop-import-latency.md](../investigations/INV-1-stop-import-latency.md)
-
-**Problem:**
-A stop during the copy phase is instant.
-A stop during the scan waits for the whole scan (17 s for 2259 files in one measured run).
-The scanner does not read the cancel flag.
-The receipt of that run proves it: the cancel error comes after a full `SCAN_SUMMARY`, with phase `plan`.
-The code follows ROL-6 Section 9, so the delay is not a spec violation. It is a usability gap.
-
-**Next step:**
-Approve Option A in [INV-1-stop-import-latency.md](../investigations/INV-1-stop-import-latency.md) (check `shouldCancel` per file in `SourceScanner`).
-Update ROL-6 Section 9 in the same commit to add `scan file` as a cancel boundary.
-
----
 
 ### KI-6. One inventory row can cover files with different camera model codes
 
@@ -148,6 +128,21 @@ The library keeps the file, so I-2 and I-7 hold. The record of what is in the li
 ---
 
 ## Fixed bugs
+
+### KI-5. Stop Import is slow during the scan
+
+- **Status:** `fixed` (2026-12-28)
+- **Spec / Invariants:** ROL-6 Section 9 (Cancel), I-1, I-6, I-7
+- **Investigation:** [INV-1-stop-import-latency.md](../investigations/INV-1-stop-import-latency.md)
+- **Code:** `Sources/FyluroCore/SourceScannerModels.swift`, `Sources/FyluroCore/SourceScanner.swift`, `Sources/FyluroCore/IngestPreparationService.swift`, `Sources/FyluroEngine/IngestPipelinePhases.swift`, `Sources/FyluroEngine/IngestFailureContextResolver.swift`, `Sources/fyluroLauncher/LauncherSourceScanning.swift`, `Sources/fyluroLauncher/LauncherViewModelActions.swift`
+- **Tests:** `Tests/fyluroTests/SourceScannerTests.swift`, `Tests/FyluroEngineTests/IngestSimulationTests.swift`, `Tests/fyluroLauncherTests/LauncherDevHooksTests.swift`
+
+**What was fixed:**
+Added `SourceScannerError.cancelled` and a `shouldCancel` closure to `SourceScanner.scan` and `IngestPreparationService`.
+The scanner checks the cancel flag before traversal, once per enumerated entry, and before sorting results.
+The engine passes the session cancel flag and maps cancellation to phase `scan`.
+The launcher Setup preview scan also passes a task-cancellation token so switching cards or starting an import stops the preview scan.
+Updated ROL-6 Section 9 to list scan per file as a cancel boundary.
 
 ### KI-4. The overlap check is not in the engine
 
