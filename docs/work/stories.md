@@ -27,7 +27,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-25 | Live-hash pre-copy duplicate skip (incremental ingest) | `done` | No | [live-hash-pre-copy-duplicate-skip.md](stories/live-hash-pre-copy-duplicate-skip.md) |
 | ST-26 | Standalone read-only archive verification (scrub from receipts) | `parked` | Yes (CLI vs app surface) | [Below](#st-26-standalone-read-only-archive-verification-scrub-from-receipts) |
 | ST-27 | Capability B: Same-volume organization by atomic move (Organize) | `parked` | Yes (approve `ADR-013` and Q1 to Q6) | [capability-b-same-volume-organize.md](stories/capability-b-same-volume-organize.md) |
-| ST-28 | Duplicate logic audit follow-ups (bug fixes and consolidation) | `open` | Yes (1 API decision) | [Below](#st-28-duplicate-logic-audit-follow-ups) |
+| ST-28 | Duplicate logic audit follow-ups (bug fixes and consolidation) | `done` | No | [Below](#completed-stories) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No | [Below](#completed-stories) |
 | ST-17 | GitHub Actions CI and E2E test pipeline | `parked` | No (solo dev; revisit for PRs) | [Below](#st-17-github-actions-ci-and-e2e-test-pipeline) |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No | [Below](#completed-stories) |
@@ -142,30 +142,6 @@ Use a local plist cache in Application Support validated against `_ingest_receip
 
 **Next step:**
 Align sibling `fyluro-site` (`content/docs/`) docs when ready.
-
----
-
-### ST-28. Duplicate logic audit follow-ups
-
-- **Status:** `open` (added 2026-12-29; Slices 1–7 and `ImportPathScheme` cleanup done)
-- **Type:** Bug fixes and refactoring (`ADR-009` compliant)
-- **Spec / Invariants:** I-1, I-2, I-5, I-6, I-9, `ADR-005`, `ADR-009`, `ADR-012`
-- **Detail file:** [duplicate-logic-audit-2026-12-29.md](../audits/duplicate-logic-audit-2026-12-29.md)
-
-**Goal:**
-Fix the 10 active bugs and divergences found in the 2026-12-29 duplicate logic review.
-Consolidate repeated logic across `FyluroCore`, `FyluroEngine`, `fyluro`, `fyluroLauncher`, `scripts/`, and `Tests/` in 7 vertical slices.
-
-**Completed:**
-- Slices 1–7 are complete (`080052b`, `aeccea0`, `08a1dc3`, `a1149c4`, `5519a95`, `eeefeba`, `2aa655d`, `7a3f446`, `466f1a9`, `b745451`).
-- Commit `5519a95` removed the unused `ImportPathScheme` methods (`pathPrefixComponents`, `chronologicalComponents`, `compressionDirectoryName`).
-- **Date range rule resolved:** Setup preview and receipt summaries both fall back to `mtime` for undated files via `MediaCandidate.summaryDateRange(for:)`.
-
-**Open decisions:**
-1. **Built-in presets:** Should `"Camera First (Day)"` move into `FolderTemplate.builtInPresets`, or stay app-only?
-
-**Next step:**
-Confirm the remaining built-in preset decision above. Then align the behavior and close ST-28.
 
 ---
 
@@ -419,3 +395,4 @@ Revisit only if needed; then approve `ADR-013` and answer Q1 to Q6 in [013-capab
 - **ST-15 (2026-11-20):** GitHub Actions public release pipeline. Added `.github/workflows/release.yml` on `macos-26` (Xcode 26) to run `swift test`, `scripts/run-e2e-tests.sh`, `scripts/package-macos-app.sh`, `scripts/release-app-smoke-test.sh`, `actions/attest-build-provenance`, and GitHub Release creation on `v*.*.*` tags or `workflow_dispatch`. Updated `README.md` with `.sha256`, `gh attestation verify`, and Gatekeeper instructions. Verified on `macos-26` via `workflow_dispatch` (run `44694313657`). See [github-actions-ci.md](stories/github-actions-ci.md).
 - **ST-8 (2026-11-20):** Hardware-verified storage writes (Option C: two-pass batch copy and unbuffered verify). `StagingCopyEngine` now runs Pass 1 (copy all files to staging via POSIX file descriptors with `F_NOCACHE` on staging writes, storing `sourceHash` in memory), issues one `fcntl(fd, F_FULLFSYNC)` barrier on the destination volume (with `fsync` fallback) after Pass 1 finishes, and runs Pass 2 (verify all staged files with `F_NOCACHE`, per-chunk cancellation checks, and live `.phaseChanged(.verify)` / `.fileVerifyProgress` / `.fileVerified` events). Launcher UI now splits Copy (`18% -> 52%`) and Verify (`52% -> 86%`) progress bands with live verified-item text. Gated behind `hardwareVerification: Bool = true` on `IngestRequest` and `StagingCopyEngine.Configuration`, and recorded as `hardware_verification` in `SESSION_STARTED` and `command_started`. Future UI toggle parked as `ST-18`. See [hardware-verification-cache-bypass.md](stories/hardware-verification-cache-bypass.md) and [005-hardware-verification-cache-bypass.md](../decisions/005-hardware-verification-cache-bypass.md).
 - **ST-23 (2026-12-20):** Interactive app UI automation and gated dev hooks. Added `#if FYLURO_DEV_HOOKS` `LauncherDevHooks` with isolated `UserDefaults` and `--dev-hooks` / `--build-only` flags on `scripts/run-dev-app.sh` (Slice 1), stable `LauncherAccessibilityID` identifiers with headless AX tests (Slice 2), and `scripts/ui-walk.sh` driving setup, Film Mode sheet, Import, Complete, and Settings with on-disk `I-1`/`I-4`/`I-5`/`I-6`/`I-9` checks (Slice 3). Verified on macOS 27.3 from Terminal. See [app-ui-automation-and-dev-hooks.md](stories/app-ui-automation-and-dev-hooks.md).
+- **ST-28 (2026-12-29):** Duplicate logic audit follow-ups. Completed Slices 1–7 (`080052b`, `aeccea0`, `08a1dc3`, `a1149c4`, `5519a95`, `eeefeba`, `2aa655d`, `7a3f446`, `466f1a9`, `b745451`) and removed unused `ImportPathScheme` methods (`5519a95`). Resolved the date-range rule via `MediaCandidate.summaryDateRange(for:)` so Setup preview and receipt summaries both fall back to `mtime` for undated files. Moved `"Camera First (Day)"` (`{camera_model}/{YYYY}/{YYYY}-{MM}-{DD}/{media_type}`) into `FolderTemplate.builtInPresets` as named static presets (`dayWithCameraPreset`, `dayOnlyPreset`, `cameraFirstDayPreset`). Updated `BuiltInPathPreset.all` to read directly from `FolderTemplate.builtInPresets` without re-parsing canonical strings. See [duplicate-logic-audit-2026-12-29.md](../audits/duplicate-logic-audit-2026-12-29.md).

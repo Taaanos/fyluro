@@ -68,50 +68,29 @@ struct BuiltInPathPreset: Equatable, Identifiable, Sendable {
     let template: FolderTemplate
     let group: Group
 
-    static let all: [BuiltInPathPreset] = {
-        var presets: [BuiltInPathPreset] = []
+    private static let dayPresetMetadata: [FolderTemplate: (id: String, name: String)] = [
+        .dayWithCameraPreset: (id: "builtin.day.camera", name: "Day + Camera"),
+        .dayOnlyPreset: (id: "builtin.day.only", name: "Day Only"),
+        .cameraFirstDayPreset: (id: "builtin.camera.day", name: "Camera First (Day)"),
+    ]
 
-        for template in FolderTemplate.allV1Templates {
-            presets.append(BuiltInPathPreset(
+    static let all: [BuiltInPathPreset] = FolderTemplate.builtInPresets.map { template in
+        if template.v1Components != nil {
+            return BuiltInPathPreset(
                 id: "builtin.v1.\(template.canonicalString)",
                 name: v1PresetName(for: template),
                 template: template,
                 group: .standardV1
-            ))
+            )
         }
-
-        let dayAndFlatCandidates: [(id: String, name: String, canonical: String)] = [
-            (
-                id: "builtin.day.camera",
-                name: "Day + Camera",
-                canonical: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}"
-            ),
-            (
-                id: "builtin.day.only",
-                name: "Day Only",
-                canonical: "{YYYY}/{YYYY}-{MM}-{DD}/{media_type}"
-            ),
-            (
-                id: "builtin.camera.day",
-                name: "Camera First (Day)",
-                canonical: "{camera_model}/{YYYY}/{YYYY}-{MM}-{DD}/{media_type}"
-            ),
-        ]
-
-        for candidate in dayAndFlatCandidates {
-            guard let parsed = try? FolderTemplate(canonicalString: candidate.canonical) else {
-                continue
-            }
-            presets.append(BuiltInPathPreset(
-                id: candidate.id,
-                name: candidate.name,
-                template: parsed,
-                group: .dayAndFlat
-            ))
-        }
-
-        return presets
-    }()
+        let metadata = dayPresetMetadata[template]
+        return BuiltInPathPreset(
+            id: metadata?.id ?? "builtin.day.\(template.canonicalString)",
+            name: metadata?.name ?? template.displayLabel,
+            template: template,
+            group: .dayAndFlat
+        )
+    }
 
     static var standardV1Presets: [BuiltInPathPreset] {
         all.filter { $0.group == .standardV1 }

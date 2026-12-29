@@ -114,9 +114,21 @@ final class LauncherPathTemplatesStoreTests: XCTestCase {
     }
 
     func testBuiltInPresetsIncludeAll12V1SchemesAndDayPresets() {
+        XCTAssertEqual(BuiltInPathPreset.all.map(\.template), FolderTemplate.builtInPresets)
         XCTAssertEqual(BuiltInPathPreset.standardV1Presets.count, 12)
         XCTAssertEqual(Set(BuiltInPathPreset.standardV1Presets.map(\.template)), Set(FolderTemplate.allV1Templates))
-        XCTAssertGreaterThanOrEqual(BuiltInPathPreset.dayAndFlatPresets.count, 3)
+        XCTAssertEqual(BuiltInPathPreset.dayAndFlatPresets.count, 3)
+
+        let expectedDayPresets: [(id: String, name: String, template: FolderTemplate)] = [
+            (id: "builtin.day.camera", name: "Day + Camera", template: .dayWithCameraPreset),
+            (id: "builtin.day.only", name: "Day Only", template: .dayOnlyPreset),
+            (id: "builtin.camera.day", name: "Camera First (Day)", template: .cameraFirstDayPreset),
+        ]
+        for (actual, expected) in zip(BuiltInPathPreset.dayAndFlatPresets, expectedDayPresets) {
+            XCTAssertEqual(actual.id, expected.id)
+            XCTAssertEqual(actual.name, expected.name)
+            XCTAssertEqual(actual.template, expected.template)
+        }
 
         for preset in BuiltInPathPreset.standardV1Presets {
             XCTAssertEqual(preset.name, preset.template.displayLabel)

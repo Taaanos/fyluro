@@ -89,7 +89,23 @@ final class FolderTemplateTests: XCTestCase {
 
     func testAllBuiltInPresetsPassThrowingValidation() throws {
         XCTAssertEqual(FolderTemplate.allV1Templates.count, 12)
-        XCTAssertEqual(FolderTemplate.builtInPresets.count, 14)
+        XCTAssertEqual(FolderTemplate.builtInPresets.count, 15)
+
+        XCTAssertEqual(
+            FolderTemplate.dayWithCameraPreset.canonicalString,
+            "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}"
+        )
+        XCTAssertEqual(
+            FolderTemplate.dayOnlyPreset.canonicalString,
+            "{YYYY}/{YYYY}-{MM}-{DD}/{media_type}"
+        )
+        XCTAssertEqual(
+            FolderTemplate.cameraFirstDayPreset.canonicalString,
+            "{camera_model}/{YYYY}/{YYYY}-{MM}-{DD}/{media_type}"
+        )
+        XCTAssertTrue(FolderTemplate.builtInPresets.contains(FolderTemplate.dayWithCameraPreset))
+        XCTAssertTrue(FolderTemplate.builtInPresets.contains(FolderTemplate.dayOnlyPreset))
+        XCTAssertTrue(FolderTemplate.builtInPresets.contains(FolderTemplate.cameraFirstDayPreset))
 
         for preset in FolderTemplate.builtInPresets {
             let validated = try FolderTemplate(segments: preset.segments)

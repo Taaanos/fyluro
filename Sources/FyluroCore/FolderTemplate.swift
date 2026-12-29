@@ -444,26 +444,37 @@ public struct FolderTemplate: Equatable, Hashable, Sendable {
         return templates
     }()
 
-    public static let builtInPresets: [FolderTemplate] = {
-        let yearDayCameraMedia = FolderTemplate(validatedSegments: [
-            FolderTemplateSegment(single: .year),
-            FolderTemplateSegment(firstToken: .year, continuations: [
-                .init(separator: .hyphen, token: .month),
-                .init(separator: .hyphen, token: .day),
-            ]),
-            FolderTemplateSegment(single: .cameraModel),
-            FolderTemplateSegment(single: .mediaType),
-        ])
-        let yearDayMedia = FolderTemplate(validatedSegments: [
-            FolderTemplateSegment(single: .year),
-            FolderTemplateSegment(firstToken: .year, continuations: [
-                .init(separator: .hyphen, token: .month),
-                .init(separator: .hyphen, token: .day),
-            ]),
-            FolderTemplateSegment(single: .mediaType),
-        ])
-        return allV1Templates + [yearDayCameraMedia, yearDayMedia]
-    }()
+    public static let dayWithCameraPreset = FolderTemplate(validatedSegments: [
+        FolderTemplateSegment(single: .year),
+        FolderTemplateSegment(firstToken: .year, continuations: [
+            .init(separator: .hyphen, token: .month),
+            .init(separator: .hyphen, token: .day),
+        ]),
+        FolderTemplateSegment(single: .cameraModel),
+        FolderTemplateSegment(single: .mediaType),
+    ])
+
+    public static let dayOnlyPreset = FolderTemplate(validatedSegments: [
+        FolderTemplateSegment(single: .year),
+        FolderTemplateSegment(firstToken: .year, continuations: [
+            .init(separator: .hyphen, token: .month),
+            .init(separator: .hyphen, token: .day),
+        ]),
+        FolderTemplateSegment(single: .mediaType),
+    ])
+
+    public static let cameraFirstDayPreset = FolderTemplate(validatedSegments: [
+        FolderTemplateSegment(single: .cameraModel),
+        FolderTemplateSegment(single: .year),
+        FolderTemplateSegment(firstToken: .year, continuations: [
+            .init(separator: .hyphen, token: .month),
+            .init(separator: .hyphen, token: .day),
+        ]),
+        FolderTemplateSegment(single: .mediaType),
+    ])
+
+    public static let builtInPresets: [FolderTemplate] =
+        allV1Templates + [dayWithCameraPreset, dayOnlyPreset, cameraFirstDayPreset]
 
     public static func parseReceiptPathSchemeString(_ raw: String) -> FolderTemplate? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
