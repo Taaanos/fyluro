@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
+source "$(cd "$(dirname "$0")" && pwd)/e2e-common.sh"
 
 function usage() {
     cat <<'EOF'
@@ -20,13 +20,4 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
     exit 0
 fi
 
-release_require_command python3
-release_require_command swift
-release_enable_swift_local_caches
-
-binary="$RELEASE_REPO_ROOT/.build/debug/fyluro"
-release_ensure_debug_fyluro_binary "overlap preflight E2E"
-
-python3 "$RELEASE_SCRIPT_DIR/e2e-overlap-preflight.py" \
-    --binary "$binary" \
-    --repo-root "$RELEASE_REPO_ROOT"
+e2e_run_python_suite "e2e-overlap-preflight.py" "overlap preflight E2E"

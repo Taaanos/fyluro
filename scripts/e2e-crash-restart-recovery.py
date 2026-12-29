@@ -1,49 +1,23 @@
 #!/usr/bin/env python3
 
 import argparse
-import hashlib
-import json
 import os
 import signal
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Optional
 
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def file_manifest(root: Path) -> Dict[str, Dict[str, object]]:
-    manifest: Dict[str, Dict[str, object]] = {}
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
-        stat = path.stat()
-        manifest[str(path.relative_to(root))] = {
-            "sha256": sha256_file(path),
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        }
-    return manifest
-
-
-def parse_final_json(output: str, stderr: str) -> dict:
-    lines = output.splitlines()
-    for index, line in enumerate(lines):
-        if not line.lstrip().startswith("{"):
-            continue
-        candidate = "\n".join(lines[index:])
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-    raise AssertionError(f"unable to parse fyluro JSON summary\nstdout:\n{output}\nstderr:\n{stderr}")
+from e2e_common import (
+    file_manifest,
+    library_files,
+    parse_final_json,
+    parse_ndjson_events,
+    sha256_file,
+    wait_for_receipt_file,
+    wait_for_verified_before_commit,
+)
 
 
 def run_fyluro(binary: Path, source: Path, dest: Path) -> dict:
@@ -54,54 +28,6 @@ def run_fyluro(binary: Path, source: Path, dest: Path) -> dict:
             f"fyluro failed with exit code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
     return parse_final_json(result.stdout, result.stderr)
-
-
-def wait_for_receipt_file(receipts_dir: Path, timeout_seconds: float) -> Path:
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        receipts = sorted(receipts_dir.glob("*.ndjson"))
-        if receipts:
-            return receipts[0]
-        time.sleep(0.1)
-    raise AssertionError(f"timed out waiting for receipt file in {receipts_dir}")
-
-
-def wait_for_verified_before_commit(receipt_path: Path, timeout_seconds: float) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        content = receipt_path.read_text(encoding="utf-8", errors="ignore")
-        has_verified = '"event_type":"FILE_VERIFIED"' in content
-        has_commit_started = '"event_type":"FILE_COMMIT_STARTED"' in content
-        if has_verified and not has_commit_started:
-            return
-        time.sleep(0.1)
-    raise AssertionError("timed out waiting for verify-complete state before commit")
-
-
-def parse_ndjson_events(path: Path) -> list[dict]:
-    events: list[dict] = []
-    with path.open() as handle:
-        for line_number, line in enumerate(handle, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                events.append(json.loads(line))
-            except json.JSONDecodeError as error:
-                raise AssertionError(f"malformed receipt JSON at {path}:{line_number}: {error}") from error
-    return events
-
-
-def library_files(dest: Path) -> Dict[str, Path]:
-    files: Dict[str, Path] = {}
-    for path in dest.rglob("*"):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(dest)
-        if relative.parts[0] in {"_ingest_receipts", "_ingest_staging"}:
-            continue
-        files[str(relative)] = path
-    return files
 
 
 def extract_retained_staging_session(receipt_path: Path, dest: Path) -> Optional[Path]:

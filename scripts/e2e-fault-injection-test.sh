@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
+source "$(cd "$(dirname "$0")" && pwd)/e2e-common.sh"
 
 function usage() {
     cat <<'EOF'
@@ -46,16 +46,6 @@ function cleanup() {
 }
 trap cleanup EXIT
 
-function extract_final_json() {
-    local output="$1"
-    print -r -- "$output" | jq -s '.[-1]'
-}
-
-function count_library_files() {
-    local dest="$1"
-    find "$dest" -type f ! -path "$dest/_ingest_receipts/*" ! -path "$dest/_ingest_staging/*" | wc -l | tr -d ' '
-}
-
 function assert_failure_result() {
     local label="$1"
     local final_json="$2"
@@ -67,7 +57,7 @@ function assert_failure_result() {
     [[ "$(print -r -- "$final_json" | jq -r '.status_label')" == "FAILED" ]] || release_die "${label}: expected status_label=FAILED"
     [[ "$(print -r -- "$final_json" | jq -r '.failure.phase')" == "$expected_phase" ]] || release_die "${label}: expected failure.phase=$expected_phase"
     [[ "$(print -r -- "$final_json" | jq -r '.counts.committed')" == "0" ]] || release_die "${label}: expected counts.committed=0"
-    [[ "$(count_library_files "$dest")" == "0" ]] || release_die "${label}: library files exist on disk after a failed run"
+    [[ "$(e2e_count_library_files "$dest")" == "0" ]] || release_die "${label}: library files exist on disk after a failed run"
 
     local receipt_path
     receipt_path="$(print -r -- "$final_json" | jq -r '.receipt.path // empty')"
@@ -113,7 +103,7 @@ function run_copy_disconnect_failure() {
     [[ "$command_exit" == "5" ]] || release_die "E2E-015 copy disconnect: expected exit 5, got $command_exit"
 
     local final_json
-    final_json="$(extract_final_json "$output")"
+    final_json="$(e2e_extract_final_json "$output")"
     assert_failure_result "E2E-015 copy disconnect" "$final_json" "copy" "$dest" 1
 }
 
@@ -135,7 +125,7 @@ function run_commit_disconnect_failure() {
     [[ "$command_exit" == "6" ]] || release_die "E2E-015 commit disconnect: expected exit 6, got $command_exit"
 
     local final_json
-    final_json="$(extract_final_json "$output")"
+    final_json="$(e2e_extract_final_json "$output")"
     assert_failure_result "E2E-015 commit disconnect" "$final_json" "commit" "$dest" 1
 
     local receipt_path
@@ -161,7 +151,7 @@ function run_disk_full_failure() {
     [[ "$command_exit" == "5" ]] || release_die "E2E-016 disk full: expected exit 5, got $command_exit"
 
     local final_json
-    final_json="$(extract_final_json "$output")"
+    final_json="$(e2e_extract_final_json "$output")"
     assert_failure_result "E2E-016 disk full" "$final_json" "copy" "$dest" 1
     print -r -- "$final_json" | jq -e '.failure.reason | contains("No space left on device")' >/dev/null || release_die "E2E-016 disk full: failure reason missing ENOSPC signal"
 }
@@ -183,7 +173,7 @@ function run_insufficient_disk_space_preflight() {
     [[ "$command_exit" == "5" ]] || release_die "E2E-034 insufficient space: expected exit 5, got $command_exit"
 
     local final_json
-    final_json="$(extract_final_json "$output")"
+    final_json="$(e2e_extract_final_json "$output")"
     # The check runs before any copy starts, so nothing is staged.
     assert_failure_result "E2E-034 insufficient space" "$final_json" "copy" "$dest" 0
     print -r -- "$final_json" | jq -e '.failure.reason | contains("Destination has insufficient free space")' >/dev/null || release_die "E2E-034 insufficient space: failure reason missing space message"
@@ -203,12 +193,12 @@ function run_receipt_failover() {
     fi
 
     local final_json
-    final_json="$(extract_final_json "$output")"
+    final_json="$(e2e_extract_final_json "$output")"
     [[ "$(print -r -- "$final_json" | jq -r '.status')" == "completed" ]] || release_die "E2E-017 receipt failover: expected status=completed"
     [[ "$(print -r -- "$final_json" | jq -r '.status_label')" == "VERIFIED" ]] || release_die "E2E-017 receipt failover: expected status_label=VERIFIED"
     [[ "$(print -r -- "$final_json" | jq -r '.receipt.sink')" == "localFallback" ]] || release_die "E2E-017 receipt failover: expected final receipt sink localFallback"
     [[ "$(print -r -- "$final_json" | jq -r '.counts.committed')" == "11" ]] || release_die "E2E-017 receipt failover: expected 11 committed files"
-    [[ "$(count_library_files "$dest")" == "11" ]] || release_die "E2E-017 receipt failover: expected 11 library files on disk"
+    [[ "$(e2e_count_library_files "$dest")" == "11" ]] || release_die "E2E-017 receipt failover: expected 11 library files on disk"
 
     local fallback_receipt_path
     fallback_receipt_path="$(print -r -- "$final_json" | jq -r '.receipt.path // empty')"

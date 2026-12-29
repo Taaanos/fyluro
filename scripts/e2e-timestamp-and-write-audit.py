@@ -1,64 +1,26 @@
 #!/usr/bin/env python3
 
 import argparse
-import hashlib
-import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple
+
+from e2e_common import (
+    assert_destination_only_writes,
+    assert_touched_paths,
+    file_manifest,
+    parse_final_json,
+    parse_ndjson_events,
+    summary_event,
+)
 
 
 NANOSECONDS_PER_SECOND = 1_000_000_000
 TIMESTAMP_TOLERANCE_NS = NANOSECONDS_PER_SECOND
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def file_manifest(root: Path) -> Dict[str, Dict[str, object]]:
-    manifest: Dict[str, Dict[str, object]] = {}
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
-        stat = path.stat()
-        manifest[str(path.relative_to(root))] = {
-            "sha256": sha256_file(path),
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        }
-    return manifest
-
-
-def path_state(root: Path) -> Dict[str, Dict[str, object]]:
-    state: Dict[str, Dict[str, object]] = {}
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
-        stat = path.stat()
-        state[str(path.relative_to(root))] = {
-            "sha256": sha256_file(path),
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        }
-    return state
-
-
-def parse_final_json(output: str, stderr: str) -> dict:
-    lines = output.splitlines()
-    for index, line in enumerate(lines):
-        if not line.lstrip().startswith("{"):
-            continue
-        candidate = "\n".join(lines[index:])
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-    raise AssertionError(f"unable to parse fyluro JSON summary\nstdout:\n{output}\nstderr:\n{stderr}")
 
 
 def run_fyluro(binary: Path, source: Path, dest: Path) -> dict:
@@ -69,82 +31,6 @@ def run_fyluro(binary: Path, source: Path, dest: Path) -> dict:
             f"fyluro failed with exit code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
     return parse_final_json(result.stdout, result.stderr)
-
-
-def parse_receipt_events(receipt_path: Path) -> List[dict]:
-    with receipt_path.open() as handle:
-        return [json.loads(line) for line in handle]
-
-
-def summary_event(events: Sequence[dict]) -> dict:
-    for event in reversed(events):
-        if event["event_type"] == "SUMMARY":
-            return event["data"]
-    raise AssertionError("missing SUMMARY event in receipt")
-
-
-def assert_touched_paths(summary_payload: dict, dest: Path, source: Path) -> None:
-    touched = summary_payload["touched_paths"]
-    dest_resolved = dest.resolve()
-    source_resolved = source.resolve()
-    receipt_fallback_resolved = (Path(tempfile.gettempdir()) / "fyluro" / "_ingest_receipts").resolve()
-
-    if not touched.get("written_final_files"):
-        raise AssertionError("touched_paths.written_final_files must be non-empty")
-    if not touched.get("written_receipt_files"):
-        raise AssertionError("touched_paths.written_receipt_files must be non-empty")
-
-    for key in [
-        "created_directories",
-        "planned_final_files",
-        "planned_staging_files",
-        "written_final_files",
-        "written_staging_files",
-        "deleted_paths",
-    ]:
-        for value in touched.get(key, []):
-            resolved = Path(value).resolve()
-            if not resolved.is_relative_to(dest_resolved):
-                raise AssertionError(f"{key} escaped destination root: {value}")
-            if resolved.is_relative_to(source_resolved):
-                raise AssertionError(f"{key} touched source root: {value}")
-
-    for move_key in ["move_operations", "planned_move_operations"]:
-        for entry in touched.get(move_key, []):
-            from_resolved = Path(entry["from"]).resolve()
-            to_resolved = Path(entry["to"]).resolve()
-            if not from_resolved.is_relative_to(dest_resolved) or not to_resolved.is_relative_to(dest_resolved):
-                raise AssertionError(f"{move_key} escaped destination root: {entry}")
-
-    for receipt_path in touched.get("written_receipt_files", []):
-        resolved = Path(receipt_path).resolve()
-        if resolved.is_relative_to(dest_resolved):
-            continue
-        if resolved.is_relative_to(receipt_fallback_resolved):
-            continue
-        raise AssertionError(f"receipt write escaped allowed roots: {receipt_path}")
-
-
-def assert_destination_only_writes(
-    before: Dict[str, Dict[str, object]],
-    after: Dict[str, Dict[str, object]],
-    scenario_root: Path,
-    dest: Path,
-) -> None:
-    changed = []
-    all_keys = set(before.keys()) | set(after.keys())
-    for key in all_keys:
-        if before.get(key) != after.get(key):
-            changed.append(key)
-
-    escaped = []
-    for relative_path in changed:
-        absolute = scenario_root / relative_path
-        if not absolute.is_relative_to(dest):
-            escaped.append(relative_path)
-
-    if escaped:
-        raise AssertionError(f"writes escaped destination root inside scenario workspace: {escaped}")
 
 
 def committed_events(events: Iterable[dict]) -> List[dict]:
@@ -254,7 +140,7 @@ def execute_source(
 
     expected_committed_count = count_expected_source_files(source)
     source_before = file_manifest(source)
-    scenario_before = path_state(scenario_root)
+    scenario_before = file_manifest(scenario_root)
 
     summary = run_fyluro(binary, source, dest)
     if summary.get("status") != "completed":
@@ -273,16 +159,22 @@ def execute_source(
     if not receipt_path.exists():
         raise AssertionError(f"{source.name} missing receipt: {receipt_path}")
 
-    events = parse_receipt_events(receipt_path)
+    events = parse_ndjson_events(receipt_path)
     receipt_summary = summary_event(events)
-    assert_touched_paths(receipt_summary, dest, source)
+    assert_touched_paths(
+        receipt_summary,
+        dest,
+        source,
+        require_written_final_files=True,
+        require_written_receipt_files=True,
+    )
 
     committed_count, birthtime_comparable, birthtime_preserved = assert_timestamp_preservation(
         events,
         expected_committed_count=expected_committed_count,
         require_distinct_birthtime=require_distinct_birthtime,
     )
-    scenario_after = path_state(scenario_root)
+    scenario_after = file_manifest(scenario_root)
     assert_destination_only_writes(scenario_before, scenario_after, scenario_root, dest)
 
     source_after = file_manifest(source)

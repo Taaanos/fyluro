@@ -65,13 +65,7 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-if [[ -n "$bump" && -n "$target_version" ]]; then
-    release_die "use either --bump or --version, not both"
-fi
-
-if [[ -z "$bump" && -z "$target_version" ]]; then
-    release_die "either --bump or --version is required"
-fi
+release_require_bump_or_version "$bump" "$target_version"
 
 if (( dry_run )); then
     if [[ -n "$target_version" ]]; then

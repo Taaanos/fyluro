@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
+
 function usage() {
     cat <<'EOF'
 Capture real macOS window screenshots of Fyluro using an isolated dev-hooks build.
@@ -81,9 +83,8 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         *)
-            echo "error: unknown argument: $1" >&2
             usage >&2
-            exit 1
+            release_die "unknown argument: $1"
             ;;
     esac
     shift
@@ -91,105 +92,53 @@ done
 
 case "$preset" in
     all|site) ;;
-    *) echo "error: invalid --preset '$preset' (expected all or site)" >&2; exit 1 ;;
+    *) release_die "invalid --preset '$preset' (expected all or site)" ;;
 esac
 
 case "$appearance" in
     dark|light|both) ;;
-    *) echo "error: invalid --appearance '$appearance' (expected dark, light, or both)" >&2; exit 1 ;;
+    *) release_die "invalid --appearance '$appearance' (expected dark, light, or both)" ;;
 esac
 
-script_dir="$(cd "$(dirname "$0")" && pwd)"
-repo_root="$(cd "$script_dir/.." && pwd)"
-cd "$repo_root"
+cd "$RELEASE_REPO_ROOT"
 
 if [[ -z "$out_dir" ]]; then
-    out_dir="$repo_root/.tmp/screenshots/$(date +%Y%m%d-%H%M%S)"
+    out_dir="$RELEASE_REPO_ROOT/.tmp/screenshots/$(date +%Y%m%d-%H%M%S)"
 fi
 
-launcher_executable="fyluro-launcher"
-bundle_identifier="com.thanosam.fyluro.screenshots"
-app_bundle="$repo_root/dist/Fyluro-screenshots.app"
+bundle_identifier="${RELEASE_BUNDLE_IDENTIFIER}.screenshots"
+app_bundle="$RELEASE_REPO_ROOT/dist/Fyluro-screenshots.app"
 contents_dir="$app_bundle/Contents"
 macos_dir="$contents_dir/MacOS"
 resources_dir="$contents_dir/Resources"
 plist_path="$contents_dir/Info.plist"
-launcher_binary_in_bundle="$macos_dir/$launcher_executable"
-icon_source="$repo_root/assets/macos/AppIcon.icon"
+launcher_binary_in_bundle="$macos_dir/$RELEASE_LAUNCHER_EXECUTABLE"
 
 if (( ! skip_build )); then
     echo "Building screenshot harness app (FYLURO_DEV_HOOKS)..." >&2
-    swift build -Xswiftc -DFYLURO_DEV_HOOKS --product "$launcher_executable" >/dev/null
+    swift build -Xswiftc -DFYLURO_DEV_HOOKS --product "$RELEASE_LAUNCHER_EXECUTABLE" >/dev/null
     bin_dir="$(swift build -Xswiftc -DFYLURO_DEV_HOOKS --show-bin-path)"
-    launcher_binary="$bin_dir/$launcher_executable"
-    if [[ ! -x "$launcher_binary" ]]; then
-        echo "error: launcher binary not found at $launcher_binary" >&2
-        exit 1
-    fi
+    launcher_binary="$bin_dir/$RELEASE_LAUNCHER_EXECUTABLE"
+    [[ -x "$launcher_binary" ]] || release_die "launcher binary not found at $launcher_binary"
 
     rm -rf "$app_bundle"
     mkdir -p "$macos_dir" "$resources_dir"
     cp "$launcher_binary" "$launcher_binary_in_bundle"
     chmod 755 "$launcher_binary_in_bundle"
 
-    icon_entries=""
-    if [[ -d "$icon_source" ]] && command -v xcrun >/dev/null 2>&1; then
-        icon_temp_root="$(mktemp -d "${TMPDIR:-/tmp}/fyluro-ss-icon.XXXXXX")"
-        if xcrun actool "$icon_source" \
-            --compile "$icon_temp_root" \
-            --output-format human-readable-text \
-            --notices --warnings --errors \
-            --output-partial-info-plist "$icon_temp_root/partial.plist" \
-            --app-icon "AppIcon" \
-            --include-all-app-icons \
-            --enable-on-demand-resources NO \
-            --development-region en \
-            --target-device mac \
-            --platform macosx \
-            --minimum-deployment-target 26.0 >/dev/null 2>&1; then
-            for compiled in Assets.car AppIcon.icns; do
-                if [[ -f "$icon_temp_root/$compiled" ]]; then
-                    cp "$icon_temp_root/$compiled" "$resources_dir/$compiled"
-                fi
-            done
-            icon_entries=$'    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>\n    <key>CFBundleIconName</key>\n    <string>AppIcon</string>'
-        else
-            echo "warning: could not compile AppIcon.icon; continuing without app icon." >&2
-        fi
-        rm -rf "$icon_temp_root"
+    typeset -a plist_flags
+    plist_flags=(--with-usage-descriptions)
+    if release_compile_app_icon "$resources_dir" --optional; then
+        plist_flags+=(--with-icon)
     fi
 
-    cat > "$plist_path" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleDisplayName</key>
-    <string>Fyluro</string>
-    <key>CFBundleExecutable</key>
-    <string>${launcher_executable}</string>
-    <key>CFBundleIdentifier</key>
-    <string>${bundle_identifier}</string>
-    <key>CFBundleInfoDictionaryVersion</key>
-    <string>6.0</string>
-    <key>CFBundleName</key>
-    <string>Fyluro</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>0.0.0-screenshots</string>
-    <key>CFBundleVersion</key>
-    <string>0.0.0-screenshots</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-${icon_entries}
-</dict>
-</plist>
-EOF
+    release_write_info_plist \
+        "$plist_path" \
+        "$RELEASE_APP_NAME" \
+        "$RELEASE_APP_NAME" \
+        "$bundle_identifier" \
+        "0.0.0-screenshots" \
+        "${plist_flags[@]}"
 fi
 
 if (( build_only )); then

@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
+
 function usage() {
     cat <<'EOF'
 Build a debug Fyluro.app bundle and launch it for manual testing.
@@ -50,25 +52,21 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         *)
-            echo "error: unknown argument: $1" >&2
             usage >&2
-            exit 1
+            release_die "unknown argument: $1"
             ;;
     esac
     shift
 done
 
-script_dir="$(cd "$(dirname "$0")" && pwd)"
-repo_root="$(cd "$script_dir/.." && pwd)"
-cd "$repo_root"
+cd "$RELEASE_REPO_ROOT"
 
-launcher_executable="fyluro-launcher"
-bundle_identifier="com.thanosam.fyluro.dev"
-app_bundle="$repo_root/dist/Fyluro-dev.app"
+bundle_identifier="${RELEASE_BUNDLE_IDENTIFIER}.dev"
+app_bundle="$RELEASE_REPO_ROOT/dist/Fyluro-dev.app"
 contents_dir="$app_bundle/Contents"
 macos_dir="$contents_dir/MacOS"
 plist_path="$contents_dir/Info.plist"
-launcher_binary_in_bundle="$macos_dir/$launcher_executable"
+launcher_binary_in_bundle="$macos_dir/$RELEASE_LAUNCHER_EXECUTABLE"
 
 # `open` on an already-running app just re-activates the existing process
 # instead of launching the freshly-built one, so a previous run's window can
@@ -88,62 +86,26 @@ else
     echo "Building debug launcher..." >&2
 fi
 
-swift build "${swift_build_flags[@]}" --product "$launcher_executable" >/dev/null
+swift build "${swift_build_flags[@]}" --product "$RELEASE_LAUNCHER_EXECUTABLE" >/dev/null
 
 bin_dir="$(swift build "${swift_build_flags[@]}" --show-bin-path)"
-launcher_binary="$bin_dir/$launcher_executable"
-if [[ ! -x "$launcher_binary" ]]; then
-    echo "error: launcher binary not found at $launcher_binary" >&2
-    exit 1
-fi
+launcher_binary="$bin_dir/$RELEASE_LAUNCHER_EXECUTABLE"
+[[ -x "$launcher_binary" ]] || release_die "launcher binary not found at $launcher_binary"
 
 resources_dir="$contents_dir/Resources"
 
 rm -rf "$app_bundle"
 mkdir -p "$macos_dir" "$resources_dir"
-cp "$launcher_binary" "$macos_dir/$launcher_executable"
-chmod 755 "$macos_dir/$launcher_executable"
+cp "$launcher_binary" "$macos_dir/$RELEASE_LAUNCHER_EXECUTABLE"
+chmod 755 "$macos_dir/$RELEASE_LAUNCHER_EXECUTABLE"
 
-cat > "$plist_path" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleDisplayName</key>
-    <string>Fyluro (Dev)</string>
-    <key>CFBundleExecutable</key>
-    <string>${launcher_executable}</string>
-    <key>CFBundleIdentifier</key>
-    <string>${bundle_identifier}</string>
-    <key>CFBundleInfoDictionaryVersion</key>
-    <string>6.0</string>
-    <key>CFBundleName</key>
-    <string>Fyluro Dev</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>0.0.0-dev</string>
-    <key>CFBundleVersion</key>
-    <string>0.0.0-dev</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-    <key>NSRemovableVolumesUsageDescription</key>
-    <string>Fyluro reads media files from your camera cards and external drives without modifying them, and writes organized copies to your chosen destination.</string>
-    <key>NSDesktopFolderUsageDescription</key>
-    <string>Fyluro accesses your Desktop folder only when you select it as a source or destination for media transfers.</string>
-    <key>NSDocumentsFolderUsageDescription</key>
-    <string>Fyluro accesses your Documents folder only when you select it as a source or destination for media transfers.</string>
-    <key>NSDownloadsFolderUsageDescription</key>
-    <string>Fyluro accesses your Downloads folder only when you select it as a source or destination for media transfers.</string>
-    <key>NSNetworkVolumesUsageDescription</key>
-    <string>Fyluro accesses network volumes only when you select one as a source or destination for media transfers.</string>
-</dict>
-</plist>
-EOF
+release_write_info_plist \
+    "$plist_path" \
+    "Fyluro (Dev)" \
+    "Fyluro Dev" \
+    "$bundle_identifier" \
+    "0.0.0-dev" \
+    --with-usage-descriptions
 
 if (( build_only )); then
     echo "Built $app_bundle (not launched)." >&2

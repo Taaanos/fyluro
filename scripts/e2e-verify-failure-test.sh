@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
+source "$(cd "$(dirname "$0")" && pwd)/e2e-common.sh"
 
 function usage() {
     cat <<'EOF'
@@ -55,7 +55,7 @@ set -e
 
 [[ "$command_exit" == "2" ]] || release_die "expected exit code 2 for verify failure scenario, got $command_exit"
 
-final_json="$(print -r -- "$output" | jq -s '.[-1]')"
+final_json="$(e2e_extract_final_json "$output")"
 
 [[ "$(print -r -- "$final_json" | jq -r '.status')" == "aborted" ]] || release_die "expected status=aborted"
 [[ "$(print -r -- "$final_json" | jq -r '.status_label')" == "FAILED" ]] || release_die "expected status_label=FAILED"
@@ -76,7 +76,7 @@ jq -e -s '
     and (([.[] | select(.event_type == "SUMMARY")] | last) as $s | $s != null and $s.data.verified_ok == false)
 ' "$receipt_path" >/dev/null || release_die "receipt is not valid NDJSON with a failed FILE_VERIFIED (hash_match=false), a verify ERROR, no commit events and SUMMARY.verified_ok=false"
 
-library_count="$(find "$dest_path" -type f ! -path "$dest_path/_ingest_receipts/*" ! -path "$dest_path/_ingest_staging/*" | wc -l | tr -d ' ')"
+library_count="$(e2e_count_library_files "$dest_path")"
 [[ "$library_count" == "0" ]] || release_die "expected zero committed library files after verify failure, found $library_count"
 
 staging_path="$(print -r -- "$final_json" | jq -r '.staging_session_path // empty')"

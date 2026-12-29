@@ -14,30 +14,14 @@ metadata, like any other file whose box structure the walker can't parse).
 """
 
 import argparse
-import hashlib
-import json
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict
 
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def file_manifest(root: Path) -> Dict[str, str]:
-    return {
-        str(path.relative_to(root)): sha256_file(path)
-        for path in sorted(item for item in root.rglob("*") if item.is_file())
-    }
+from e2e_common import file_manifest, parse_final_json
 
 
 def build_overflow_crash_blob() -> bytes:
@@ -51,19 +35,6 @@ def build_overflow_crash_blob() -> bytes:
     box1 = struct.pack(">I", 8) + b"free"  # size=8, type="free", no payload
     box2 = struct.pack(">I", 1) + b"moov" + struct.pack(">Q", 0xFFFFFFFFFFFFFFFF)
     return box1 + box2
-
-
-def parse_final_json(output: str, stderr: str) -> dict:
-    lines = output.splitlines()
-    for index, line in enumerate(lines):
-        if not line.lstrip().startswith("{"):
-            continue
-        candidate = "\n".join(lines[index:])
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-    raise AssertionError(f"unable to parse fyluro JSON summary\nstdout:\n{output}\nstderr:\n{stderr}")
 
 
 def main() -> int:

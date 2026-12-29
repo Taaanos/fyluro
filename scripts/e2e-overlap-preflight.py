@@ -1,33 +1,13 @@
 #!/usr/bin/env python3
 
 import argparse
-import hashlib
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict
 
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def file_manifest(root: Path) -> Dict[str, Dict[str, object]]:
-    manifest: Dict[str, Dict[str, object]] = {}
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
-        stat = path.stat()
-        manifest[str(path.relative_to(root))] = {
-            "sha256": sha256_file(path),
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        }
-    return manifest
+from e2e_common import file_manifest
 
 
 def run_fyluro_expect_failure(binary: Path, source: Path, dest: Path) -> subprocess.CompletedProcess[str]:

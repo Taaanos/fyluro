@@ -2,6 +2,11 @@
 
 set -euo pipefail
 
+if [[ -n "${_FYLURO_RELEASE_COMMON_LOADED:-}" ]]; then
+    return 0
+fi
+typeset -gr _FYLURO_RELEASE_COMMON_LOADED=1
+
 typeset -gr RELEASE_SCRIPT_DIR="$(cd "$(dirname "${(%):-%N}")" && pwd)"
 typeset -gr RELEASE_REPO_ROOT="$(cd "$RELEASE_SCRIPT_DIR/.." && pwd)"
 typeset -gr RELEASE_VERSION_FILE="$RELEASE_REPO_ROOT/VERSION"
@@ -9,6 +14,15 @@ typeset -gr RELEASE_CHANGELOG_FILE="$RELEASE_REPO_ROOT/CHANGELOG.md"
 typeset -gr RELEASE_CHANGELOG_MARKER="<!-- release-sections -->"
 typeset -gr RELEASE_APP_NAME="Fyluro"
 typeset -gr RELEASE_ARCH="arm64"
+typeset -gr RELEASE_LAUNCHER_EXECUTABLE="fyluro-launcher"
+typeset -gr RELEASE_CLI_EXECUTABLE="fyluro"
+typeset -gr RELEASE_BUNDLE_IDENTIFIER="com.thanosam.fyluro"
+typeset -gr RELEASE_MINIMUM_MACOS="13.0"
+typeset -gr RELEASE_ICON_NAME="AppIcon"
+typeset -gr RELEASE_ICON_SOURCE="$RELEASE_REPO_ROOT/assets/macos/AppIcon.icon"
+typeset -gr RELEASE_ENTITLEMENTS_PATH="$RELEASE_REPO_ROOT/assets/macos/Fyluro.entitlements"
+typeset -gr RELEASE_GITHUB_REPO="Taaanos/fyluro"
+typeset -gr RELEASE_HOMEPAGE_URL="https://fyluro.thanosam.com"
 typeset -gr RELEASE_SWIFT_HOME="$RELEASE_REPO_ROOT/.tmp/home"
 typeset -gr RELEASE_SWIFT_TMPDIR="$RELEASE_REPO_ROOT/.tmp/tmpdir"
 typeset -gr RELEASE_SWIFT_CLANG_CACHE="$RELEASE_REPO_ROOT/.tmp/clang-module-cache"
@@ -37,6 +51,208 @@ function release_require_command() {
 function release_validate_version() {
     local version="$1"
     [[ "$version" == <->.<->.<-> ]] || release_die "version must use semver x.y.z format"
+}
+
+function release_validate_sha256() {
+    local sum="$1"
+    local context="${2:-}"
+    if [[ ! "$sum" =~ '^[0-9a-fA-F]{64}$' ]]; then
+        if [[ -n "$context" ]]; then
+            release_die "invalid sha256 in ${context}: ${sum}"
+        fi
+        release_die "invalid sha256: ${sum}"
+    fi
+}
+
+function release_require_tap_repo() {
+    local tap_dir="$1"
+    local require_clean=0
+    if [[ "${2:-}" == "--require-clean" ]]; then
+        require_clean=1
+    elif [[ -n "${2:-}" ]]; then
+        release_die "unknown argument to release_require_tap_repo: $2"
+    fi
+
+    [[ -d "$tap_dir/.git" ]] || release_die "not a git checkout: $tap_dir"
+    local tap_abs
+    tap_abs="$(cd "$tap_dir" && pwd)"
+
+    if (( require_clean )); then
+        [[ -z "$(git -C "$tap_abs" status --porcelain --untracked-files=no)" ]] || release_die "the tap working tree is not clean: $tap_abs"
+        git -C "$tap_abs" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1 || release_die "the tap branch has no upstream: push it once with git push -u origin HEAD"
+    fi
+
+    print -r -- "$tap_abs"
+}
+
+function release_require_bump_or_version() {
+    local bump="$1"
+    local version="$2"
+    if [[ -n "$bump" && -n "$version" ]]; then
+        release_die "use either --bump or --version, not both"
+    fi
+    if [[ -z "$bump" && -z "$version" ]]; then
+        release_die "either --bump or --version is required"
+    fi
+}
+
+# actool compiles the layered Liquid Glass icon (macOS 26+) into Assets.car and
+# also emits a flat AppIcon.icns for older systems. CFBundleIconName selects the
+# former, CFBundleIconFile the latter.
+function release_compile_app_icon() {
+    local resources_dir="$1"
+    local optional=0
+    if [[ "${2:-}" == "--optional" ]]; then
+        optional=1
+    elif [[ -n "${2:-}" ]]; then
+        release_die "unknown argument to release_compile_app_icon: $2"
+    fi
+
+    if (( optional )); then
+        if [[ ! -d "$RELEASE_ICON_SOURCE" ]] || ! command -v xcrun >/dev/null 2>&1; then
+            return 1
+        fi
+    else
+        [[ -d "$RELEASE_ICON_SOURCE" ]] || release_die "expected Icon Composer bundle not found at $RELEASE_ICON_SOURCE"
+        release_require_command xcrun
+    fi
+
+    # Do not register an EXIT trap here; callers such as capture-screenshots.sh
+    # install their own EXIT trap.
+    local icon_temp_root
+    icon_temp_root="$(mktemp -d "${TMPDIR:-/tmp}/fyluro-app-icon.XXXXXX")"
+    local actool_status=0
+    if (( optional )); then
+        xcrun actool "$RELEASE_ICON_SOURCE" \
+            --compile "$icon_temp_root" \
+            --output-format human-readable-text \
+            --notices --warnings --errors \
+            --output-partial-info-plist "$icon_temp_root/partial.plist" \
+            --app-icon "$RELEASE_ICON_NAME" \
+            --include-all-app-icons \
+            --enable-on-demand-resources NO \
+            --development-region en \
+            --target-device mac \
+            --platform macosx \
+            --minimum-deployment-target 26.0 >/dev/null 2>&1 || actool_status=$?
+    else
+        xcrun actool "$RELEASE_ICON_SOURCE" \
+            --compile "$icon_temp_root" \
+            --output-format human-readable-text \
+            --notices --warnings --errors \
+            --output-partial-info-plist "$icon_temp_root/partial.plist" \
+            --app-icon "$RELEASE_ICON_NAME" \
+            --include-all-app-icons \
+            --enable-on-demand-resources NO \
+            --development-region en \
+            --target-device mac \
+            --platform macosx \
+            --minimum-deployment-target 26.0 >/dev/null || actool_status=$?
+    fi
+
+    if (( actool_status != 0 )); then
+        rm -rf "$icon_temp_root"
+        if (( optional )); then
+            release_note "warning: could not compile AppIcon.icon; continuing without app icon."
+            return 1
+        fi
+        release_die "actool failed to compile $RELEASE_ICON_SOURCE"
+    fi
+
+    local compiled
+    for compiled in Assets.car "${RELEASE_ICON_NAME}.icns"; do
+        if [[ ! -f "$icon_temp_root/$compiled" ]]; then
+            if (( ! optional )); then
+                rm -rf "$icon_temp_root"
+                release_die "actool did not produce $compiled"
+            fi
+            continue
+        fi
+        cp "$icon_temp_root/$compiled" "$resources_dir/$compiled"
+    done
+
+    rm -rf "$icon_temp_root"
+    return 0
+}
+
+function release_write_info_plist() {
+    local plist_path="$1"
+    local display_name="$2"
+    local bundle_name="$3"
+    local bundle_identifier="$4"
+    local version="$5"
+    shift 5
+
+    local with_icon=0
+    local with_usage_descriptions=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --with-icon)
+                with_icon=1
+                ;;
+            --with-usage-descriptions)
+                with_usage_descriptions=1
+                ;;
+            *)
+                release_die "unknown argument to release_write_info_plist: $1"
+                ;;
+        esac
+        shift
+    done
+
+    local icon_entries=""
+    if (( with_icon )); then
+        icon_entries=$'\n    <key>CFBundleIconFile</key>\n    <string>'"${RELEASE_ICON_NAME}"$'</string>\n    <key>CFBundleIconName</key>\n    <string>'"${RELEASE_ICON_NAME}"$'</string>'
+    fi
+
+    local usage_entries=""
+    if (( with_usage_descriptions )); then
+        usage_entries=$(cat <<'USAGE'
+
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Fyluro reads media files from your camera cards and external drives without modifying them, and writes organized copies to your chosen destination.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Fyluro accesses your Desktop folder only when you select it as a source or destination for media imports.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Fyluro accesses your Documents folder only when you select it as a source or destination for media imports.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Fyluro accesses your Downloads folder only when you select it as a source or destination for media imports.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>Fyluro accesses network volumes only when you select one as a source or destination for media imports.</string>
+USAGE
+)
+    fi
+
+    cat > "$plist_path" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>${display_name}</string>
+    <key>CFBundleExecutable</key>
+    <string>${RELEASE_LAUNCHER_EXECUTABLE}</string>
+    <key>CFBundleIdentifier</key>
+    <string>${bundle_identifier}</string>${icon_entries}
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>${bundle_name}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${version}</string>
+    <key>CFBundleVersion</key>
+    <string>${version}</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>${RELEASE_MINIMUM_MACOS}</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>${usage_entries}
+</dict>
+</plist>
+EOF
 }
 
 function release_read_version() {

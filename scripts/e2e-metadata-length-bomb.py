@@ -25,29 +25,17 @@ See docs/testing/red-team-ingest-test-matrix.md.
 """
 
 import argparse
-import json
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from e2e_common import parse_final_json
+
 
 def build_hostile_video_bytes(model_length: int) -> bytes:
     return ("Model:" + ("A" * model_length)).encode("ascii")
-
-
-def parse_final_json(output: str, stderr: str) -> dict:
-    lines = output.splitlines()
-    for index, line in enumerate(lines):
-        if not line.lstrip().startswith("{"):
-            continue
-        candidate = "\n".join(lines[index:])
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-    raise AssertionError(f"unable to parse fyluro JSON summary\nstdout:\n{output}\nstderr:\n{stderr}")
 
 
 def run_variant(binary: Path, fixture_source: Path, label: str, model_length: int) -> None:

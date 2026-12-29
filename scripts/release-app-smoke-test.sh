@@ -103,17 +103,17 @@ packaged_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionStrin
 [[ "$packaged_version" == "$version" ]] || release_die "packaged app version ($packaged_version) does not match requested version ($version); rerun scripts/package-macos-app.sh --version $version"
 
 bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info_plist" 2>/dev/null || true)"
-[[ "$bundle_id" == "com.thanosam.fyluro" ]] || release_die "packaged app Info.plist CFBundleIdentifier is '$bundle_id', expected com.thanosam.fyluro"
+[[ "$bundle_id" == "$RELEASE_BUNDLE_IDENTIFIER" ]] || release_die "packaged app Info.plist CFBundleIdentifier is '$bundle_id', expected $RELEASE_BUNDLE_IDENTIFIER"
 
-for icon_file in Assets.car AppIcon.icns; do
+for icon_file in Assets.car "${RELEASE_ICON_NAME}.icns"; do
     [[ -f "$temp_app_bundle/Contents/Resources/$icon_file" ]] || release_die "packaged app bundle missing icon resource: $icon_file"
 done
 icon_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$info_plist" 2>/dev/null || true)"
-[[ "$icon_name" == "AppIcon" ]] || release_die "packaged app Info.plist CFBundleIconName is '$icon_name', expected AppIcon"
+[[ "$icon_name" == "$RELEASE_ICON_NAME" ]] || release_die "packaged app Info.plist CFBundleIconName is '$icon_name', expected $RELEASE_ICON_NAME"
 
 /usr/bin/codesign --verify --deep --strict "$temp_app_bundle" || release_die "unpacked app bundle failed codesign verification"
 
-cli_binary="$temp_app_bundle/Contents/MacOS/fyluro"
+cli_binary="$temp_app_bundle/Contents/MacOS/$RELEASE_CLI_EXECUTABLE"
 [[ -x "$cli_binary" ]] || release_die "unpacked app bundle missing CLI binary: $cli_binary"
 
 release_note "Running ingest smoke checks against the packaged CLI binary..."
@@ -122,7 +122,7 @@ release_smoke_run_ingest_fixture_suite "$cli_binary" "$temp_root/cli-smoke"
 release_note "Packaged app CLI smoke checks passed."
 
 if (( with_launcher_check )); then
-    launcher_binary="$temp_app_bundle/Contents/MacOS/fyluro-launcher"
+    launcher_binary="$temp_app_bundle/Contents/MacOS/$RELEASE_LAUNCHER_EXECUTABLE"
     [[ -x "$launcher_binary" ]] || release_die "unpacked app bundle missing launcher binary: $launcher_binary"
 
     diagnostic_reports_dir="$HOME/Library/Logs/DiagnosticReports"

@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
+source "$(cd "$(dirname "$0")" && pwd)/e2e-common.sh"
 
 function usage() {
     cat <<'EOF'
@@ -50,50 +50,10 @@ mounted_volumes_file="$temp_root/.mounted_volumes"
 : > "$mounted_volumes_file"
 
 function cleanup() {
-    local mount attempt
-    if [[ -f "$mounted_volumes_file" ]]; then
-        while IFS= read -r mount; do
-            [[ -n "$mount" ]] || continue
-            for attempt in 1 2 3 4 5; do
-                hdiutil detach "$mount" -force -quiet 2>/dev/null && break
-                sleep 1
-            done
-        done < "$mounted_volumes_file"
-    fi
+    e2e_detach_mounted_volumes "$mounted_volumes_file"
     rm -rf "$temp_root"
 }
 trap cleanup EXIT
-
-function attach_volume() {
-    local fs_type="$1"
-    local label="$2"
-    local image_path="$temp_root/${label}.dmg"
-    local mount_point="$temp_root/${label}_mount"
-    mkdir -p "$mount_point"
-    # hdiutil's exFAT/FAT-family disk-image creation can fail intermittently
-    # with "Operation not permitted" on macOS. Retry rather than fail the
-    # whole check on a transient hiccup.
-    local attempt
-    local created=0
-    for attempt in 1 2 3 4 5; do
-        if hdiutil create -size 64m -fs "$fs_type" -volname "$label" "$image_path" -quiet 2>/dev/null; then
-            created=1
-            break
-        fi
-        rm -f "$image_path"
-        if (( attempt < 5 )); then
-            release_note "hdiutil create attempt $attempt failed for $fs_type ($label), retrying..."
-            sleep 2
-        fi
-    done
-    (( created )) || release_die "hdiutil create failed after 5 attempts for $fs_type ($label) (transient environment issue, not a fyluro bug)"
-    hdiutil attach "$image_path" -mountpoint "$mount_point" -quiet
-    # attach_volume's stdout is captured via $(...), which runs this whole
-    # function in a subshell — an in-memory array append here would never be
-    # visible to the parent shell's cleanup trap. Persist to a file instead.
-    print -r -- "$mount_point" >> "$mounted_volumes_file"
-    print -r -- "$mount_point"
-}
 
 function run_ingest() {
     local source_dir="$1"
@@ -104,7 +64,7 @@ function run_ingest() {
     local exit_code=$?
     set -e
     [[ "$exit_code" == "0" ]] || release_die "ingest failed unexpectedly (exit $exit_code) for source=$source_dir dest=$dest_dir: $output"
-    print -r -- "$output" | jq -s '.[-1]'
+    e2e_extract_final_json "$output"
 }
 
 function assert_field() {
@@ -121,7 +81,7 @@ function scenario_for_filesystem() {
     local fs_type="$1"
     local label="$2"
     local dest_root
-    dest_root="$(attach_volume "$fs_type" "$label")"
+    dest_root="$(e2e_attach_disk_image "$fs_type" "$label" "$temp_root" "$mounted_volumes_file")"
     local dest="$dest_root/dest"
     mkdir -p "$dest"
 

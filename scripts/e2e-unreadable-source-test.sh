@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
+source "$(cd "$(dirname "$0")" && pwd)/e2e-common.sh"
 
 function usage() {
     cat <<'EOF'
@@ -45,20 +45,6 @@ function cleanup() {
 }
 trap cleanup EXIT
 
-# Full source-card state (I-1). The unreadable file cannot be hashed, so record
-# only its stat; every other file also gets size, mtime, permissions and SHA-256.
-function write_source_state() {
-    local output_path="$1"
-    (
-        cd "$source_path"
-        find . -mindepth 1 -type d | sort
-        find . -type f ! -name '.DS_Store' ! -path './DCIM/IMG_0083.DNG' -print0 | sort -z | while IFS= read -r -d '' rel_path; do
-            printf '%s\t%s\t%s\t%s\t%s\n' "$rel_path" "$(stat -f '%z' "$rel_path")" "$(stat -f '%m' "$rel_path")" "$(stat -f '%Lp' "$rel_path")" "$(shasum -a 256 "$rel_path" | awk '{print $1}')"
-        done
-        stat -f '%N\t%z\t%m\t%Lp' DCIM/IMG_0083.DNG
-    ) > "$output_path"
-}
-
 mkdir -p "$source_path" "$dest_path"
 
 cp -R "$fixture_card"/. "$source_path"
@@ -76,7 +62,7 @@ source_hashes_expected="$(cd "$source_path" && find . -type f ! -name '.DS_Store
 
 source_state_before="$temp_root/source-state-before.tsv"
 source_state_after="$temp_root/source-state-after.tsv"
-write_source_state "$source_state_before"
+e2e_write_tree_manifest "$source_path" "$source_state_before" "DCIM/IMG_0083.DNG"
 
 release_note "Running ingest with one unreadable file planted in the source..."
 set +e
@@ -86,7 +72,7 @@ set -e
 
 [[ "$command_exit" == "0" ]] || release_die "a single unreadable file must not abort import (exit was $command_exit)"
 
-final_json="$(print -r -- "$output" | jq -s '.[-1]')"
+final_json="$(e2e_extract_final_json "$output")"
 
 [[ "$(print -r -- "$final_json" | jq -r '.status_label')" == "VERIFIED" ]] || release_die "expected status_label=VERIFIED"
 [[ "$(print -r -- "$final_json" | jq -r '.counts.errors')" == "1" ]] || release_die "expected errors=1 for the unreadable file"
@@ -110,16 +96,16 @@ jq -e -s --argjson expected "$readable_media_count" '
 ' "$receipt_path" >/dev/null || release_die "receipt lacks the scan ERROR for IMG_0083.DNG, a SCAN_SUMMARY with error_count=1, or a matching SUMMARY"
 
 # Committed files on disk must be exactly the readable source files.
-disk_count="$(find "$dest_path" -type f ! -path "$dest_path/_ingest_receipts/*" ! -path "$dest_path/_ingest_staging/*" | wc -l | tr -d ' ')"
+disk_count="$(e2e_count_library_files "$dest_path")"
 [[ "$disk_count" == "$readable_media_count" ]] || release_die "expected $readable_media_count committed files on disk, found $disk_count"
 if find "$dest_path" -name 'IMG_0083.DNG' | grep -q .; then
     release_die "unreadable file leaked into the destination library"
 fi
-disk_hashes="$(find "$dest_path" -type f ! -path "$dest_path/_ingest_receipts/*" ! -path "$dest_path/_ingest_staging/*" -print0 | xargs -0 shasum -a 256 | awk '{print $1}' | sort)"
+disk_hashes="$(e2e_library_file_hashes "$dest_path")"
 [[ "$disk_hashes" == "$source_hashes_expected" ]] || release_die "committed file hashes differ from the readable source file hashes"
 
 # I-1: the whole source card is unchanged, and the unreadable file keeps its stat.
-write_source_state "$source_state_after"
+e2e_write_tree_manifest "$source_path" "$source_state_after" "DCIM/IMG_0083.DNG"
 diff -u "$source_state_before" "$source_state_after" >/dev/null || release_die "source card changed during ingest (I-1)"
 [[ -f "$unreadable_file" ]] || release_die "unreadable source file was removed"
 current_perms="$(stat -f '%Lp' "$unreadable_file")"

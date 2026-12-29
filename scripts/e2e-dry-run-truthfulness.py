@@ -1,58 +1,19 @@
 #!/usr/bin/env python3
 
 import argparse
-import hashlib
-import json
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, Sequence
+from typing import Sequence
 
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def file_manifest(root: Path) -> Dict[str, Dict[str, object]]:
-    manifest: Dict[str, Dict[str, object]] = {}
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
-        stat = path.stat()
-        manifest[str(path.relative_to(root))] = {
-            "sha256": sha256_file(path),
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        }
-    return manifest
-
-
-def path_state(root: Path) -> Dict[str, Dict[str, object]]:
-    state: Dict[str, Dict[str, object]] = {}
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
-        stat = path.stat()
-        state[str(path.relative_to(root))] = {
-            "sha256": sha256_file(path),
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        }
-    return state
-
-
-def parse_final_json(output: str, stderr: str) -> dict:
-    lines = output.splitlines()
-    for index, line in enumerate(lines):
-        if not line.lstrip().startswith("{"):
-            continue
-        candidate = "\n".join(lines[index:])
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-    raise AssertionError(f"unable to parse fyluro JSON summary\nstdout:\n{output}\nstderr:\n{stderr}")
+from e2e_common import (
+    assert_destination_only_writes,
+    file_manifest,
+    parse_final_json,
+    parse_ndjson_events,
+    summary_event,
+)
 
 
 def run_fyluro_dry_run(binary: Path, source: Path, dest: Path) -> dict:
@@ -63,40 +24,6 @@ def run_fyluro_dry_run(binary: Path, source: Path, dest: Path) -> dict:
             f"fyluro dry-run failed with exit code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
     return parse_final_json(result.stdout, result.stderr)
-
-
-def parse_receipt_events(path: Path) -> list[dict]:
-    with path.open() as handle:
-        return [json.loads(line) for line in handle]
-
-
-def summary_event(events: Sequence[dict]) -> dict:
-    for event in reversed(events):
-        if event["event_type"] == "SUMMARY":
-            return event["data"]
-    raise AssertionError("missing SUMMARY event in receipt")
-
-
-def assert_destination_only_writes(
-    before: Dict[str, Dict[str, object]],
-    after: Dict[str, Dict[str, object]],
-    scenario_root: Path,
-    dest: Path,
-) -> None:
-    changed = []
-    all_keys = set(before.keys()) | set(after.keys())
-    for key in all_keys:
-        if before.get(key) != after.get(key):
-            changed.append(key)
-
-    escaped = []
-    for relative_path in changed:
-        absolute = scenario_root / relative_path
-        if not absolute.is_relative_to(dest):
-            escaped.append(relative_path)
-
-    if escaped:
-        raise AssertionError(f"dry-run wrote outside destination root inside scenario workspace: {escaped}")
 
 
 def assert_dry_run_summary(final_json: dict, receipt_summary: dict) -> None:
@@ -191,21 +118,21 @@ def execute_source(binary: Path, source: Path, scenario_root: Path) -> None:
     outside_file.write_text("outside sentinel\n", encoding="utf-8")
 
     source_before = file_manifest(source)
-    scenario_before = path_state(scenario_root)
+    scenario_before = file_manifest(scenario_root)
 
     final_json = run_fyluro_dry_run(binary=binary, source=source, dest=dest)
     receipt_path = Path(final_json["receipt"]["path"])
     if not receipt_path.exists():
         raise AssertionError(f"dry-run receipt missing: {receipt_path}")
-    events = parse_receipt_events(receipt_path)
+    events = parse_ndjson_events(receipt_path)
     receipt_summary = summary_event(events)
 
     assert_dry_run_summary(final_json, receipt_summary)
     assert_dry_run_file_events(events, receipt_summary)
     assert_only_receipt_written_on_disk(dest)
 
-    scenario_after = path_state(scenario_root)
-    assert_destination_only_writes(scenario_before, scenario_after, scenario_root, dest)
+    scenario_after = file_manifest(scenario_root)
+    assert_destination_only_writes(scenario_before, scenario_after, scenario_root, dest, context="dry-run")
 
     source_after = file_manifest(source)
     if source_before != source_after:
@@ -276,7 +203,7 @@ def execute_preseeded_dry_run(binary: Path, source: Path, scenario_root: Path) -
         raise AssertionError(f"source fixture changed during preseeded dry-run for {source.name}")
 
     receipt_path = Path(dry_json["receipt"]["path"])
-    events = parse_receipt_events(receipt_path)
+    events = parse_ndjson_events(receipt_path)
     if not any(event["event_type"] == "PLAN_PROGRESS" for event in events):
         raise AssertionError("preseeded dry-run receipt missing PLAN_PROGRESS event")
     receipt_summary = summary_event(events)

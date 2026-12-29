@@ -1,71 +1,19 @@
 #!/usr/bin/env python3
 
 import argparse
-import hashlib
-import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List
+from typing import List
 
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def file_manifest(root: Path) -> Dict[str, Dict[str, object]]:
-    manifest: Dict[str, Dict[str, object]] = {}
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
-        stat = path.stat()
-        manifest[str(path.relative_to(root))] = {
-            "sha256": sha256_file(path),
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        }
-    return manifest
+from e2e_common import file_manifest, find_event_data, parse_final_json, parse_ndjson_events
 
 
 def run_fyluro(binary: Path, args: List[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run([str(binary)] + args, capture_output=True, text=True)
-
-
-def parse_cli_json_summary(result: subprocess.CompletedProcess[str]) -> Dict[str, object]:
-    lines = result.stdout.splitlines()
-    for index, line in enumerate(lines):
-        if not line.lstrip().startswith("{"):
-            continue
-        candidate = "\n".join(lines[index:])
-        try:
-            parsed = json.loads(candidate)
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            continue
-    raise AssertionError(f"unable to parse fyluro JSON summary\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}")
-
-
-def read_receipt_events(receipt_path: Path) -> List[Dict[str, object]]:
-    events: List[Dict[str, object]] = []
-    for line in receipt_path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            events.append(json.loads(line))
-    return events
-
-
-def find_event_data(events: List[Dict[str, object]], event_type: str) -> Dict[str, object]:
-    for event in events:
-        if event.get("event_type") == event_type:
-            data = event.get("data")
-            if isinstance(data, dict):
-                return data
-    raise AssertionError(f"missing {event_type} event in receipt")
 
 
 def main() -> int:
@@ -141,10 +89,10 @@ def main() -> int:
             raise AssertionError(f"dry run failed (rc={dry.returncode}):\nstdout:\n{dry.stdout}\nstderr:\n{dry.stderr}")
         if "warning: destination path scheme mismatch" not in dry.stderr:
             raise AssertionError(f"missing dry-run warning in stderr:\n{dry.stderr}")
-        dry_json = parse_cli_json_summary(dry)
+        dry_json = parse_final_json(dry.stdout, dry.stderr)
         if dry_json.get("path_scheme_mismatch") is not True or dry_json.get("archive_path_scheme") != default_scheme:
             raise AssertionError(f"unexpected dry-run JSON mismatch fields: {dry_json}")
-        dry_events = read_receipt_events(Path(dry_json["receipt"]["path"]))
+        dry_events = parse_ndjson_events(Path(dry_json["receipt"]["path"]))
         dry_started = find_event_data(dry_events, "SESSION_STARTED")
         dry_summary = find_event_data(dry_events, "SUMMARY")
         if dry_started.get("path_scheme_mismatch") is not True or dry_started.get("archive_path_scheme") != default_scheme:
@@ -167,10 +115,10 @@ def main() -> int:
         )
         if override.returncode != 0:
             raise AssertionError(f"override run failed (rc={override.returncode}):\nstdout:\n{override.stdout}\nstderr:\n{override.stderr}")
-        override_json = parse_cli_json_summary(override)
+        override_json = parse_final_json(override.stdout, override.stderr)
         if override_json.get("path_scheme_override") is not True or override_json.get("previous_path_scheme") != default_scheme:
             raise AssertionError(f"unexpected override JSON fields: {override_json}")
-        override_events = read_receipt_events(Path(override_json["receipt"]["path"]))
+        override_events = parse_ndjson_events(Path(override_json["receipt"]["path"]))
         override_started = find_event_data(override_events, "SESSION_STARTED")
         override_summary = find_event_data(override_events, "SUMMARY")
         if override_started.get("path_scheme_override") is not True or override_started.get("previous_path_scheme") != default_scheme:

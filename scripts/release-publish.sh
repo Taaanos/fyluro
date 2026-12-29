@@ -55,10 +55,7 @@ release_require_clean_git
 
 tap_abs=""
 if [[ -n "$tap" ]]; then
-    [[ -d "$tap/.git" ]] || release_die "not a git checkout: $tap"
-    tap_abs="$(cd "$tap" && pwd)"
-    [[ -z "$(git -C "$tap_abs" status --porcelain --untracked-files=no)" ]] || release_die "the tap working tree is not clean: $tap_abs"
-    git -C "$tap_abs" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1 || release_die "the tap branch has no upstream: push it once with git push -u origin HEAD"
+    tap_abs="$(release_require_tap_repo "$tap" --require-clean)"
 fi
 
 if [[ -z "$target_version" ]]; then

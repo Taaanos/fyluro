@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
+
 function usage() {
     cat <<'EOF'
 Build an Apple Silicon Fyluro.app bundle and zip it for GitHub Releases.
@@ -21,9 +23,8 @@ while [[ $# -gt 0 ]]; do
         --version)
             shift
             if [[ $# -eq 0 ]]; then
-                echo "error: --version requires a value" >&2
                 usage >&2
-                exit 1
+                release_die "--version requires a value"
             fi
             version="$1"
             ;;
@@ -32,171 +33,71 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         *)
-            echo "error: unknown argument: $1" >&2
             usage >&2
-            exit 1
+            release_die "unknown argument: $1"
             ;;
     esac
     shift
 done
 
 if [[ -z "$version" ]]; then
-    echo "error: --version is required" >&2
     usage >&2
-    exit 1
+    release_die "--version is required"
 fi
 
-if [[ "$version" == *[[:space:]]* ]]; then
-    echo "error: version must not contain whitespace" >&2
-    exit 1
-fi
+release_validate_version "$version"
 
-script_dir="$(cd "$(dirname "$0")" && pwd)"
-repo_root="$(cd "$script_dir/.." && pwd)"
-
-app_name="Fyluro"
-bundle_name="${app_name}.app"
-arch="arm64"
-launcher_executable="fyluro-launcher"
-cli_executable="fyluro"
-bundle_identifier="com.thanosam.fyluro"
-minimum_macos="13.0"
-icon_source="$repo_root/assets/macos/AppIcon.icon"
-icon_name="AppIcon"
-entitlements_path="$repo_root/assets/macos/Fyluro.entitlements"
-
-dist_dir="$repo_root/dist"
-app_bundle="$dist_dir/$bundle_name"
+bundle_name="${RELEASE_APP_NAME}.app"
+app_bundle="$(release_app_bundle_path)"
+dist_dir="$(dirname "$app_bundle")"
 contents_dir="$app_bundle/Contents"
 macos_dir="$contents_dir/MacOS"
 resources_dir="$contents_dir/Resources"
 plist_path="$contents_dir/Info.plist"
-zip_name="${app_name}-${version}-macos-${arch}.zip"
-zip_path="$dist_dir/$zip_name"
-checksum_name="${zip_name}.sha256"
-checksum_path="$dist_dir/$checksum_name"
-icon_temp_root=""
+zip_path="$(release_zip_path "$version")"
+zip_name="$(basename "$zip_path")"
+checksum_path="$(release_checksum_path "$version")"
+checksum_name="$(basename "$checksum_path")"
 
-cd "$repo_root"
+cd "$RELEASE_REPO_ROOT"
 
-if [[ ! -d "$icon_source" ]]; then
-    echo "error: expected Icon Composer bundle not found at $icon_source" >&2
-    exit 1
-fi
+[[ -f "$RELEASE_ENTITLEMENTS_PATH" ]] || release_die "expected entitlements file not found at $RELEASE_ENTITLEMENTS_PATH"
 
-if [[ ! -f "$entitlements_path" ]]; then
-    echo "error: expected entitlements file not found at $entitlements_path" >&2
-    exit 1
-fi
-
-function cleanup() {
-    if [[ -n "$icon_temp_root" && -d "$icon_temp_root" ]]; then
-        rm -rf "$icon_temp_root"
-    fi
-}
-
-trap cleanup EXIT
-
-echo "Building release binaries for ${arch}..."
+echo "Building release binaries for ${RELEASE_ARCH}..."
 # SwiftPM accepts a single --product per invocation. Build both explicitly
 # so the bundled CLI and launcher are always from the same source revision.
-swift build -c release --arch "$arch" --product "$cli_executable"
-swift build -c release --arch "$arch" --product "$launcher_executable"
+swift build -c release --arch "$RELEASE_ARCH" --product "$RELEASE_CLI_EXECUTABLE"
+swift build -c release --arch "$RELEASE_ARCH" --product "$RELEASE_LAUNCHER_EXECUTABLE"
 
-bin_dir="$(swift build --show-bin-path -c release --arch "$arch")"
-launcher_binary="$bin_dir/$launcher_executable"
-cli_binary="$bin_dir/$cli_executable"
+bin_dir="$(swift build --show-bin-path -c release --arch "$RELEASE_ARCH")"
+launcher_binary="$bin_dir/$RELEASE_LAUNCHER_EXECUTABLE"
+cli_binary="$bin_dir/$RELEASE_CLI_EXECUTABLE"
 
-if [[ ! -x "$launcher_binary" ]]; then
-    echo "error: expected launcher binary not found at $launcher_binary" >&2
-    exit 1
-fi
-
-if [[ ! -x "$cli_binary" ]]; then
-    echo "error: expected CLI binary not found at $cli_binary" >&2
-    exit 1
-fi
+[[ -x "$launcher_binary" ]] || release_die "expected launcher binary not found at $launcher_binary"
+[[ -x "$cli_binary" ]] || release_die "expected CLI binary not found at $cli_binary"
 
 rm -rf "$app_bundle"
 rm -f "$zip_path" "$checksum_path"
 mkdir -p "$macos_dir" "$resources_dir"
 
-cp "$launcher_binary" "$macos_dir/$launcher_executable"
-cp "$cli_binary" "$macos_dir/$cli_executable"
-chmod 755 "$macos_dir/$launcher_executable" "$macos_dir/$cli_executable"
+cp "$launcher_binary" "$macos_dir/$RELEASE_LAUNCHER_EXECUTABLE"
+cp "$cli_binary" "$macos_dir/$RELEASE_CLI_EXECUTABLE"
+chmod 755 "$macos_dir/$RELEASE_LAUNCHER_EXECUTABLE" "$macos_dir/$RELEASE_CLI_EXECUTABLE"
 
-# actool compiles the layered Liquid Glass icon (macOS 26+) into Assets.car and
-# also emits a flat AppIcon.icns for older systems. CFBundleIconName selects the
-# former, CFBundleIconFile the latter.
-icon_temp_root="$(mktemp -d "${TMPDIR:-/tmp}/fyluro-app-icon.XXXXXX")"
-xcrun actool "$icon_source" \
-    --compile "$icon_temp_root" \
-    --output-format human-readable-text \
-    --notices --warnings --errors \
-    --output-partial-info-plist "$icon_temp_root/partial.plist" \
-    --app-icon "$icon_name" \
-    --include-all-app-icons \
-    --enable-on-demand-resources NO \
-    --development-region en \
-    --target-device mac \
-    --platform macosx \
-    --minimum-deployment-target 26.0 >/dev/null
-for compiled in Assets.car "${icon_name}.icns"; do
-    if [[ ! -f "$icon_temp_root/$compiled" ]]; then
-        echo "error: actool did not produce $compiled" >&2
-        exit 1
-    fi
-    cp "$icon_temp_root/$compiled" "$resources_dir/$compiled"
-done
+release_compile_app_icon "$resources_dir"
 
-cat > "$plist_path" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleDisplayName</key>
-    <string>${app_name}</string>
-    <key>CFBundleExecutable</key>
-    <string>${launcher_executable}</string>
-    <key>CFBundleIdentifier</key>
-    <string>${bundle_identifier}</string>
-    <key>CFBundleIconFile</key>
-    <string>${icon_name}</string>
-    <key>CFBundleIconName</key>
-    <string>${icon_name}</string>
-    <key>CFBundleInfoDictionaryVersion</key>
-    <string>6.0</string>
-    <key>CFBundleName</key>
-    <string>${app_name}</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>${version}</string>
-    <key>CFBundleVersion</key>
-    <string>${version}</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>${minimum_macos}</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-    <key>NSRemovableVolumesUsageDescription</key>
-    <string>Fyluro reads media files from your camera cards and external drives without modifying them, and writes organized copies to your chosen destination.</string>
-    <key>NSDesktopFolderUsageDescription</key>
-    <string>Fyluro accesses your Desktop folder only when you select it as a source or destination for media imports.</string>
-    <key>NSDocumentsFolderUsageDescription</key>
-    <string>Fyluro accesses your Documents folder only when you select it as a source or destination for media imports.</string>
-    <key>NSDownloadsFolderUsageDescription</key>
-    <string>Fyluro accesses your Downloads folder only when you select it as a source or destination for media imports.</string>
-    <key>NSNetworkVolumesUsageDescription</key>
-    <string>Fyluro accesses network volumes only when you select one as a source or destination for media imports.</string>
-</dict>
-</plist>
-EOF
+release_write_info_plist \
+    "$plist_path" \
+    "$RELEASE_APP_NAME" \
+    "$RELEASE_APP_NAME" \
+    "$RELEASE_BUNDLE_IDENTIFIER" \
+    "$version" \
+    --with-icon \
+    --with-usage-descriptions
 
 echo "Signing bundled CLI and app bundle (ad-hoc, App Sandbox on launcher)..."
-/usr/bin/codesign --force --sign - "$macos_dir/$cli_executable"
-/usr/bin/codesign --force --sign - --entitlements "$entitlements_path" "$app_bundle"
+/usr/bin/codesign --force --sign - "$macos_dir/$RELEASE_CLI_EXECUTABLE"
+/usr/bin/codesign --force --sign - --entitlements "$RELEASE_ENTITLEMENTS_PATH" "$app_bundle"
 
 echo "Creating zip archive..."
 (

@@ -2,7 +2,6 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import json
 import os
 import signal
 import subprocess
@@ -11,48 +10,13 @@ import tempfile
 import time
 from pathlib import Path
 
-
-def parse_final_json(output: str, stderr: str) -> dict:
-    lines = output.splitlines()
-    for index, line in enumerate(lines):
-        if not line.lstrip().startswith("{"):
-            continue
-        candidate = "\n".join(lines[index:])
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-    raise AssertionError(f"unable to parse fyluro JSON summary\nstdout:\n{output}\nstderr:\n{stderr}")
-
-
-def wait_for_receipt_file(receipts_dir: Path, timeout_seconds: float) -> Path:
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        receipts = sorted(receipts_dir.glob("*.ndjson"))
-        if receipts:
-            return receipts[0]
-        time.sleep(0.05)
-    raise AssertionError(f"timed out waiting for receipt file in {receipts_dir}")
-
-
-def wait_for_verified_before_commit(receipt_path: Path, timeout_seconds: float) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        content = receipt_path.read_text(encoding="utf-8", errors="ignore")
-        if '"event_type":"FILE_VERIFIED"' in content and '"event_type":"FILE_COMMIT_STARTED"' not in content:
-            return
-        time.sleep(0.05)
-    raise AssertionError("timed out waiting for FILE_VERIFIED before commit")
-
-
-def parse_ndjson_events(path: Path) -> list[dict]:
-    events: list[dict] = []
-    with path.open(encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if line:
-                events.append(json.loads(line))
-    return events
+from e2e_common import (
+    library_files,
+    parse_final_json,
+    parse_ndjson_events,
+    wait_for_receipt_file,
+    wait_for_verified_before_commit,
+)
 
 
 def verify_graceful_signal(binary: Path, source: Path, sig: int, sig_name: str) -> None:
@@ -120,12 +84,7 @@ def verify_graceful_signal(binary: Path, source: Path, sig: int, sig_name: str) 
         if not any(path.is_file() for path in staging_sessions[0].rglob("*")):
             raise AssertionError(f"{sig_name}: retained staging session has no files")
 
-        committed_files = [
-            path for path in dest.rglob("*")
-            if path.is_file()
-            and "_ingest_staging" not in path.parts
-            and "_ingest_receipts" not in path.parts
-        ]
+        committed_files = list(library_files(dest).values())
         if committed_files:
             raise AssertionError(f"{sig_name}: expected no committed library files, found {committed_files}")
 

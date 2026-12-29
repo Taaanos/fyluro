@@ -46,13 +46,13 @@ done
 [[ -n "$tap" ]] || release_die "--tap is required"
 
 release_validate_version "$version"
-[[ -d "$tap/.git" ]] || release_die "not a git checkout: $tap"
+tap="$(release_require_tap_repo "$tap")"
 
 checksum_path="$(release_checksum_path "$version")"
 [[ -f "$checksum_path" ]] || release_die "missing checksum file: $checksum_path (run scripts/package-macos-app.sh --version $version first)"
 
 sum="$(cut -d' ' -f1 "$checksum_path")"
-[[ ${#sum} -eq 64 ]] || release_die "invalid sha256 in $checksum_path"
+release_validate_sha256 "$sum" "$checksum_path"
 
 mkdir -p "$tap/Casks"
 
@@ -61,33 +61,33 @@ cask "fyluro" do
   version "$version"
   sha256 "$sum"
 
-  url "https://github.com/Taaanos/fyluro/releases/download/v#{version}/Fyluro-#{version}-macos-arm64.zip"
-  name "Fyluro"
+  url "https://github.com/${RELEASE_GITHUB_REPO}/releases/download/v#{version}/${RELEASE_APP_NAME}-#{version}-macos-${RELEASE_ARCH}.zip"
+  name "${RELEASE_APP_NAME}"
   desc "Verified media offload app for camera cards"
-  homepage "https://fyluro.thanosam.com"
+  homepage "${RELEASE_HOMEPAGE_URL}"
 
   livecheck do
     url :url
     strategy :github_latest
   end
 
-  depends_on arch: :arm64
+  depends_on arch: :${RELEASE_ARCH}
   depends_on macos: :ventura
 
-  app "Fyluro.app"
+  app "${RELEASE_APP_NAME}.app"
 
   # The build has no Developer ID, so Gatekeeper blocks it while the quarantine mark is on it.
   # Homebrew sets the mark on each download; this removes it from the app only.
   postflight_steps do
     run "/usr/bin/xattr",
-        args: ["-dr", "com.apple.quarantine", "{{appdir}}/Fyluro.app"]
+        args: ["-dr", "com.apple.quarantine", "{{appdir}}/${RELEASE_APP_NAME}.app"]
   end
 
   zap trash: [
-    "~/Library/Containers/com.thanosam.fyluro",
-    "~/Library/Caches/com.thanosam.fyluro",
-    "~/Library/Preferences/com.thanosam.fyluro.plist",
-    "~/Library/Saved Application State/com.thanosam.fyluro.savedState",
+    "~/Library/Containers/${RELEASE_BUNDLE_IDENTIFIER}",
+    "~/Library/Caches/${RELEASE_BUNDLE_IDENTIFIER}",
+    "~/Library/Preferences/${RELEASE_BUNDLE_IDENTIFIER}.plist",
+    "~/Library/Saved Application State/${RELEASE_BUNDLE_IDENTIFIER}.savedState",
   ]
 end
 CASK

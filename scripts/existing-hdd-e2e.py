@@ -2,7 +2,6 @@
 
 import argparse
 import contextlib
-import hashlib
 import json
 import os
 import shutil
@@ -13,7 +12,18 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+from e2e_common import (
+    assert_destination_only_writes,
+    assert_touched_paths,
+    file_manifest,
+    find_event_data,
+    parse_final_json,
+    parse_ndjson_events,
+    sha256_file,
+    summary_event,
+)
 
 
 AUGMENTED_CAPTURE_DATETIME = datetime(2024, 12, 15, 12, 0, 0, tzinfo=timezone.utc)
@@ -180,40 +190,8 @@ PATH_SCHEMES: Sequence[PathSchemeConfig] = [
 DEFAULT_PATH_SCHEME = PATH_SCHEMES[0]
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def file_manifest(root: Path) -> Dict[str, Dict[str, object]]:
-    manifest: Dict[str, Dict[str, object]] = {}
-    for path in sorted(p for p in root.rglob("*") if p.is_file()):
-        stat = path.stat()
-        manifest[str(path.relative_to(root))] = {
-            "sha256": sha256_file(path),
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        }
-    return manifest
-
-
-def path_state(root: Path) -> Dict[str, Dict[str, object]]:
-    state: Dict[str, Dict[str, object]] = {}
-    for path in sorted(p for p in root.rglob("*") if p.is_file()):
-        stat = path.stat()
-        state[str(path.relative_to(root))] = {
-            "sha256": sha256_file(path),
-            "mtime_ns": stat.st_mtime_ns,
-            "size": stat.st_size,
-        }
-    return state
-
-
 def library_state(root: Path) -> Dict[str, Dict[str, object]]:
-    state = path_state(root)
+    state = file_manifest(root)
     return {
         relative_path: payload
         for relative_path, payload in state.items()
@@ -276,17 +254,7 @@ def run_fyluro(
             f"fyluro failed with exit code {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
 
-    lines = result.stdout.splitlines()
-    for index, line in enumerate(lines):
-        if not line.lstrip().startswith("{"):
-            continue
-        candidate = "\n".join(lines[index:])
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-
-    raise AssertionError(f"unable to parse fyluro JSON summary\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}")
+    return parse_final_json(result.stdout, result.stderr)
 
 
 def plan_files(
@@ -303,17 +271,15 @@ def plan_files(
     plan_mapping: Dict[str, str] = {}
     source_hashes: Dict[str, str] = {}
 
-    with receipt_path.open() as handle:
-        for line in handle:
-            event = json.loads(line)
-            if event["event_type"] == "PLAN_COMPUTED":
-                for file_entry in event["data"]["files"]:
-                    final_relative = Path(file_entry["final_path"]).relative_to(dest)
-                    plan_mapping[file_entry["path"]] = str(final_relative)
-            if event["event_type"] == "SCAN_FILE_LIST":
-                for file_entry in event["data"]["files"]:
-                    source_path = source / file_entry["path"]
-                    source_hashes[file_entry["path"]] = sha256_file(source_path)
+    for event in parse_ndjson_events(receipt_path):
+        if event["event_type"] == "PLAN_COMPUTED":
+            for file_entry in event["data"]["files"]:
+                final_relative = Path(file_entry["final_path"]).relative_to(dest)
+                plan_mapping[file_entry["path"]] = str(final_relative)
+        if event["event_type"] == "SCAN_FILE_LIST":
+            for file_entry in event["data"]["files"]:
+                source_path = source / file_entry["path"]
+                source_hashes[file_entry["path"]] = sha256_file(source_path)
 
     if not plan_mapping:
         raise AssertionError(f"missing PLAN_COMPUTED event for {source}")
@@ -335,18 +301,6 @@ def path_with_suffix(relative_path: Path, suffix: int) -> Path:
     return relative_path.with_name(suffix_name)
 
 
-def parse_receipt_events(path: Path) -> List[dict]:
-    with path.open() as handle:
-        return [json.loads(line) for line in handle]
-
-
-def summary_event(events: Sequence[dict]) -> dict:
-    for event in reversed(events):
-        if event["event_type"] == "SUMMARY":
-            return event["data"]
-    raise AssertionError("missing SUMMARY event")
-
-
 def path_scheme_string(path_scheme: PathSchemeConfig) -> str:
     def template(chronological_component: str) -> str:
         components = [chronological_component]
@@ -361,20 +315,10 @@ def path_scheme_string(path_scheme: PathSchemeConfig) -> str:
     return f"{template(path_scheme.chronological_layout)} ; {template('_unsorted')}"
 
 
-def event_data(events: Sequence[dict], event_type: str) -> Dict[str, Any]:
-    for event in events:
-        if event["event_type"] == event_type:
-            payload = event.get("data")
-            if not isinstance(payload, dict):
-                raise AssertionError(f"{event_type} event data missing or malformed")
-            return payload
-    raise AssertionError(f"missing {event_type} event")
-
-
 def assert_path_scheme_events(events: Sequence[dict], path_scheme: PathSchemeConfig) -> None:
     expected = path_scheme_string(path_scheme)
     for event_type in ["SESSION_STARTED", "PLAN_COMPUTED", "SUMMARY"]:
-        data = event_data(events, event_type)
+        data = find_event_data(events, event_type)
         actual = data.get("path_scheme")
         if actual != expected:
             raise AssertionError(f"{event_type} path_scheme mismatch: {actual} != {expected}")
@@ -401,43 +345,6 @@ def assert_event_presence(
     missing = [event_type for event_type in required if event_type not in present]
     if missing:
         raise AssertionError(f"missing receipt events: {missing}")
-
-
-def assert_touched_paths(summary_payload: dict, dest: Path, source: Path) -> None:
-    touched = summary_payload["touched_paths"]
-    dest_root = dest.resolve()
-    source_root = source.resolve()
-    receipt_fallback_root = (Path(tempfile.gettempdir()) / "fyluro" / "_ingest_receipts").resolve()
-
-    def inside(value: str, root: Path) -> bool:
-        # Path.is_relative_to compares whole components; startswith would accept "<dest>-sibling".
-        return Path(value).resolve().is_relative_to(root)
-
-    for key in [
-        "created_directories",
-        "planned_final_files",
-        "planned_staging_files",
-        "written_final_files",
-        "written_staging_files",
-        "deleted_paths",
-    ]:
-        for value in touched.get(key, []):
-            if not inside(value, dest_root):
-                raise AssertionError(f"{key} escaped destination root: {value}")
-            if inside(value, source_root):
-                raise AssertionError(f"{key} incorrectly touched source root: {value}")
-
-    for move_key in ["move_operations", "planned_move_operations"]:
-        for entry in touched.get(move_key, []):
-            if not inside(entry["from"], dest_root) or not inside(entry["to"], dest_root):
-                raise AssertionError(f"{move_key} escaped destination root: {entry}")
-
-    for receipt_path in touched.get("written_receipt_files", []):
-        if inside(receipt_path, dest_root):
-            continue
-        if inside(receipt_path, receipt_fallback_root):
-            continue
-        raise AssertionError(f"receipt write escaped allowed roots: {receipt_path}")
 
 
 def assert_source_unchanged(expected_manifest: dict, source_dir: Path) -> None:
@@ -475,11 +382,11 @@ def prepare_destination(
         ensure_parent(target)
         target.write_text(f"preexisting conflict bytes for {relative_path}\n", encoding="utf-8")
 
-    return path_state(dest)
+    return file_manifest(dest)
 
 
 def assert_preseeded_files_unchanged(before: Dict[str, Dict[str, object]], dest: Path) -> None:
-    after = path_state(dest)
+    after = file_manifest(dest)
     for relative_path, state in before.items():
         actual = after.get(relative_path)
         if actual != state:
@@ -487,22 +394,7 @@ def assert_preseeded_files_unchanged(before: Dict[str, Dict[str, object]], dest:
 
 
 def assert_no_sibling_writes(before: Dict[str, Dict[str, object]], root: Path, dest: Path) -> None:
-    after = path_state(root)
-    before_keys = set(before.keys())
-    after_keys = set(after.keys())
-    changed = set()
-
-    for key in before_keys | after_keys:
-        if before.get(key) != after.get(key):
-            changed.add(key)
-
-    escaped = []
-    for relative in changed:
-        absolute = root / relative
-        if not absolute.is_relative_to(dest):
-            escaped.append(relative)
-    if escaped:
-        raise AssertionError(f"writes escaped destination-adjacent workspace: {escaped}")
+    assert_destination_only_writes(before, file_manifest(root), root, dest, context="writes")
 
 
 def assert_expected_final_files(
@@ -777,7 +669,7 @@ def execute_scenario(
     scenario_source_dir = build_runtime_source(source.source_dir, scenario_root, scenario.augment_source)
     outside_file = scenario_root / "outside-sentinel.txt"
     outside_file.write_text("outside sentinel\n", encoding="utf-8")
-    sibling_before = path_state(scenario_root)
+    sibling_before = file_manifest(scenario_root)
     source_manifest = file_manifest(scenario_source_dir)
     env_overrides: Dict[str, str] = {}
     if scenario.forced_missing_capture_date_paths:
@@ -825,7 +717,7 @@ def execute_scenario(
             env_overrides=env_overrides or None,
         )
         receipt_path = Path(summary["receipt"]["path"])
-        events = parse_receipt_events(receipt_path)
+        events = parse_ndjson_events(receipt_path)
         receipt_summary = summary_event(events)
 
         if index == 1:

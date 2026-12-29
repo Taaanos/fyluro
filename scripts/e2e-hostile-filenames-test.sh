@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
+source "$(cd "$(dirname "$0")" && pwd)/e2e-common.sh"
 
 function usage() {
     cat <<'EOF'
@@ -37,6 +37,7 @@ release_require_command swift
 release_require_command jq
 release_require_command python3
 release_require_command hdiutil
+release_enable_swift_local_caches
 
 binary="$RELEASE_REPO_ROOT/.build/debug/fyluro"
 release_ensure_debug_fyluro_binary "hostile-filenames E2E"
@@ -59,50 +60,12 @@ mounted_volumes_file="$temp_root/.mounted_volumes"
 : > "$mounted_volumes_file"
 
 function cleanup() {
-    local mount attempt
-    if [[ -f "$mounted_volumes_file" ]]; then
-        while IFS= read -r mount; do
-            [[ -n "$mount" ]] || continue
-            for attempt in 1 2 3 4 5; do
-                hdiutil detach "$mount" -force -quiet 2>/dev/null && break
-                sleep 1
-            done
-        done < "$mounted_volumes_file"
-    fi
+    e2e_detach_mounted_volumes "$mounted_volumes_file"
     rm -rf "$temp_root"
 }
 trap cleanup EXIT
 
-function attach_volume() {
-    local fs_type="$1"
-    local label="$2"
-    local image_path="$temp_root/${label}.dmg"
-    local mount_point="$temp_root/${label}_mount"
-    mkdir -p "$mount_point"
-
-    # hdiutil's exFAT/FAT-family disk-image creation has been observed to
-    # fail intermittently with "Operation not permitted" for no discernible
-    # reason (not tied to volume name, casing, or TMPDIR location -- retrying
-    # the identical command shortly after often succeeds). Retry rather than
-    # fail the whole check on a transient hiccup.
-    local attempt
-    local created=0
-    for attempt in 1 2 3 4 5; do
-        if hdiutil create -size 64m -fs "$fs_type" -volname "$label" "$image_path" -quiet 2>/dev/null; then
-            created=1
-            break
-        fi
-        release_note "hdiutil create attempt $attempt failed, retrying..."
-        sleep 2
-    done
-    (( created )) || release_die "hdiutil create failed after 5 attempts (transient environment issue, not a fyluro bug)"
-
-    hdiutil attach "$image_path" -mountpoint "$mount_point" -quiet
-    print -r -- "$mount_point" >> "$mounted_volumes_file"
-    print -r -- "$mount_point"
-}
-
-dest_root="$(attach_volume "HFS+" "hostilenames")"
+dest_root="$(e2e_attach_disk_image "HFS+" "hostilenames" "$temp_root" "$mounted_volumes_file")"
 dcim="$dest_root/DCIM"
 mkdir -p "$dcim"
 
@@ -119,14 +82,15 @@ mkdir -p "$dest"
 
 release_note "Running JSON-mode dry-run scan..."
 json_output="$("$binary" --source "$dest_root" --dest "$dest" --json --dry-run)"
-candidate_count="$(print -r -- "$json_output" | jq -s '.[-1].counts.candidates')"
+final_json="$(e2e_extract_final_json "$json_output")"
+candidate_count="$(print -r -- "$final_json" | jq -r '.counts.candidates')"
 release_note "Candidates scanned: $candidate_count (expected 3, no silent drop)"
 [[ "$candidate_count" == "3" ]] || release_die "expected all 3 hostile-named files to be scanned as candidates, got $candidate_count"
 
 # The RTL-override file's TRUE trailing extension is ".mp4" -- confirm it is
 # classified as a video (not fooled into being treated as a photo by the
 # visually-spoofed tail), i.e. exactly 1 of the 3 candidates is a video.
-video_count="$(print -r -- "$json_output" | jq -s '.[-1].counts.videos')"
+video_count="$(print -r -- "$final_json" | jq -r '.counts.videos')"
 release_note "Videos scanned: $video_count (expected 1 -- the RTL-override file's true .mp4 extension)"
 [[ "$video_count" == "1" ]] || release_die "expected the RTL-override file to be classified as a video by its true extension, got video_count=$video_count"
 

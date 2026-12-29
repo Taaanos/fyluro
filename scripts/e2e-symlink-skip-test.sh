@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-source "$(cd "$(dirname "$0")" && pwd)/release-common.sh"
+source "$(cd "$(dirname "$0")" && pwd)/e2e-common.sh"
 
 function usage() {
     cat <<'EOF'
@@ -44,23 +44,6 @@ function cleanup() {
 }
 trap cleanup EXIT
 
-# Full state of a tree (I-1): directories, symlinks with their targets, and
-# regular files with size, mtime and SHA-256.
-function write_tree_state() {
-    local root="$1"
-    local output_path="$2"
-    (
-        cd "$root"
-        find . -mindepth 1 -type d | sort
-        find . -type l | sort | while IFS= read -r rel_path; do
-            printf '%s\t->\t%s\n' "$rel_path" "$(readlink "$rel_path")"
-        done
-        find . -type f ! -name '.DS_Store' -print0 | sort -z | while IFS= read -r -d '' rel_path; do
-            printf '%s\t%s\t%s\t%s\n' "$rel_path" "$(stat -f '%z' "$rel_path")" "$(stat -f '%m' "$rel_path")" "$(shasum -a 256 "$rel_path" | awk '{print $1}')"
-        done
-    ) > "$output_path"
-}
-
 mkdir -p "$source_path" "$external_root/outside-dir" "$dest_path"
 
 cp -R "$fixture_card"/. "$source_path"
@@ -76,8 +59,8 @@ real_media_count="$(find "$source_path" -type f ! -name '.DS_Store' | wc -l | tr
 [[ "$real_media_count" -gt 0 ]] || release_die "expected at least one real media file in the cloned card"
 source_hashes_expected="$(cd "$source_path" && find . -type f ! -name '.DS_Store' -print0 | xargs -0 shasum -a 256 | awk '{print $1}' | sort)"
 
-write_tree_state "$source_path" "$temp_root/source-before.tsv"
-write_tree_state "$external_root" "$temp_root/external-before.tsv"
+e2e_write_tree_manifest "$source_path" "$temp_root/source-before.tsv"
+e2e_write_tree_manifest "$external_root" "$temp_root/external-before.tsv"
 
 release_note "Running ingest with two boundary-escaping symlinks planted in the source..."
 set +e
@@ -87,7 +70,7 @@ set -e
 
 [[ "$command_exit" == "0" ]] || release_die "a stray symlink must not abort import (exit was $command_exit)"
 
-final_json="$(print -r -- "$output" | jq -s '.[-1]')"
+final_json="$(e2e_extract_final_json "$output")"
 
 [[ "$(print -r -- "$final_json" | jq -r '.status_label')" == "VERIFIED" ]] || release_die "expected status_label=VERIFIED"
 [[ "$(print -r -- "$final_json" | jq -r '.counts.errors')" == "0" ]] || release_die "expected errors=0"
@@ -114,9 +97,9 @@ jq -e -s --argjson expected "$real_media_count" '
 ' "$receipt_path" >/dev/null || release_die "receipt lacks exactly 2 symbolic_link_skipped warnings (escape.JPG, linkdir), a matching SCAN_SUMMARY, or a matching SUMMARY"
 
 # Committed files on disk must be exactly the real source files.
-disk_count="$(find "$dest_path" -type f ! -path "$dest_path/_ingest_receipts/*" ! -path "$dest_path/_ingest_staging/*" | wc -l | tr -d ' ')"
+disk_count="$(e2e_count_library_files "$dest_path")"
 [[ "$disk_count" == "$real_media_count" ]] || release_die "expected $real_media_count committed files on disk, found $disk_count"
-disk_hashes="$(find "$dest_path" -type f ! -path "$dest_path/_ingest_receipts/*" ! -path "$dest_path/_ingest_staging/*" -print0 | xargs -0 shasum -a 256 | awk '{print $1}' | sort)"
+disk_hashes="$(e2e_library_file_hashes "$dest_path")"
 [[ "$disk_hashes" == "$source_hashes_expected" ]] || release_die "committed file hashes differ from the real source file hashes"
 
 if find "$dest_path" \( -name 'secret.JPG' -o -name 'hidden.JPG' -o -name 'escape.JPG' -o -name 'linkdir' \) | grep -q .; then
@@ -124,8 +107,8 @@ if find "$dest_path" \( -name 'secret.JPG' -o -name 'hidden.JPG' -o -name 'escap
 fi
 
 # I-1: the whole source card, its symlinks and the external targets are unchanged.
-write_tree_state "$source_path" "$temp_root/source-after.tsv"
-write_tree_state "$external_root" "$temp_root/external-after.tsv"
+e2e_write_tree_manifest "$source_path" "$temp_root/source-after.tsv"
+e2e_write_tree_manifest "$external_root" "$temp_root/external-after.tsv"
 diff -u "$temp_root/source-before.tsv" "$temp_root/source-after.tsv" >/dev/null || release_die "source card changed during ingest (I-1)"
 diff -u "$temp_root/external-before.tsv" "$temp_root/external-after.tsv" >/dev/null || release_die "symlink targets outside the card changed during ingest"
 [[ -L "$source_path/DCIM/escape.JPG" ]] || release_die "source symlink escape.JPG was mutated"
@@ -137,7 +120,7 @@ dest_symlink_target="$temp_root/dest-symlink-dest"
 mkdir -p "$dest_symlink_source/DCIM" "$dest_symlink_target"
 print -n "dest-symlink-payload" > "$dest_symlink_source/DCIM/LINK.JPG"
 seed_output="$("$binary" --source "$dest_symlink_source" --dest "$dest_symlink_target" --json)"
-seeded_final_path="$(print -r -- "$seed_output" | jq -s '.[-1]' | jq -r '.receipt.path')"
+seeded_final_path="$(e2e_extract_final_json "$seed_output" | jq -r '.receipt.path')"
 committed_path="$(jq -r 'select(.event_type == "FILE_COMMITTED" and .data.status == "committed") | .data.final_path' "$seeded_final_path" | head -n 1)"
 [[ -n "$committed_path" && -f "$committed_path" ]] || release_die "failed to find committed file for destination symlink check"
 rm -f "$committed_path"
@@ -148,7 +131,7 @@ symlink_dest_output="$("$binary" --source "$dest_symlink_source" --dest "$dest_s
 symlink_dest_exit=$?
 set -e
 [[ "$symlink_dest_exit" == "4" ]] || release_die "expected exit code 4 (plan failure) for destination symlink, got $symlink_dest_exit: $symlink_dest_output"
-symlink_dest_json="$(print -r -- "$symlink_dest_output" | jq -s '.[-1]')"
+symlink_dest_json="$(e2e_extract_final_json "$symlink_dest_output")"
 [[ "$(print -r -- "$symlink_dest_json" | jq -r '.failure.phase')" == "plan" ]] || release_die "expected failure.phase=plan for destination symlink"
 symlink_staging_path="$(print -r -- "$symlink_dest_json" | jq -r '.staging_session_path')"
 [[ ! -e "$symlink_staging_path" ]] || release_die "destination symlink plan failure must not create staging folder: $symlink_staging_path"
