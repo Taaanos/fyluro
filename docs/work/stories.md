@@ -27,6 +27,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-25 | Live-hash pre-copy duplicate skip (incremental ingest) | `done` | No | [live-hash-pre-copy-duplicate-skip.md](stories/live-hash-pre-copy-duplicate-skip.md) |
 | ST-26 | Standalone read-only archive verification (scrub from receipts) | `parked` | Yes (CLI vs app surface) | [Below](#st-26-standalone-read-only-archive-verification-scrub-from-receipts) |
 | ST-27 | Capability B: Same-volume organization by atomic move (Organize) | `parked` | Yes (approve `ADR-013` and Q1 to Q6) | [capability-b-same-volume-organize.md](stories/capability-b-same-volume-organize.md) |
+| ST-28 | Duplicate logic audit follow-ups (bug fixes and consolidation) | `open` | Yes (priority slice and 3 API decisions) | [Below](#st-28-duplicate-logic-audit-follow-ups) |
 | ST-15 | GitHub Actions public release pipeline | `done` | No | [Below](#completed-stories) |
 | ST-17 | GitHub Actions CI and E2E test pipeline | `parked` | No (solo dev; revisit for PRs) | [Below](#st-17-github-actions-ci-and-e2e-test-pipeline) |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No | [Below](#completed-stories) |
@@ -141,6 +142,28 @@ Use a local plist cache in Application Support validated against `_ingest_receip
 
 **Next step:**
 Align sibling `fyluro-site` (`content/docs/`) docs when ready.
+
+---
+
+### ST-28. Duplicate logic audit follow-ups
+
+- **Status:** `open` (added 2026-12-29; not started)
+- **Type:** Bug fixes and refactoring (`ADR-009` compliant)
+- **Spec / Invariants:** I-1, I-2, I-5, I-6, I-9, `ADR-005`, `ADR-009`, `ADR-012`
+- **Detail file:** [duplicate-logic-audit-2026-12-29.md](../audits/duplicate-logic-audit-2026-12-29.md)
+
+**Goal:**
+Fix the 10 active bugs and divergences found in the 2026-12-29 duplicate logic review.
+Consolidate repeated logic across `FyluroCore`, `FyluroEngine`, `fyluro`, `fyluroLauncher`, `scripts/`, and `Tests/` in 7 vertical slices.
+
+**Open decisions:**
+1. **Priority order:** Start with Slice 1 (active bug fixes) first, or pick a different slice?
+2. **Unused `ImportPathScheme` API:** Remove `pathPrefixComponents`, `chronologicalComponents`, and `compressionDirectoryName`, or delegate them to `FolderTemplate`?
+3. **Date range rule:** Should Setup preview and receipt summaries both drop undated files, or both fall back to `mtime`?
+4. **Built-in presets:** Should `"Camera First (Day)"` move into `FolderTemplate.builtInPresets`, or stay app-only?
+
+**Next step:**
+Confirm the open decisions above. Then execute Slice 1 (`fix:` commits only, separate from `refactor:` commits).
 
 ---
 

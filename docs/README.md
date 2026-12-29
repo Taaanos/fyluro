@@ -22,6 +22,7 @@ This folder holds the product spec, guides, decisions, test plans, and work trac
 | [audits/performance-audit-2026-07-16.md](audits/performance-audit-2026-07-16.md) | Performance audit of the scan and plan phase. |
 | [audits/performance-audit-2026-07-16-part2.md](audits/performance-audit-2026-07-16-part2.md) | Performance audit of copy, verify, commit, receipts, and UI. |
 | [audits/safety-and-optimization-suggestions-2026-12-27.md](audits/safety-and-optimization-suggestions-2026-12-27.md) | Unverified safety and optimization suggestions for review before changes. |
+| [audits/duplicate-logic-audit-2026-12-29.md](audits/duplicate-logic-audit-2026-12-29.md) | Duplicate logic audit across source, scripts, and tests (`ST-28`). |
 
 ## Work tracking
 

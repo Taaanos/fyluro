@@ -49,6 +49,7 @@ See [stories.md](stories.md) for parked ideas, backlog links, and closed stories
 | ST-25 | Live-hash pre-copy duplicate skip (incremental ingest) | `done` | No |
 | ST-15 | GitHub Actions public release pipeline | `done` | No |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No |
+| ST-28 | Duplicate logic audit follow-ups (bug fixes and consolidation) | `open` | Yes (see [stories.md](stories.md#st-28-duplicate-logic-audit-follow-ups)) |
 
 ## How to add or update work
 
