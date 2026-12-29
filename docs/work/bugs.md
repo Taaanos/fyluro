@@ -12,7 +12,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `accepted`, `fixed`
 | ID | Issue | Status | Found |
 | --- | --- | --- | --- |
 | KI-5 | Stop Import is slow during the scan | `fixed` | 2026-10-04 |
-| KI-6 | One inventory row can cover files with different camera model codes | `open` | 2026-10-05 |
+| KI-6 | One inventory row can cover files with different camera model codes | `fixed` | 2026-10-05 |
 | KI-15 | Film Mode temp name exceeds 255 bytes on long filenames | `fixed` | 2026-10-04 |
 | KI-16 | Commit aborts when destination path uses `/private/var` or `/private/tmp` | `fixed` | 2026-12-20 |
 | KI-7 | The app does not detect a card that the user inserts after it opens | `fixed` | 2026-10-05 |
@@ -32,27 +32,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `accepted`, `fixed`
 
 ## Open bugs
 
-### KI-6. One inventory row can cover files with different camera model codes
-
-- **Status:** `open`
-- **Found:** 2026-10-05 (during UI-S5)
-- **Spec / Invariants:** ROL-6 Section 6
-- **Code:** `Sources/FyluroCore/SourceScanner.swift`, `Sources/FyluroCore/CameraLabeler.swift`
-
-**Problem:**
-The scan inventory counts files by folder name. Different model codes can give one folder name.
-In the test card, `iPhone 15 Pro` (photos) and `Apple iPhone 15 Pro 13mm` (one video) both give `iphone-15-pro`.
-The row keeps only the first model code it sees.
-The camera catalog matches the exact model code (spec Section 6).
-A name for one code does not apply to the files of the other code.
-So the Settings list "On the Current Card" can show the unusual code and not the common one.
-The user then cannot name the hidden code.
-The import itself places each file by its own model code, so the library is correct.
-
-**History and next step:**
-An attempt to list every code was reverted on 2026-10-05 because it touched `CameraLabeler.swift`.
-The owner did not want that risk and is thinking about removing the camera label feature.
-Decide whether to fix the scan (count each model code first, then group) or remove camera labels.
+None.
 
 ---
 
@@ -93,6 +73,20 @@ The library keeps the file, so I-2 and I-7 hold. The record of what is in the li
 ---
 
 ## Fixed bugs
+
+### KI-6. One inventory row can cover files with different camera model codes
+
+- **Status:** `fixed` (2026-12-29)
+- **Spec / Invariants:** ROL-6 Section 6, `ADR-007`
+- **Code:** `Sources/FyluroCore/CameraLabeler.swift`, `Sources/fyluroLauncher/LauncherSourceScanning.swift`, `Sources/fyluroLauncher/LauncherCameraCatalogStore.swift`, `Sources/fyluroLauncher/LauncherSetupViews.swift`
+- **Tests:** `Tests/fyluroTests/CameraLabelerTests.swift`, `Tests/fyluroTests/SourceScannerTests.swift`, `Tests/fyluroLauncherTests/LauncherCameraCatalogStoreTests.swift`
+
+**What was fixed:**
+`CameraDistributionEntry` and `LauncherSourceCameraSummary` now track every distinct normalized raw model code in `rawModelCodes`, ordered by file count descending then first-seen order.
+`rawModelCode` returns the most common code (`rawModelCodes.first`).
+Settings > Camera Labels ("On the Current Card") now lists every code on the card so users can name each one or map them to a shared folder (`ADR-007`).
+Setup "Camera Inventory" checks all codes in a row when matching active catalog labels and displays the most common code when unmapped.
+File placement and receipts do not change.
 
 ### KI-15. Film Mode temp name exceeds 255 bytes on long filenames
 

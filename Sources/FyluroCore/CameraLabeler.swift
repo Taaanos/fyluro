@@ -17,15 +17,32 @@ public struct CameraInference: Equatable, Sendable {
 public struct CameraDistributionEntry: Equatable, Sendable {
     public let cameraLabel: String
     public let fileCount: Int
-    /// First raw model string (as the camera wrote it) seen for this label,
-    /// so the app can offer to name the camera. `nil` for `unknown-camera`,
-    /// audio, and the live-progress path, which doesn't track it.
-    public let rawModelCode: String?
+    /// Distinct raw model strings (as cameras wrote them) seen for this label,
+    /// deduplicated by catalog key (`CameraCatalogCodeNormalization`) and ordered
+    /// by file count descending, then first-seen order. Empty for `unknown-camera`,
+    /// `audio`, and the live-progress path.
+    public let rawModelCodes: [String]
 
-    public init(cameraLabel: String, fileCount: Int, rawModelCode: String? = nil) {
+    /// Most common raw model string seen for this label (`rawModelCodes.first`).
+    public var rawModelCode: String? {
+        rawModelCodes.first
+    }
+
+    public init(
+        cameraLabel: String,
+        fileCount: Int,
+        rawModelCode: String? = nil,
+        rawModelCodes: [String]? = nil
+    ) {
         self.cameraLabel = cameraLabel
         self.fileCount = fileCount
-        self.rawModelCode = rawModelCode
+        if let rawModelCodes {
+            self.rawModelCodes = rawModelCodes
+        } else if let rawModelCode {
+            self.rawModelCodes = [rawModelCode]
+        } else {
+            self.rawModelCodes = []
+        }
     }
 }
 
@@ -105,39 +122,67 @@ public struct CameraLabeler {
         Self.assessment(from: candidates.map(infer(for:)))
     }
 
+    private struct RawModelCodeBucket {
+        let rawModel: String
+        var count: Int
+        let firstSeenIndex: Int
+    }
+
     /// Single place that turns per-file inferences into the card inventory,
     /// shared by the scan summary and ingest preparation so they can't drift.
     static func assessment(from inferences: [CameraInference]) -> CameraCardAssessment {
         var counts: [String: Int] = [:]
-        var rawModelByLabel: [String: String] = [:]
-        for inference in inferences {
+        var rawModelBucketsByLabel: [String: [String: RawModelCodeBucket]] = [:]
+        for (index, inference) in inferences.enumerated() {
             counts[inference.cameraLabel, default: 0] += 1
 
             guard inference.cameraLabel != unknownLabel,
                   inference.cameraLabel != audioLabel,
-                  rawModelByLabel[inference.cameraLabel] == nil,
                   let rawModel = inference.model?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawModel.isEmpty
             else {
                 continue
             }
-            rawModelByLabel[inference.cameraLabel] = rawModel
+            let normalizedKey = CameraCatalogCodeNormalization.normalize(rawModel)
+            if var existing = rawModelBucketsByLabel[inference.cameraLabel]?[normalizedKey] {
+                existing.count += 1
+                rawModelBucketsByLabel[inference.cameraLabel]?[normalizedKey] = existing
+            } else {
+                rawModelBucketsByLabel[inference.cameraLabel, default: [:]][normalizedKey] = RawModelCodeBucket(
+                    rawModel: rawModel,
+                    count: 1,
+                    firstSeenIndex: index
+                )
+            }
+        }
+
+        let rawModelsByLabel = rawModelBucketsByLabel.mapValues { buckets in
+            buckets.values.sorted { lhs, rhs in
+                if lhs.count != rhs.count {
+                    return lhs.count > rhs.count
+                }
+                return lhs.firstSeenIndex < rhs.firstSeenIndex
+            }.map(\.rawModel)
         }
 
         return Self.assessment(
             counts: counts,
-            rawModelByLabel: rawModelByLabel,
+            rawModelsByLabel: rawModelsByLabel,
             totalCandidates: inferences.count
         )
     }
 
     static func assessment(
         counts: [String: Int],
-        rawModelByLabel: [String: String] = [:],
+        rawModelsByLabel: [String: [String]] = [:],
         totalCandidates: Int
     ) -> CameraCardAssessment {
         let distribution = counts.map { label, count in
-            CameraDistributionEntry(cameraLabel: label, fileCount: count, rawModelCode: rawModelByLabel[label])
+            CameraDistributionEntry(
+                cameraLabel: label,
+                fileCount: count,
+                rawModelCodes: rawModelsByLabel[label] ?? []
+            )
         }.sorted { lhs, rhs in
             if lhs.fileCount != rhs.fileCount {
                 return lhs.fileCount > rhs.fileCount

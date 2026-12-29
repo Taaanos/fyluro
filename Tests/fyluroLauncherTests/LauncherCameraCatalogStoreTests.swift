@@ -68,6 +68,29 @@ final class LauncherCameraCatalogStoreTests: XCTestCase {
         XCTAssertEqual(store.revision, 0)
         XCTAssertTrue(store.saveError?.contains("disk full") == true)
     }
+
+    func testUpdateDetectedCamerasIncludesEveryDistinctCodeInMultiCodeRow() {
+        let memory = InMemoryCatalogRemembering(.missing)
+        let store = LauncherCameraCatalogStore(remembering: memory, preference: InMemoryCameraLabelsPreference(isEnabled: true))
+
+        store.updateDetectedCameras(from: [
+            LauncherSourceCameraSummary(
+                label: "iphone-15-pro",
+                fileCount: 6,
+                rawModelCodes: ["iPhone 15 Pro", "Apple iPhone 15 Pro 13mm"]
+            ),
+        ])
+
+        XCTAssertEqual(store.detectedCameras.map(\.rawModelCode), ["iPhone 15 Pro", "Apple iPhone 15 Pro 13mm"])
+        XCTAssertEqual(store.unmappedDetectedCameras.map(\.rawModelCode), ["iPhone 15 Pro", "Apple iPhone 15 Pro 13mm"])
+
+        XCTAssertTrue(store.save(code: "iPhone 15 Pro", name: "My iPhone"))
+        XCTAssertEqual(store.unmappedDetectedCameras.map(\.rawModelCode), ["Apple iPhone 15 Pro 13mm"])
+        XCTAssertEqual(
+            store.codesSharingFolder(code: "Apple iPhone 15 Pro 13mm", name: "My iPhone"),
+            ["IPHONE 15 PRO"]
+        )
+    }
 }
 
 final class LauncherCameraCatalogFileStoreTests: XCTestCase {
@@ -215,5 +238,58 @@ final class LauncherCameraInventoryRowPresentationTests: XCTestCase {
         let row = LauncherCameraInventoryRowPresentation.make(for: entry, catalogStore: store)
 
         XCTAssertEqual(row, LauncherCameraInventoryRowPresentation(primary: "Unknown camera", folderSuffix: nil))
+    }
+
+    func testMultiCodeUnmappedRowShowsMostCommonRawCode() {
+        let store = LauncherCameraCatalogStore(
+            remembering: InMemoryCatalogRemembering(.missing),
+            preference: InMemoryCameraLabelsPreference(isEnabled: false)
+        )
+        let entry = LauncherSourceCameraSummary(
+            label: "iphone-15-pro",
+            fileCount: 5,
+            rawModelCodes: ["iPhone 15 Pro", "Apple iPhone 15 Pro 13mm"]
+        )
+
+        let row = LauncherCameraInventoryRowPresentation.make(for: entry, catalogStore: store)
+
+        XCTAssertEqual(row, LauncherCameraInventoryRowPresentation(primary: "iPhone 15 Pro", folderSuffix: nil))
+    }
+
+    func testMultiCodeRowMatchesCatalogLabelOnSecondaryCode() {
+        let store = LauncherCameraCatalogStore(
+            remembering: InMemoryCatalogRemembering(.loaded([
+                "APPLE IPHONE 15 PRO 13MM": "iPhone 15 Pro",
+            ])),
+            preference: InMemoryCameraLabelsPreference(isEnabled: true)
+        )
+        let entry = LauncherSourceCameraSummary(
+            label: "iphone-15-pro",
+            fileCount: 5,
+            rawModelCodes: ["iPhone 15 Pro", "Apple iPhone 15 Pro 13mm"]
+        )
+
+        let row = LauncherCameraInventoryRowPresentation.make(for: entry, catalogStore: store)
+
+        XCTAssertEqual(row, LauncherCameraInventoryRowPresentation(primary: "Apple iPhone 15 Pro 13mm", folderSuffix: "iphone-15-pro"))
+    }
+
+    func testMultiCodeRowWithSharedCatalogLabelShowsMostCommonCodeAndFolder() {
+        let store = LauncherCameraCatalogStore(
+            remembering: InMemoryCatalogRemembering(.loaded([
+                "IPHONE 15 PRO": "My iPhone",
+                "APPLE IPHONE 15 PRO 13MM": "My iPhone",
+            ])),
+            preference: InMemoryCameraLabelsPreference(isEnabled: true)
+        )
+        let entry = LauncherSourceCameraSummary(
+            label: "my-iphone",
+            fileCount: 5,
+            rawModelCodes: ["iPhone 15 Pro", "Apple iPhone 15 Pro 13mm"]
+        )
+
+        let row = LauncherCameraInventoryRowPresentation.make(for: entry, catalogStore: store)
+
+        XCTAssertEqual(row, LauncherCameraInventoryRowPresentation(primary: "iPhone 15 Pro", folderSuffix: "my-iphone"))
     }
 }

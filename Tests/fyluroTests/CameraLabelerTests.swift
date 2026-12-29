@@ -208,6 +208,175 @@ final class CameraLabelerTests: XCTestCase {
         }
     }
 
+    func testDistributionEntryDefaultsToEmptyRawModelCodes() {
+        let entry = CameraDistributionEntry(cameraLabel: "eos-r5", fileCount: 3)
+        XCTAssertNil(entry.rawModelCode)
+        XCTAssertEqual(entry.rawModelCodes, [])
+    }
+
+    func testAssessCardListsEveryDistinctRawModelCodeOrderedByCountThenFirstSeen() {
+        func candidate(_ name: String, model: String?, mediaType: MediaType = .photo) -> MediaCandidate {
+            let base = Date(timeIntervalSince1970: 1_700_000_000)
+            switch mediaType {
+            case .photo:
+                return MediaCandidate(
+                    absolutePath: "/source/DCIM/\(name)",
+                    relativePath: "DCIM/\(name)",
+                    mediaType: .photo,
+                    sizeBytes: 10,
+                    mtime: base,
+                    photoMetadata: PhotoMetadata(
+                        captureDateTime: base,
+                        captureDateSource: .dateTimeOriginal,
+                        cameraMake: "Apple",
+                        cameraModel: model,
+                        cameraSerial: nil
+                    )
+                )
+            case .video:
+                return MediaCandidate(
+                    absolutePath: "/source/DCIM/\(name)",
+                    relativePath: "DCIM/\(name)",
+                    mediaType: .video,
+                    sizeBytes: 10,
+                    mtime: base,
+                    videoMetadata: VideoMetadata(
+                        captureDateTime: base,
+                        captureDateSource: .creationTime,
+                        usedFallback: false,
+                        cameraMake: "Apple",
+                        cameraModel: model,
+                        cameraSerial: nil
+                    )
+                )
+            case .audio:
+                return MediaCandidate(
+                    absolutePath: "/source/DCIM/\(name)",
+                    relativePath: "DCIM/\(name)",
+                    mediaType: .audio,
+                    sizeBytes: 10,
+                    mtime: base,
+                    audioMetadata: AudioMetadata(
+                        captureDateTime: base,
+                        captureDateSource: .creationTime,
+                        usedFallback: false
+                    )
+                )
+            }
+        }
+
+        // Put the unusual video model before the common photo model so count ordering is proven.
+        let assessment = CameraLabeler().assessCard(candidates: [
+            candidate("V1.MOV", model: "Apple iPhone 15 Pro 13mm", mediaType: .video),
+            candidate("P1.HEIC", model: "iPhone 15 Pro"),
+            candidate("P2.HEIC", model: "iPhone 15 Pro"),
+            candidate("P3.HEIC", model: "iPhone 15 Pro"),
+            candidate("P4.HEIC", model: " iphone 15 pro "),
+        ])
+
+        XCTAssertEqual(assessment.distribution.count, 1)
+        let entry = assessment.distribution[0]
+        XCTAssertEqual(entry.cameraLabel, "iphone-15-pro")
+        XCTAssertEqual(entry.fileCount, 5)
+        XCTAssertEqual(entry.rawModelCodes, ["iPhone 15 Pro", "Apple iPhone 15 Pro 13mm"])
+        XCTAssertEqual(entry.rawModelCode, "iPhone 15 Pro")
+    }
+
+    func testAssessCardRawModelCodesPropertyInvariantsWithFixedSeed() {
+        struct SeededLCG {
+            var state: UInt64
+            mutating func next() -> Int {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                return Int((state >> 33) & 0x7FFF_FFFF)
+            }
+        }
+
+        let models: [String?] = [
+            "iPhone 15 Pro",
+            "Apple iPhone 15 Pro 13mm",
+            " iphone 15 pro ",
+            "APPLE IPHONE 15 PRO 24MM",
+            "DJI Mini4 Pro",
+            "Mini4 Pro",
+            "ILCE-7M4",
+            "ILCE 7M4",
+            "",
+            "   ",
+            nil,
+        ]
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        var rng = SeededLCG(state: 0x5EED_CAFE_0006)
+        let labeler = CameraLabeler()
+
+        for trial in 0..<25 {
+            let count = 1 + (rng.next() % 30)
+            var candidates: [MediaCandidate] = []
+            candidates.reserveCapacity(count)
+
+            for index in 0..<count {
+                let kindRoll = rng.next() % 10
+                let model = models[rng.next() % models.count]
+                if kindRoll == 0 {
+                    candidates.append(MediaCandidate(
+                        absolutePath: "/source/T\(trial)/A\(index).M4A",
+                        relativePath: "T\(trial)/A\(index).M4A",
+                        mediaType: .audio,
+                        sizeBytes: 10,
+                        mtime: base,
+                        audioMetadata: AudioMetadata(captureDateTime: base, captureDateSource: .creationTime, usedFallback: false)
+                    ))
+                } else if kindRoll < 5 {
+                    candidates.append(MediaCandidate(
+                        absolutePath: "/source/T\(trial)/V\(index).MOV",
+                        relativePath: "T\(trial)/V\(index).MOV",
+                        mediaType: .video,
+                        sizeBytes: 10,
+                        mtime: base,
+                        videoMetadata: VideoMetadata(captureDateTime: base, captureDateSource: .creationTime, usedFallback: false, cameraMake: nil, cameraModel: model, cameraSerial: nil)
+                    ))
+                } else {
+                    candidates.append(MediaCandidate(
+                        absolutePath: "/source/T\(trial)/P\(index).JPG",
+                        relativePath: "T\(trial)/P\(index).JPG",
+                        mediaType: .photo,
+                        sizeBytes: 10,
+                        mtime: base,
+                        photoMetadata: PhotoMetadata(captureDateTime: base, captureDateSource: .dateTimeOriginal, cameraMake: nil, cameraModel: model, cameraSerial: nil)
+                    ))
+                }
+            }
+
+            let inferences = candidates.map(labeler.infer(for:))
+            let assessment = CameraLabeler.assessment(from: inferences)
+            let byLabel = Dictionary(uniqueKeysWithValues: assessment.distribution.map { ($0.cameraLabel, $0) })
+
+            XCTAssertEqual(assessment.distribution.map(\.fileCount).reduce(0, +), count)
+
+            for entry in assessment.distribution {
+                XCTAssertEqual(entry.rawModelCode, entry.rawModelCodes.first)
+                if entry.cameraLabel == CameraLabeler.unknownLabel || entry.cameraLabel == CameraLabeler.audioLabel {
+                    XCTAssertEqual(entry.rawModelCodes, [])
+                    continue
+                }
+                let normalizedKeys = entry.rawModelCodes.map(CameraCatalogCodeNormalization.normalize)
+                XCTAssertEqual(Set(normalizedKeys).count, normalizedKeys.count)
+            }
+
+            for inference in inferences {
+                guard inference.cameraLabel != CameraLabeler.unknownLabel,
+                      inference.cameraLabel != CameraLabeler.audioLabel,
+                      let rawModel = inference.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawModel.isEmpty
+                else {
+                    continue
+                }
+                let expectedKey = CameraCatalogCodeNormalization.normalize(rawModel)
+                let entryKeys = (byLabel[inference.cameraLabel]?.rawModelCodes ?? []).map(CameraCatalogCodeNormalization.normalize)
+                XCTAssertTrue(entryKeys.contains(expectedKey), "Missing \(expectedKey) in \(inference.cameraLabel)")
+            }
+        }
+    }
+
     func testISO8601FormattedOutputMatchesISO8601DateFormatter() {
         let sample = Date(timeIntervalSince1970: 1_700_000_000)
         let formatter = ISO8601DateFormatter()

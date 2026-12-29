@@ -430,6 +430,7 @@ final class SourceScannerTests: XCTestCase {
         XCTAssertEqual(sharedEntry.fileCount, 2)
         // IMG_A.JPG sorts before IMG_Z.JPG.
         XCTAssertEqual(sharedEntry.rawModelCode, "ILCE 7M4")
+        XCTAssertEqual(sharedEntry.rawModelCodes, ["ILCE 7M4", "ILCE-7M4"])
     }
 
     func testScanVideoSidecarFallbackListsDirectoryOnceAcrossMultipleClips() throws {

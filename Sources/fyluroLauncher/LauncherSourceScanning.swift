@@ -173,7 +173,7 @@ struct LauncherSourceScopeSummary: Equatable {
             LauncherSourceCameraSummary(
                 label: entry.cameraLabel,
                 fileCount: entry.fileCount,
-                rawModelCode: entry.rawModelCode
+                rawModelCodes: entry.rawModelCodes
             )
         }
     }
@@ -192,12 +192,27 @@ struct LauncherSourceScopeSummary: Equatable {
 struct LauncherSourceCameraSummary: Equatable, Identifiable {
     let label: String
     let fileCount: Int
-    let rawModelCode: String?
+    let rawModelCodes: [String]
 
-    init(label: String, fileCount: Int, rawModelCode: String? = nil) {
+    var rawModelCode: String? {
+        rawModelCodes.first
+    }
+
+    init(
+        label: String,
+        fileCount: Int,
+        rawModelCode: String? = nil,
+        rawModelCodes: [String]? = nil
+    ) {
         self.label = label
         self.fileCount = fileCount
-        self.rawModelCode = rawModelCode
+        if let rawModelCodes {
+            self.rawModelCodes = rawModelCodes
+        } else if let rawModelCode {
+            self.rawModelCodes = [rawModelCode]
+        } else {
+            self.rawModelCodes = []
+        }
     }
 
     var id: String { label }

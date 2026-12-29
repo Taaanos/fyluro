@@ -536,15 +536,14 @@ struct LauncherCameraInventoryRowPresentation: Equatable {
         for entry: LauncherSourceCameraSummary,
         catalogStore: LauncherCameraCatalogStore
     ) -> LauncherCameraInventoryRowPresentation {
-        guard let code = entry.rawModelCode else {
-            return LauncherCameraInventoryRowPresentation(primary: entry.displayLabel, folderSuffix: nil)
+        for code in entry.rawModelCodes {
+            if let name = catalogStore.name(forCode: code),
+               let folder = catalogStore.folderLabel(forName: name),
+               folder == entry.label {
+                return LauncherCameraInventoryRowPresentation(primary: code, folderSuffix: folder)
+            }
         }
-        if let name = catalogStore.name(forCode: code),
-           let folder = catalogStore.folderLabel(forName: name),
-           folder == entry.label {
-            return LauncherCameraInventoryRowPresentation(primary: code, folderSuffix: folder)
-        }
-        if CameraLabeler.folderLabel(forCatalogName: code) == entry.label {
+        for code in entry.rawModelCodes where CameraLabeler.folderLabel(forCatalogName: code) == entry.label {
             return LauncherCameraInventoryRowPresentation(primary: code, folderSuffix: nil)
         }
         return LauncherCameraInventoryRowPresentation(primary: entry.displayLabel, folderSuffix: nil)
