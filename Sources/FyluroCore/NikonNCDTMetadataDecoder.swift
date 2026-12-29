@@ -22,7 +22,7 @@ struct NikonNCDTMetadataDecoder {
     }
 
     private static func parseNCTG(_ data: Data) -> (make: String?, model: String?, serial: String?) {
-        let bytes = data.startIndex == 0 ? data : Data(data)
+        let bytes = BinaryReader.rebased(data)
         var make: String?
         var model: String?
         var serial: String?
@@ -31,10 +31,14 @@ struct NikonNCDTMetadataDecoder {
 
         while bytes.count - offset >= 8, records < maxRecords {
             records += 1
-            let tag = UInt32(bytes[offset]) << 24 | UInt32(bytes[offset + 1]) << 16
-                | UInt32(bytes[offset + 2]) << 8 | UInt32(bytes[offset + 3])
-            let format = Int(bytes[offset + 4]) << 8 | Int(bytes[offset + 5])
-            let count = Int(bytes[offset + 6]) << 8 | Int(bytes[offset + 7])
+            guard let tag = BinaryReader.readUInt32BE(bytes, at: offset),
+                  let rawFormat = BinaryReader.readUInt16BE(bytes, at: offset + 4),
+                  let rawCount = BinaryReader.readUInt16BE(bytes, at: offset + 6)
+            else {
+                break
+            }
+            let format = Int(rawFormat)
+            let count = Int(rawCount)
             offset += 8
 
             // Same stop rule as exiftool: an unknown format code means we've
@@ -49,9 +53,9 @@ struct NikonNCDTMetadataDecoder {
 
             if format == asciiFormat, size > 0 {
                 switch tag {
-                case tagMake: make = make ?? asciiValue(bytes, offset, size)
-                case tagModel: model = model ?? asciiValue(bytes, offset, size)
-                case tagBodySerial: serial = serial ?? asciiValue(bytes, offset, size)
+                case tagMake: make = make ?? BinaryStringDecoder.nulTerminatedUTF8(bytes, at: offset, length: size)
+                case tagModel: model = model ?? BinaryStringDecoder.nulTerminatedUTF8(bytes, at: offset, length: size)
+                case tagBodySerial: serial = serial ?? BinaryStringDecoder.nulTerminatedUTF8(bytes, at: offset, length: size)
                 default: break
                 }
             }
@@ -63,12 +67,5 @@ struct NikonNCDTMetadataDecoder {
         }
 
         return (make: make, model: model, serial: serial)
-    }
-
-    private static func asciiValue(_ bytes: Data, _ offset: Int, _ size: Int) -> String? {
-        let raw = bytes.subdata(in: offset..<(offset + size))
-        let trimmed = String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

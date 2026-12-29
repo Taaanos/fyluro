@@ -23,10 +23,10 @@ struct GoProGPMFMetadataDecoder {
                 return
             }
             if model == nil, key == Self.modelKey {
-                model = string(from: entryPayload)
+                model = BinaryStringDecoder.nulTerminatedUTF8(entryPayload)
             }
             if serial == nil, key == Self.serialKey {
-                serial = string(from: entryPayload)
+                serial = BinaryStringDecoder.nulTerminatedUTF8(entryPayload)
             }
         }
 
@@ -46,7 +46,10 @@ struct GoProGPMFMetadataDecoder {
             let key = String(decoding: data[offset..<(offset + 4)], as: UTF8.self)
             let type = data[offset + 4]
             let elementSize = Int(data[offset + 5])
-            let count = Int(data[offset + 6]) << 8 | Int(data[offset + 7])
+            guard let rawCount = BinaryReader.readUInt16BE(data, at: offset - data.startIndex + 6) else {
+                break
+            }
+            let count = Int(rawCount)
             let payloadLength = elementSize * count
 
             let payloadStart = offset + Self.headerLength
@@ -65,12 +68,5 @@ struct GoProGPMFMetadataDecoder {
             let paddedLength = ((payloadLength + 3) / 4) * 4
             offset = payloadStart + paddedLength
         }
-    }
-
-    private func string(from data: Data) -> String? {
-        let terminatorIndex = data.firstIndex(of: 0) ?? data.endIndex
-        let trimmed = String(decoding: data[data.startIndex..<terminatorIndex], as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

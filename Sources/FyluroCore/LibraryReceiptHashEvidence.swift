@@ -83,11 +83,10 @@ public enum LibraryReceiptHashParser: Sendable {
 
     private static let fileCommittedMarker = Data("FILE_COMMITTED".utf8)
     private static let duplicateSkippedMarker = Data("DUPLICATE_SKIPPED".utf8)
-    private static let posixLocale = Locale(identifier: "en_US_POSIX")
 
     public static func normalizedRelativeLibraryPath(_ rawRelativePath: String) -> String {
         let trimmed = rawRelativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return normalizeComponent(trimmed)
+        return LibraryPathNormalizer.normalizedComponent(trimmed)
     }
 
     public static func normalizedRelativeLibraryPath(directoryComponents: [String], filename: String) -> String {
@@ -98,60 +97,25 @@ public enum LibraryReceiptHashParser: Sendable {
     public static func relativeLibraryPath(finalPath: String, destinationRoot: String) -> String? {
         let trimmedFinal = finalPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedRoot = destinationRoot.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedFinal.isEmpty, !trimmedRoot.isEmpty else {
+        guard !trimmedFinal.isEmpty, !trimmedRoot.isEmpty,
+              let relative = LibraryPathNormalizer.relativePath(of: trimmedFinal, under: trimmedRoot) else {
             return nil
         }
 
-        let finalComponents = strippingPrivatePrefix(
-            URL(fileURLWithPath: trimmedFinal, isDirectory: false).standardized.pathComponents
-        )
-        let rootComponents = strippingPrivatePrefix(
-            URL(fileURLWithPath: trimmedRoot, isDirectory: true).standardized.pathComponents
-        )
-
-        guard !rootComponents.isEmpty, finalComponents.count > rootComponents.count else {
-            return nil
-        }
-
-        for index in 0..<rootComponents.count {
-            if normalizeComponent(finalComponents[index]) != normalizeComponent(rootComponents[index]) {
-                return nil
-            }
-        }
-
-        let relativeComponents = Array(finalComponents.dropFirst(rootComponents.count))
-        guard !relativeComponents.isEmpty else {
-            return nil
-        }
-        for component in relativeComponents {
-            if component.isEmpty || component == "." || component == ".." {
-                return nil
-            }
-        }
-
-        return normalizedRelativeLibraryPath(relativeComponents.joined(separator: "/"))
+        return normalizedRelativeLibraryPath(relative)
     }
 
     public static func parseSessionHeaderLine(_ lineData: Data) -> ReceiptSessionContext? {
-        let trimmed = trimTrailingLineEndings(lineData)
-        guard !trimmed.isEmpty,
-              let object = try? JSONSerialization.jsonObject(with: trimmed),
-              let dictionary = object as? [String: Any],
-              let eventType = dictionary["event_type"] as? String,
-              eventType == "SESSION_STARTED",
-              let sessionID = nonEmptyString(dictionary["session_id"]),
-              let timestampString = dictionary["timestamp"] as? String,
-              let startedAt = parseISO8601Timestamp(timestampString),
-              let data = dictionary["data"] as? [String: Any],
-              let destinationPath = nonEmptyString(data["destination"]),
-              let dryRun = strictBool(data["dry_run"]) else {
+        guard case .parsed(let envelope) = ReceiptJSONParsing.parseSessionStartedEnvelope(lineData),
+              let destinationPath = ReceiptJSONParsing.nonEmptyString(envelope.data["destination"]),
+              let dryRun = ReceiptJSONParsing.strictBool(envelope.data["dry_run"]) else {
             return nil
         }
 
-        let filmModeUsed = strictBool((data["film_mode"] as? [String: Any])?["used"]) ?? false
+        let filmModeUsed = ReceiptJSONParsing.strictBool((envelope.data["film_mode"] as? [String: Any])?["used"]) ?? false
         return ReceiptSessionContext(
-            sessionID: sessionID,
-            startedAt: startedAt,
+            sessionID: envelope.sessionID,
+            startedAt: envelope.startedAt,
             destinationPath: destinationPath,
             dryRun: dryRun,
             filmModeUsed: filmModeUsed
@@ -166,7 +130,7 @@ public enum LibraryReceiptHashParser: Sendable {
             return nil
         }
 
-        let trimmed = trimTrailingLineEndings(lineData)
+        let trimmed = ReceiptJSONParsing.trimTrailingLineEndings(lineData)
         guard !trimmed.isEmpty else {
             return nil
         }
@@ -185,7 +149,7 @@ public enum LibraryReceiptHashParser: Sendable {
 
         let recordedAt: Date
         if let timestampString = dictionary["timestamp"] as? String,
-           let parsedDate = parseISO8601Timestamp(timestampString) {
+           let parsedDate = ISO8601TimestampParser.parse(timestampString) {
             recordedAt = parsedDate
         } else {
             recordedAt = session.startedAt
@@ -194,7 +158,7 @@ public enum LibraryReceiptHashParser: Sendable {
         switch eventType {
         case LibraryReceiptFileHash.SourceEventType.fileCommitted.rawValue:
             guard (dictionary["phase"] as? String) == "commit",
-                  strictBool(data["executed"]) == true else {
+                  ReceiptJSONParsing.strictBool(data["executed"]) == true else {
                 return nil
             }
             let isCommitted: Bool
@@ -204,7 +168,7 @@ public enum LibraryReceiptHashParser: Sendable {
                 isCommitted = (data["status"] as? String) == "committed"
             }
             guard isCommitted,
-                  let finalPath = nonEmptyString(data["final_path"]),
+                  let finalPath = ReceiptJSONParsing.nonEmptyString(data["final_path"]),
                   let hash = normalizedSHA256Hex(data["hash_sha256_source"]) else {
                 return nil
             }
@@ -238,8 +202,8 @@ public enum LibraryReceiptHashParser: Sendable {
             guard let hash = normalizedSHA256Hex(data["hash_sha256_source"]) else {
                 return nil
             }
-            guard let targetPath = nonEmptyString(data["duplicate_of_path"])
-                ?? nonEmptyString(data["final_path"]) else {
+            guard let targetPath = ReceiptJSONParsing.nonEmptyString(data["duplicate_of_path"])
+                ?? ReceiptJSONParsing.nonEmptyString(data["final_path"]) else {
                 return nil
             }
             guard let relativePath = relativeLibraryPath(
@@ -288,28 +252,6 @@ public enum LibraryReceiptHashParser: Sendable {
         return candidate.sessionID >= existing.sessionID ? candidate : existing
     }
 
-    private static func strippingPrivatePrefix(_ components: [String]) -> [String] {
-        // KI-16: macOS Foundation strips /private inconsistently between /var and /private/var.
-        if components.count >= 2, components[0] == "/", components[1] == "private" {
-            return ["/"] + Array(components.dropFirst(2))
-        }
-        return components
-    }
-
-    private static func normalizeComponent(_ value: String) -> String {
-        value
-            .precomposedStringWithCanonicalMapping
-            .folding(options: [.caseInsensitive], locale: posixLocale)
-    }
-
-    private static func nonEmptyString(_ value: Any?) -> String? {
-        guard let string = value as? String else {
-            return nil
-        }
-        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : string
-    }
-
     private static func normalizedSHA256Hex(_ value: Any?) -> String? {
         guard let raw = value as? String else {
             return nil
@@ -327,41 +269,5 @@ public enum LibraryReceiptHashParser: Sendable {
             }
         }
         return raw.lowercased()
-    }
-
-    private static func trimTrailingLineEndings(_ data: Data) -> Data {
-        var endIndex = data.endIndex
-        while endIndex > data.startIndex {
-            let previousIndex = data.index(before: endIndex)
-            let byte = data[previousIndex]
-            if byte == 0x0A || byte == 0x0D {
-                endIndex = previousIndex
-            } else {
-                break
-            }
-        }
-        return data[data.startIndex..<endIndex]
-    }
-
-    private static func parseISO8601Timestamp(_ raw: String) -> Date? {
-        let fractionalFormatter = ISO8601DateFormatter()
-        fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractionalFormatter.date(from: raw) {
-            return date
-        }
-
-        let standardFormatter = ISO8601DateFormatter()
-        standardFormatter.formatOptions = [.withInternetDateTime]
-        return standardFormatter.date(from: raw)
-    }
-
-    private static func strictBool(_ value: Any?) -> Bool? {
-        guard let number = value as? NSNumber else {
-            return nil
-        }
-        guard CFGetTypeID(number) == CFBooleanGetTypeID() else {
-            return nil
-        }
-        return number.boolValue
     }
 }

@@ -250,21 +250,30 @@ struct CameraIdentityResolver {
             return false
         }
 
-        return isOpaqueModelCode(primaryModel) && !isOpaqueModelCode(supplementalModel)
+        return Self.isOpaqueModelCode(primaryModel) && !Self.isOpaqueModelCode(supplementalModel)
     }
 
-    private func isOpaqueModelCode(_ value: String) -> Bool {
-        let compact = value.replacingOccurrences(
-            of: #"[^A-Za-z0-9]"#,
-            with: "",
-            options: [.regularExpression]
-        )
-        guard !compact.isEmpty else {
-            return false
+    /// Matches compact alphanumeric model codes shaped like `^[A-Za-z]{2,}[0-9]{3,}$`
+    /// after stripping non-alphanumeric separators, without regex allocation.
+    static func isOpaqueModelCode(_ value: String) -> Bool {
+        var letterCount = 0
+        var digitCount = 0
+        for byte in value.utf8 {
+            let isLetter = (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
+            let isDigit = byte >= 0x30 && byte <= 0x39
+            if isLetter {
+                if digitCount > 0 {
+                    return false
+                }
+                letterCount += 1
+            } else if isDigit {
+                if letterCount < 2 {
+                    return false
+                }
+                digitCount += 1
+            }
         }
-
-        let range = NSRange(compact.startIndex..., in: compact)
-        return Self.opaqueModelCodeRegex.firstMatch(in: compact, range: range) != nil
+        return letterCount >= 2 && digitCount >= 3
     }
 
     private func normalize(_ value: String?) -> String? {
@@ -276,8 +285,4 @@ struct CameraIdentityResolver {
 
         return trimmed
     }
-
-    private static let opaqueModelCodeRegex = try! NSRegularExpression(
-        pattern: #"^[A-Za-z]{2,}[0-9]{3,}$"#
-    )
 }

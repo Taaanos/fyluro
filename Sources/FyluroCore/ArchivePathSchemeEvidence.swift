@@ -115,47 +115,25 @@ public enum PathSchemePreflightNotice: Equatable, Sendable {
 
 public enum ReceiptPathSchemeParser {
     public static func parseHeaderLine(_ lineData: Data) -> ReceiptHeaderParseResult {
-        let trimmed = trimTrailingLineEndings(lineData)
-        guard !trimmed.isEmpty else {
-            return .unreadable(reason: "empty receipt header")
+        let envelope: ReceiptJSONParsing.SessionStartedEnvelope
+        switch ReceiptJSONParsing.parseSessionStartedEnvelope(lineData) {
+        case .parsed(let parsed):
+            envelope = parsed
+        case .unreadable(let reason):
+            return .unreadable(reason: reason)
         }
 
-        guard let object = try? JSONSerialization.jsonObject(with: trimmed),
-              let dictionary = object as? [String: Any] else {
-            return .unreadable(reason: "invalid JSON in receipt header")
-        }
-
-        guard let eventType = dictionary["event_type"] as? String,
-              eventType == "SESSION_STARTED" else {
-            return .unreadable(reason: "first receipt event is not SESSION_STARTED")
-        }
-
-        guard let sessionID = dictionary["session_id"] as? String,
-              !sessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .unreadable(reason: "missing session_id in SESSION_STARTED")
-        }
-
-        guard let timestampString = dictionary["timestamp"] as? String,
-              let startedAt = parseISO8601Timestamp(timestampString) else {
-            return .unreadable(reason: "missing or invalid timestamp in SESSION_STARTED")
-        }
-
-        guard let data = dictionary["data"] as? [String: Any] else {
-            return .unreadable(reason: "missing data object in SESSION_STARTED")
-        }
-
-        guard let pathSchemeString = data["path_scheme"] as? String,
-              !pathSchemeString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let pathSchemeString = ReceiptJSONParsing.nonEmptyString(envelope.data["path_scheme"]) else {
             return .unreadable(reason: "missing path_scheme in SESSION_STARTED")
         }
 
-        guard let dryRun = strictBool(data["dry_run"]) else {
+        guard let dryRun = ReceiptJSONParsing.strictBool(envelope.data["dry_run"]) else {
             return .unreadable(reason: "missing or invalid dry_run in SESSION_STARTED")
         }
 
         return .parsed(ReceiptHeaderEvidence(
-            sessionID: sessionID,
-            startedAt: startedAt,
+            sessionID: envelope.sessionID,
+            startedAt: envelope.startedAt,
             pathSchemeString: pathSchemeString,
             dryRun: dryRun
         ))
@@ -165,42 +143,6 @@ public enum ReceiptPathSchemeParser {
         var parser = ReceiptBodyStreamParser()
         _ = parser.feed(receiptData)
         return parser.finish()
-    }
-
-    private static func trimTrailingLineEndings(_ data: Data) -> Data {
-        var endIndex = data.endIndex
-        while endIndex > data.startIndex {
-            let previousIndex = data.index(before: endIndex)
-            let byte = data[previousIndex]
-            if byte == 0x0A || byte == 0x0D {
-                endIndex = previousIndex
-            } else {
-                break
-            }
-        }
-        return data[data.startIndex..<endIndex]
-    }
-
-    private static func parseISO8601Timestamp(_ raw: String) -> Date? {
-        let fractionalFormatter = ISO8601DateFormatter()
-        fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractionalFormatter.date(from: raw) {
-            return date
-        }
-
-        let standardFormatter = ISO8601DateFormatter()
-        standardFormatter.formatOptions = [.withInternetDateTime]
-        return standardFormatter.date(from: raw)
-    }
-
-    private static func strictBool(_ value: Any?) -> Bool? {
-        guard let number = value as? NSNumber else {
-            return nil
-        }
-        guard CFGetTypeID(number) == CFBooleanGetTypeID() else {
-            return nil
-        }
-        return number.boolValue
     }
 }
 

@@ -10,7 +10,6 @@ import Foundation
 /// walked directly rather than round-tripping through a `FileHandle`.
 struct SamsungSmtaMetadataDecoder {
     private static let fullBoxHeaderLength = 4
-    private static let entryHeaderLength = 8
     private static let modelKey = "mdln"
 
     func decode(_ payload: Data) -> (make: String?, model: String?, serial: String?) {
@@ -18,37 +17,13 @@ struct SamsungSmtaMetadataDecoder {
             return (make: nil, model: nil, serial: nil)
         }
 
-        var offset = payload.startIndex + Self.fullBoxHeaderLength
-        while offset + Self.entryHeaderLength <= payload.endIndex {
-            let declaredSize = Int(bigEndianUInt32: payload[offset..<(offset + 4)])
-            let key = String(decoding: payload[(offset + 4)..<(offset + 8)], as: UTF8.self)
-
-            guard declaredSize >= Self.entryHeaderLength else {
-                break
+        let body = payload[(payload.startIndex + Self.fullBoxHeaderLength)..<payload.endIndex]
+        for child in ISOBMFFBoxWalker.childBoxes(in: body) where child.type == Self.modelKey {
+            if let model = BinaryStringDecoder.nulTerminatedUTF8(child.payload) {
+                return (make: "Samsung", model: model, serial: nil)
             }
-            let entryEnd = offset + declaredSize
-            guard entryEnd >= offset, entryEnd <= payload.endIndex else {
-                break
-            }
-
-            if key == Self.modelKey {
-                let value = payload[(offset + Self.entryHeaderLength)..<entryEnd]
-                let model = String(decoding: value, as: UTF8.self)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !model.isEmpty {
-                    return (make: "Samsung", model: model, serial: nil)
-                }
-            }
-
-            offset = entryEnd
         }
 
         return (make: nil, model: nil, serial: nil)
-    }
-}
-
-private extension Int {
-    init(bigEndianUInt32 data: Data) {
-        self = data.reduce(0) { ($0 << 8) | Int($1) }
     }
 }

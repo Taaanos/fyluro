@@ -37,8 +37,8 @@ struct FujiFilmRAFIdentityReader {
             return nil
         }
 
-        guard let jpegOffset = Self.readUInt32BE(header, at: Self.jpegOffsetFieldOffset),
-              let jpegLength = Self.readUInt32BE(header, at: Self.jpegOffsetFieldOffset + 4),
+        guard let jpegOffset = BinaryReader.readUInt32BE(header, at: Self.jpegOffsetFieldOffset),
+              let jpegLength = BinaryReader.readUInt32BE(header, at: Self.jpegOffsetFieldOffset + 4),
               jpegOffset > 0, jpegLength > 0, jpegLength <= Self.maxJPEGPreviewReadLength
         else {
             return nil
@@ -52,17 +52,5 @@ struct FujiFilmRAFIdentityReader {
         }
 
         return exifReader.readJPEG(jpeg)
-    }
-
-    private static func readUInt32BE(_ data: Data, at offset: Int) -> UInt32? {
-        let base = data.startIndex + offset
-        guard offset >= 0, data.endIndex - base >= 4 else {
-            return nil
-        }
-        var value: UInt32 = 0
-        for index in 0..<4 {
-            value = (value << 8) | UInt32(data[base + index])
-        }
-        return value
     }
 }

@@ -31,7 +31,7 @@ struct VendorSignatureTagsDecoder {
     private static let makeMaxLength = 32
 
     func decode(_ payload: Data) -> (make: String?, model: String?, serial: String?) {
-        let bytes = payload.startIndex == 0 ? payload : Data(payload)
+        let bytes = BinaryReader.rebased(payload)
 
         guard let layout = Self.layouts.first(where: { bytes.starts(with: Data($0.signature.utf8)) }) else {
             return (make: nil, model: nil, serial: nil)
@@ -39,33 +39,11 @@ struct VendorSignatureTagsDecoder {
 
         // The make field is the signature string itself (matches what
         // exiftool reports, e.g. "PENTAX DIGITAL CAMERA").
-        let make = Self.printableRun(in: bytes, from: 0, maxLength: Self.makeMaxLength)
+        let make = BinaryStringDecoder.printableASCII(in: bytes, from: 0, maxLength: Self.makeMaxLength)
         var model: String?
         if let modelOffset = layout.modelOffset {
-            model = Self.printableRun(in: bytes, from: modelOffset, maxLength: layout.modelMaxLength)
+            model = BinaryStringDecoder.printableASCII(in: bytes, from: modelOffset, maxLength: layout.modelMaxLength)
         }
         return (make: make, model: model, serial: nil)
-    }
-
-    /// Reads a run of printable ASCII starting at `offset`, stopping at the
-    /// first NUL or non-printable byte -- the vendor blocks NUL-pad their
-    /// string fields and follow them with binary data (e.g. Nikon's `01 00`
-    /// right after an 8-byte model field), so this never needs the exact
-    /// per-vendor field length to stay inside the string.
-    private static func printableRun(in bytes: Data, from offset: Int, maxLength: Int) -> String? {
-        guard offset >= 0, offset < bytes.count, maxLength > 0 else {
-            return nil
-        }
-        var run: [UInt8] = []
-        for index in offset..<min(offset + maxLength, bytes.count) {
-            let byte = bytes[index]
-            guard byte >= 0x20, byte <= 0x7E else {
-                break
-            }
-            run.append(byte)
-        }
-        let trimmed = String(decoding: run, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

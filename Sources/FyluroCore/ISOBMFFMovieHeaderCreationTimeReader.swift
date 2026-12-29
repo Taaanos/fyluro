@@ -56,15 +56,15 @@ struct ISOBMFFMovieHeaderCreationTimeReader {
         let macSeconds: UInt64
         switch version {
         case 0:
-            guard payload.count >= fieldsOffset + 4 else {
+            guard let seconds = BinaryReader.readUInt32BE(payload, at: fieldsOffset) else {
                 return nil
             }
-            macSeconds = UInt64(payload.bigEndianUInt32(at: fieldsOffset))
+            macSeconds = UInt64(seconds)
         case 1:
-            guard payload.count >= fieldsOffset + 8 else {
+            guard let seconds = BinaryReader.readUInt64BE(payload, at: fieldsOffset) else {
                 return nil
             }
-            macSeconds = payload.bigEndianUInt64(at: fieldsOffset)
+            macSeconds = seconds
         default:
             return nil
         }
@@ -77,17 +77,5 @@ struct ISOBMFFMovieHeaderCreationTimeReader {
 
         let unixSeconds = TimeInterval(macSeconds) - macToUnixEpochOffsetSeconds
         return Date(timeIntervalSince1970: unixSeconds)
-    }
-}
-
-private extension Data {
-    func bigEndianUInt32(at offset: Int) -> UInt32 {
-        let bytes = self.subdata(in: (startIndex + offset)..<(startIndex + offset + 4))
-        return bytes.reduce(UInt32(0)) { result, byte in (result << 8) | UInt32(byte) }
-    }
-
-    func bigEndianUInt64(at offset: Int) -> UInt64 {
-        let bytes = self.subdata(in: (startIndex + offset)..<(startIndex + offset + 8))
-        return bytes.reduce(UInt64(0)) { result, byte in (result << 8) | UInt64(byte) }
     }
 }

@@ -124,6 +124,18 @@ public struct CameraLabeler {
             rawModelByLabel[inference.cameraLabel] = rawModel
         }
 
+        return Self.assessment(
+            counts: counts,
+            rawModelByLabel: rawModelByLabel,
+            totalCandidates: inferences.count
+        )
+    }
+
+    static func assessment(
+        counts: [String: Int],
+        rawModelByLabel: [String: String] = [:],
+        totalCandidates: Int
+    ) -> CameraCardAssessment {
         let distribution = counts.map { label, count in
             CameraDistributionEntry(cameraLabel: label, fileCount: count, rawModelCode: rawModelByLabel[label])
         }.sorted { lhs, rhs in
@@ -138,7 +150,7 @@ public struct CameraLabeler {
         let unknownCount = counts[unknownLabel] ?? 0
 
         return CameraCardAssessment(
-            totalCandidates: inferences.count,
+            totalCandidates: totalCandidates,
             knownCameraFileCount: knownCount,
             unknownCameraFileCount: unknownCount,
             distribution: distribution
@@ -161,6 +173,10 @@ public struct CameraLabeler {
         }
 
         return segments.joined(separator: "-")
+    }
+
+    public static func sanitizedFolderLabel(_ label: String) -> String {
+        slug(label) ?? unknownLabel
     }
 
     /// The folder label a camera gets when the user's catalog maps its model

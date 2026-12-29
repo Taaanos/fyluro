@@ -376,7 +376,7 @@ struct StagingCommitEngine {
         let suffixBasePath = job.plannedCollisionSuffix != nil ? untruncatedBasePath : basePath
         var suffix = (job.plannedCollisionSuffix ?? 0) + 1
         while suffix <= configuration.maxCollisionSuffix {
-            let candidate = normalizePath(pathByAppendingCollisionSuffix(basePath: suffixBasePath, suffix: suffix))
+            let candidate = LibraryPathNormalizer.standardizedPath(pathByAppendingCollisionSuffix(basePath: suffixBasePath, suffix: suffix))
             switch try fileOpener.inspectExistingEntry(atPath: candidate) {
             case .missing:
                 return .commit(finalPath: candidate, collisionSuffix: suffix)
@@ -417,7 +417,7 @@ struct StagingCommitEngine {
         for plannedFinalPath: String,
         cache: inout [String: String]
     ) -> String {
-        let normalizedPlannedPath = normalizePath(plannedFinalPath)
+        let normalizedPlannedPath = LibraryPathNormalizer.standardizedPath(plannedFinalPath)
         guard configuration.resolveStandaloneMediaTypeDirectory else {
             return normalizedPlannedPath
         }
@@ -721,10 +721,6 @@ struct StagingCommitEngine {
 
     private func pathByAppendingCollisionSuffix(basePath: String, suffix: Int) -> String {
         CollisionFilenameBuilder.pathByAppendingCollisionSuffix(basePath: basePath, suffix: suffix)
-    }
-
-    private func normalizePath(_ path: String) -> String {
-        URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.path
     }
 }
 

@@ -48,7 +48,7 @@ struct MinoltaMRWIdentityReader {
             return nil
         }
 
-        guard let blockLength = Self.readUInt32(header, at: 4, order: order) else {
+        guard let blockLength = BinaryReader.readUInt32(header, at: 4, order: order) else {
             return nil
         }
         // Segments run from just after this 8-byte header up to
@@ -69,7 +69,7 @@ struct MinoltaMRWIdentityReader {
             position += UInt64(Self.segmentHeaderLength)
 
             let tag = segmentHeader.prefix(4)
-            guard let length = Self.readUInt32(segmentHeader, at: 4, order: order) else {
+            guard let length = BinaryReader.readUInt32(segmentHeader, at: 4, order: order) else {
                 return nil
             }
             // Overflow-safe: `length` is attacker-controlled file bytes
@@ -93,23 +93,5 @@ struct MinoltaMRWIdentityReader {
         }
 
         return nil
-    }
-
-    private static func readUInt32(_ data: Data, at offset: Int, order: ExifByteOrder) -> UInt32? {
-        let base = data.startIndex + offset
-        guard offset >= 0, data.endIndex - base >= 4 else {
-            return nil
-        }
-        var value: UInt32 = 0
-        if order == .bigEndian {
-            for index in 0..<4 {
-                value = (value << 8) | UInt32(data[base + index])
-            }
-        } else {
-            for index in (0..<4).reversed() {
-                value = (value << 8) | UInt32(data[base + index])
-            }
-        }
-        return value
     }
 }

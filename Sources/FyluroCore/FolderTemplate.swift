@@ -545,7 +545,7 @@ public struct FolderTemplate: Equatable, Hashable, Sendable {
                     guard let dateParts else { return nil }
                     return Self.dateTokenValue(token, dateParts: dateParts)
                 case .cameraModel:
-                    return Self.sanitizeCameraLabel(context.cameraLabel)
+                    return CameraLabeler.sanitizedFolderLabel(context.cameraLabel)
                 case .mediaType:
                     if segment.representsStandaloneMediaType,
                        let resolveStandaloneMediaType {
@@ -681,31 +681,6 @@ public struct FolderTemplate: Equatable, Hashable, Sendable {
         }
     }
 
-    private static func sanitizeCameraLabel(_ label: String) -> String {
-        var result = ""
-        var previousWasSeparator = false
-
-        for scalar in label.lowercased().unicodeScalars {
-            guard scalar.isASCII else {
-                continue
-            }
-
-            if CharacterSet.alphanumerics.contains(scalar) {
-                result.unicodeScalars.append(scalar)
-                previousWasSeparator = false
-                continue
-            }
-
-            if !previousWasSeparator, !result.isEmpty {
-                result.append("-")
-                previousWasSeparator = true
-            }
-        }
-
-        let trimmed = result.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        return trimmed.isEmpty ? CameraLabeler.unknownLabel : trimmed
-    }
-
     private static func parseSegment(_ rawSegment: String) throws -> FolderTemplateSegment {
         var index = rawSegment.startIndex
         let firstToken = try parseToken(in: rawSegment, at: &index)
@@ -774,23 +749,8 @@ public struct FolderTemplate: Equatable, Hashable, Sendable {
         case "/", "\\", ":", "?", "*", "<", ">", "|", "\"":
             return true
         default:
-            break
+            return UnicodeScalarSafety.isControlOrBidiScalar(scalar)
         }
-
-        let value = scalar.value
-        // C0 controls, DEL, C1 controls, line/paragraph separators, and Unicode bidi controls.
-        if value <= 0x1F || value == 0x7F || (0x80...0x9F).contains(value) {
-            return true
-        }
-        if value == 0x2028 || value == 0x2029 {
-            return true
-        }
-        if value == 0x061C || value == 0x200E || value == 0x200F
-            || (0x202A...0x202E).contains(value)
-            || (0x2066...0x2069).contains(value) {
-            return true
-        }
-        return false
     }
 
     private static func trimComponentBoundaries(_ value: String) -> String {

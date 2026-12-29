@@ -1,10 +1,5 @@
 import Foundation
 
-enum ExifByteOrder: Sendable {
-    case littleEndian
-    case bigEndian
-}
-
 struct ExifIFDFields: Equatable, Sendable {
     var make: String?
     var model: String?
@@ -56,7 +51,7 @@ struct ExifIFDFieldReader: Sendable {
     private static let acceptedTIFFMagics: Set<UInt16> = [0x002A, 0x0055, 0x4F52, 0x5352]
 
     func readTIFF(_ data: Data) -> ExifIFDFields? {
-        let bytes = Self.rebased(data)
+        let bytes = BinaryReader.rebased(data)
         guard bytes.count >= 8 else {
             return nil
         }
@@ -68,9 +63,9 @@ struct ExifIFDFieldReader: Sendable {
         default: return nil
         }
 
-        guard let magic = Self.readUInt16(bytes, at: 2, order: order),
+        guard let magic = BinaryReader.readUInt16(bytes, at: 2, order: order),
               Self.acceptedTIFFMagics.contains(magic),
-              let ifd0Offset = Self.readUInt32(bytes, at: 4, order: order)
+              let ifd0Offset = BinaryReader.readUInt32(bytes, at: 4, order: order)
         else {
             return nil
         }
@@ -85,7 +80,7 @@ struct ExifIFDFieldReader: Sendable {
     }
 
     func readJPEG(_ data: Data) -> ExifIFDFields? {
-        let bytes = Self.rebased(data)
+        let bytes = BinaryReader.rebased(data)
         guard bytes.count >= 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else {
             return nil
         }
@@ -112,7 +107,7 @@ struct ExifIFDFieldReader: Sendable {
                 break
             }
 
-            guard let length = Self.readUInt16(bytes, at: offset, order: .bigEndian),
+            guard let length = BinaryReader.readUInt16BE(bytes, at: offset),
                   length >= 2
             else {
                 return nil
@@ -148,7 +143,7 @@ struct ExifIFDFieldReader: Sendable {
         offsetsBase: Int
     ) -> ExifIFDFields {
         collectFields(
-            in: Self.rebased(data),
+            in: BinaryReader.rebased(data),
             ifdOffset: ifdOffset,
             byteOrder: byteOrder,
             offsetsBase: offsetsBase,
@@ -168,15 +163,15 @@ struct ExifIFDFieldReader: Sendable {
         var dngSerial: String?
         var exifIFDPointer: Int?
 
-        guard ifdOffset >= 0, let entryCount = Self.readUInt16(bytes, at: ifdOffset, order: order) else {
+        guard ifdOffset >= 0, let entryCount = BinaryReader.readUInt16(bytes, at: ifdOffset, order: order) else {
             return fields
         }
 
         for index in 0..<min(Int(entryCount), Self.maxIFDEntries) {
             let entryOffset = ifdOffset + 2 + index * 12
-            guard let tag = Self.readUInt16(bytes, at: entryOffset, order: order),
-                  let type = Self.readUInt16(bytes, at: entryOffset + 2, order: order),
-                  let valueCount = Self.readUInt32(bytes, at: entryOffset + 4, order: order)
+            guard let tag = BinaryReader.readUInt16(bytes, at: entryOffset, order: order),
+                  let type = BinaryReader.readUInt16(bytes, at: entryOffset + 2, order: order),
+                  let valueCount = BinaryReader.readUInt32(bytes, at: entryOffset + 4, order: order)
             else {
                 break
             }
@@ -208,7 +203,7 @@ struct ExifIFDFieldReader: Sendable {
                     valueCount: valueCount, order: order, offsetsBase: offsetsBase
                 )
             case Self.tagExifIFDPointer where followExifIFD:
-                if let pointer = Self.readUInt32(bytes, at: entryOffset + 8, order: order) {
+                if let pointer = BinaryReader.readUInt32(bytes, at: entryOffset + 8, order: order) {
                     exifIFDPointer = Int(pointer)
                 }
             default:
@@ -253,52 +248,12 @@ struct ExifIFDFieldReader: Sendable {
         if byteCount <= 4 {
             valueOffset = entryOffset + 8
         } else {
-            guard let offset = Self.readUInt32(bytes, at: entryOffset + 8, order: order) else {
+            guard let offset = BinaryReader.readUInt32(bytes, at: entryOffset + 8, order: order) else {
                 return nil
             }
             valueOffset = offsetsBase + Int(offset)
         }
 
-        guard valueOffset >= 0, bytes.count - valueOffset >= byteCount else {
-            return nil
-        }
-
-        let raw = bytes.subdata(in: valueOffset..<(valueOffset + byteCount))
-        let terminated = raw.prefix { $0 != 0 }
-        let trimmed = String(decoding: terminated, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    /// Data slices keep their parent's indices; rebase so absolute offsets
-    /// starting at 0 are always valid.
-    private static func rebased(_ data: Data) -> Data {
-        data.startIndex == 0 ? data : Data(data)
-    }
-
-    private static func readUInt16(_ bytes: Data, at offset: Int, order: ExifByteOrder) -> UInt16? {
-        guard offset >= 0, bytes.count - offset >= 2 else {
-            return nil
-        }
-        let b0 = UInt16(bytes[offset])
-        let b1 = UInt16(bytes[offset + 1])
-        return order == .bigEndian ? (b0 << 8) | b1 : (b1 << 8) | b0
-    }
-
-    private static func readUInt32(_ bytes: Data, at offset: Int, order: ExifByteOrder) -> UInt32? {
-        guard offset >= 0, bytes.count - offset >= 4 else {
-            return nil
-        }
-        var value: UInt32 = 0
-        if order == .bigEndian {
-            for i in 0..<4 {
-                value = (value << 8) | UInt32(bytes[offset + i])
-            }
-        } else {
-            for i in (0..<4).reversed() {
-                value = (value << 8) | UInt32(bytes[offset + i])
-            }
-        }
-        return value
+        return BinaryStringDecoder.nulTerminatedUTF8(bytes, at: valueOffset, length: byteCount)
     }
 }

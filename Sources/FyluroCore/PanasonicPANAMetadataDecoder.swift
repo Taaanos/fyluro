@@ -17,16 +17,16 @@ struct PanasonicPANAMetadataDecoder {
     private static let minimumModelLength = 6
 
     func decode(_ payload: Data) -> (make: String?, model: String?, serial: String?) {
-        let bytes = payload.startIndex == 0 ? payload : Data(payload)
+        let bytes = BinaryReader.rebased(payload)
 
         if bytes.starts(with: Data("LEICA".utf8)) {
-            let make = Self.printableRun(in: bytes, from: Self.leicaMakeOffset, maxLength: Self.leicaMakeMaxLength)
-            let model = Self.printableRun(in: bytes, from: Self.leicaModelOffset, maxLength: Self.leicaModelMaxLength)
+            let make = BinaryStringDecoder.printableASCII(in: bytes, from: Self.leicaMakeOffset, maxLength: Self.leicaMakeMaxLength)
+            let model = BinaryStringDecoder.printableASCII(in: bytes, from: Self.leicaModelOffset, maxLength: Self.leicaModelMaxLength)
             return (make: make, model: model, serial: nil)
         }
 
         for offset in Self.panasonicModelOffsets {
-            if let model = Self.printableRun(in: bytes, from: offset, maxLength: Self.panasonicModelMaxLength),
+            if let model = BinaryStringDecoder.printableASCII(in: bytes, from: offset, maxLength: Self.panasonicModelMaxLength),
                model.count >= Self.minimumModelLength
             {
                 return (make: "Panasonic", model: model, serial: nil)
@@ -34,22 +34,5 @@ struct PanasonicPANAMetadataDecoder {
         }
 
         return (make: nil, model: nil, serial: nil)
-    }
-
-    private static func printableRun(in bytes: Data, from offset: Int, maxLength: Int) -> String? {
-        guard offset >= 0, offset < bytes.count, maxLength > 0 else {
-            return nil
-        }
-        var run: [UInt8] = []
-        for index in offset..<min(offset + maxLength, bytes.count) {
-            let byte = bytes[index]
-            guard byte >= 0x20, byte <= 0x7E else {
-                break
-            }
-            run.append(byte)
-        }
-        let trimmed = String(decoding: run, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

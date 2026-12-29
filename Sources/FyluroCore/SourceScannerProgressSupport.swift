@@ -67,24 +67,9 @@ struct SourceScannerProgressSnapshotCalculator {
         cameraLabelCounts: [String: Int],
         totalCandidates: Int
     ) -> CameraCardAssessment {
-        let distribution = cameraLabelCounts.map { label, count in
-            CameraDistributionEntry(cameraLabel: label, fileCount: count)
-        }.sorted { lhs, rhs in
-            if lhs.fileCount != rhs.fileCount {
-                return lhs.fileCount > rhs.fileCount
-            }
-            return lhs.cameraLabel < rhs.cameraLabel
-        }
-
-        let knownDistribution = distribution.filter { $0.cameraLabel != CameraLabeler.unknownLabel }
-        let knownCount = knownDistribution.map(\.fileCount).reduce(0, +)
-        let unknownCount = cameraLabelCounts[CameraLabeler.unknownLabel] ?? 0
-
-        return CameraCardAssessment(
-            totalCandidates: totalCandidates,
-            knownCameraFileCount: knownCount,
-            unknownCameraFileCount: unknownCount,
-            distribution: distribution
+        CameraLabeler.assessment(
+            counts: cameraLabelCounts,
+            totalCandidates: totalCandidates
         )
     }
 }

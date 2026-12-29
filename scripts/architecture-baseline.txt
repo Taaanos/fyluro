@@ -4,4 +4,4 @@
 core_sdk_import_files=4
 core_io_files=20
 bool_state_flags=26
-force_try_cast=4
+force_try_cast=2

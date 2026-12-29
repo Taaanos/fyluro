@@ -19,19 +19,13 @@ struct GarminUdtaUuidDecoder {
     private static let modelOffset = 9
 
     func decode(_ content: Data) -> (make: String?, model: String?, serial: String?) {
-        let bytes = content.startIndex == 0 ? content : Data(content)
+        let bytes = BinaryReader.rebased(content)
         guard bytes.count > Self.modelOffset else {
             return (make: nil, model: nil, serial: nil)
         }
 
         let length = Int(bytes[Self.lengthOffset])
-        guard length > 0, bytes.count >= Self.modelOffset + length else {
-            return (make: nil, model: nil, serial: nil)
-        }
-
-        let raw = bytes.subdata(in: Self.modelOffset..<(Self.modelOffset + length))
-        let trimmed = String(decoding: raw, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard let trimmed = BinaryStringDecoder.nulTerminatedUTF8(bytes, at: Self.modelOffset, length: length) else {
             return (make: nil, model: nil, serial: nil)
         }
         return (make: "Garmin", model: trimmed, serial: nil)

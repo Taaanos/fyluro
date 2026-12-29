@@ -24,7 +24,7 @@ public struct MediaTypeDirectoryResolver: @unchecked Sendable {
     }
 
     public func resolvePath(_ path: String, knownFilePaths: [String] = []) -> String {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = LibraryPathNormalizer.standardizedPath(path)
         let pathComponents = (normalizedPath as NSString).pathComponents
 
         guard normalizedPath.hasPrefix("/"), let filename = pathComponents.last else {
@@ -65,7 +65,7 @@ public struct MediaTypeDirectoryResolver: @unchecked Sendable {
         }
 
         let knownMatches = knownFilePaths.compactMap { filePath -> String? in
-            let fileURL = URL(fileURLWithPath: normalizePath(filePath), isDirectory: false)
+            let fileURL = URL(fileURLWithPath: LibraryPathNormalizer.standardizedPath(filePath), isDirectory: false)
             let immediateParentDirectoryURL = fileURL.deletingLastPathComponent()
             let mediaDirectoryURL: URL
             let mediaDirectoryName: String
@@ -85,8 +85,8 @@ public struct MediaTypeDirectoryResolver: @unchecked Sendable {
                 mediaDirectoryName = possibleMediaDirectoryURL.lastPathComponent
             }
 
-            let candidateParent = normalizePath(mediaDirectoryURL.deletingLastPathComponent().path)
-            guard candidateParent == normalizePath(parentDirectory.path) else {
+            let candidateParent = LibraryPathNormalizer.standardizedPath(mediaDirectoryURL.deletingLastPathComponent().path)
+            guard candidateParent == LibraryPathNormalizer.standardizedPath(parentDirectory.path) else {
                 return nil
             }
 
@@ -163,9 +163,5 @@ public struct MediaTypeDirectoryResolver: @unchecked Sendable {
         }
 
         return nil
-    }
-
-    private func normalizePath(_ path: String) -> String {
-        URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.path
     }
 }

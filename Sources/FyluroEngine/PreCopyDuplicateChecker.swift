@@ -201,11 +201,7 @@ struct PreCopyDuplicateChecker {
     }
 
     static func pathLookupKey(_ path: String) -> String {
-        URL(fileURLWithPath: path, isDirectory: false)
-            .standardizedFileURL
-            .path
-            .precomposedStringWithCanonicalMapping
-            .folding(options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        LibraryPathNormalizer.caseInsensitiveLookupKey(path)
     }
 
     func probe(targets: [DestinationPathPlanner.BasePathTarget]) throws -> Result {

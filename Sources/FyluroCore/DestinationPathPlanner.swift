@@ -105,8 +105,8 @@ public struct DestinationPathPlanner: Sendable {
         var existingLibraryPathByLookupKey: [String: String] = [:]
         for path in existingFinalFiles.keys.sorted() {
             let hash = existingFinalFiles[path] ?? nil
-            let normalizedPath = normalizePath(path)
-            let lookupKey = pathLookupKey(normalizedPath)
+            let normalizedPath = LibraryPathNormalizer.standardizedPath(path)
+            let lookupKey = LibraryPathNormalizer.caseInsensitiveLookupKey(normalizedPath)
             if let existingPath = existingLibraryPathByLookupKey[lookupKey] {
                 if existingLibraryHashByPath[existingPath] == nil || (existingLibraryHashByPath[existingPath] ?? nil) == nil,
                    let hash {
@@ -162,9 +162,9 @@ public struct DestinationPathPlanner: Sendable {
                 }
                 let stagingPath = stagingDirURL.appendingPathComponent(lastPathComponent(of: resolved.path), isDirectory: false).path
 
-                inBatchPathByLookupKey[pathLookupKey(resolved.path)] = normalizePath(resolved.path)
-                directories.insert(normalizePath(target.finalDirectoryPath))
-                directories.insert(normalizePath(stagingDirURL.path))
+                inBatchPathByLookupKey[LibraryPathNormalizer.caseInsensitiveLookupKey(resolved.path)] = LibraryPathNormalizer.standardizedPath(resolved.path)
+                directories.insert(LibraryPathNormalizer.standardizedPath(target.finalDirectoryPath))
+                directories.insert(LibraryPathNormalizer.standardizedPath(stagingDirURL.path))
 
                 planned.append(PlannedFile(
                     candidate: file.candidate,
@@ -195,7 +195,7 @@ public struct DestinationPathPlanner: Sendable {
     ) -> BasePathTarget {
         let captureDate = captureDate(for: file.candidate)
         let captureDateTimeZone = captureDateTimeZone(for: file.candidate)
-        let cameraLabel = sanitizeCameraLabel(file.cameraLabel)
+        let cameraLabel = CameraLabeler.sanitizedFolderLabel(file.cameraLabel)
         let filename = sourceFilename(for: file.candidate)
         let photoCompressionBucket = resolvedPhotoCompressionBucket(for: file)
 
@@ -252,8 +252,8 @@ public struct DestinationPathPlanner: Sendable {
             sourceFile: file,
             cameraLabel: cameraLabel,
             directoryComponents: directoryComponents,
-            finalDirectoryPath: normalizePath(finalDirURL.path),
-            baseFinalPath: normalizePath(baseFinalPath),
+            finalDirectoryPath: LibraryPathNormalizer.standardizedPath(finalDirURL.path),
+            baseFinalPath: LibraryPathNormalizer.standardizedPath(baseFinalPath),
             photoCompressionBucket: photoCompressionBucket
         )
     }
@@ -277,17 +277,17 @@ public struct DestinationPathPlanner: Sendable {
         existingLibraryPathByLookupKey: [String: String],
         inBatchPathByLookupKey: [String: String]
     ) -> ResolvedFinalPath {
-        let normalizedBasePath = normalizePath(basePath)
+        let normalizedBasePath = LibraryPathNormalizer.standardizedPath(basePath)
         var currentSuffix: Int?
 
         while true {
             let candidatePath: String
             if let suffix = currentSuffix {
-                candidatePath = normalizePath(pathByAppendingCollisionSuffix(basePath: normalizedBasePath, suffix: suffix))
+                candidatePath = LibraryPathNormalizer.standardizedPath(pathByAppendingCollisionSuffix(basePath: normalizedBasePath, suffix: suffix))
             } else {
                 candidatePath = normalizedBasePath
             }
-            let lookupKey = pathLookupKey(candidatePath)
+            let lookupKey = LibraryPathNormalizer.caseInsensitiveLookupKey(candidatePath)
 
             if let existingPath = existingLibraryPathByLookupKey[lookupKey] {
                 if !skipDuplicateCheck {
@@ -371,50 +371,7 @@ public struct DestinationPathPlanner: Sendable {
         return sourceHash == existingHash
     }
 
-    private func sanitizeCameraLabel(_ label: String) -> String {
-        var result = ""
-        var previousWasSeparator = false
-
-        for scalar in label.lowercased().unicodeScalars {
-            guard scalar.isASCII else {
-                continue
-            }
-
-            if CharacterSet.alphanumerics.contains(scalar) {
-                result.unicodeScalars.append(scalar)
-                previousWasSeparator = false
-                continue
-            }
-
-            if scalar == "-" {
-                if !previousWasSeparator, !result.isEmpty {
-                    result.append("-")
-                    previousWasSeparator = true
-                }
-                continue
-            }
-
-            if !previousWasSeparator, !result.isEmpty {
-                result.append("-")
-                previousWasSeparator = true
-            }
-        }
-
-        let trimmed = result.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        return trimmed.isEmpty ? "unknown-camera" : trimmed
-    }
-
     private func lastPathComponent(of path: String) -> String {
         (path as NSString).lastPathComponent
-    }
-
-    private func normalizePath(_ path: String) -> String {
-        URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.path
-    }
-
-    private func pathLookupKey(_ path: String) -> String {
-        normalizePath(path)
-            .precomposedStringWithCanonicalMapping
-            .folding(options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }
 }

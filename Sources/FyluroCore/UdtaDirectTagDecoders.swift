@@ -39,9 +39,9 @@ enum UdtaDirectTagDecoders {
     /// omit the header entirely, so fall back to the raw payload when the
     /// declared size doesn't fit.
     private static func internationalText(_ payload: Data) -> String? {
-        let bytes = rebased(payload)
-        if bytes.count >= 4 {
-            let declared = Int(bytes[0]) << 8 | Int(bytes[1])
+        let bytes = BinaryReader.rebased(payload)
+        if let rawDeclared = BinaryReader.readUInt16BE(bytes, at: 0) {
+            let declared = Int(rawDeclared)
             if declared > 0, declared <= bytes.count - 4 {
                 return decodeTrimmed(bytes.subdata(in: 4..<(4 + declared)))
             }
@@ -50,11 +50,11 @@ enum UdtaDirectTagDecoders {
     }
 
     private static func rawText(_ payload: Data) -> String? {
-        decodeTrimmed(rebased(payload))
+        decodeTrimmed(BinaryReader.rebased(payload))
     }
 
     private static func prefixQuirkText(_ payload: Data) -> String? {
-        var bytes = rebased(payload)
+        var bytes = BinaryReader.rebased(payload)
         if bytes.count > 6, bytes.prefix(4).allSatisfy({ $0 == 0 }) {
             bytes = bytes.subdata(in: 6..<bytes.count)
         }
@@ -65,19 +65,13 @@ enum UdtaDirectTagDecoders {
         guard !bytes.isEmpty else {
             return nil
         }
-        let text: String
         if bytes.count >= 2, bytes[0] == 0xFE, bytes[1] == 0xFF {
-            text = String(data: bytes, encoding: .utf16BigEndian) ?? ""
-        } else {
-            text = String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+            let text = String(data: bytes, encoding: .utf16BigEndian) ?? ""
+            let trimmed = text.trimmingCharacters(
+                in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0\u{FEFF}"))
+            )
+            return trimmed.isEmpty ? nil : trimmed
         }
-        let trimmed = text.trimmingCharacters(
-            in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0\u{FEFF}"))
-        )
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func rebased(_ data: Data) -> Data {
-        data.startIndex == 0 ? data : Data(data)
+        return BinaryStringDecoder.nulTerminatedUTF8(bytes)
     }
 }

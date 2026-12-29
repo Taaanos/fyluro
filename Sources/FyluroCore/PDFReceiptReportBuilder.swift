@@ -208,17 +208,11 @@ public struct PDFReceiptReportBuilder {
         let isSidecar: Bool
     }
 
-    private let fractionalISOFormatter: ISO8601DateFormatter
-    private let isoFormatter: ISO8601DateFormatter
     private let displayDateFormatter: DateFormatter
     private let byteFormatter: ByteCountFormatter
     private let countFormatter: NumberFormatter
 
     public init() {
-        self.fractionalISOFormatter = ISO8601DateFormatter()
-        self.fractionalISOFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        self.isoFormatter = ISO8601DateFormatter()
-        self.isoFormatter.formatOptions = [.withInternetDateTime]
         self.displayDateFormatter = DateFormatter()
         self.displayDateFormatter.dateStyle = .medium
         self.displayDateFormatter.timeStyle = .medium
@@ -569,26 +563,7 @@ public struct PDFReceiptReportBuilder {
             let root = destinationPath.hasSuffix("/") ? destinationPath : destinationPath + "/"
             return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path
         }
-        let rootComponents = Self.strippingPrivatePrefix(
-            URL(fileURLWithPath: destinationPath, isDirectory: true).standardized.pathComponents
-        )
-        let pathComponents = Self.strippingPrivatePrefix(
-            URL(fileURLWithPath: path, isDirectory: false).standardized.pathComponents
-        )
-        guard !rootComponents.isEmpty,
-              pathComponents.count > rootComponents.count,
-              Array(pathComponents.prefix(rootComponents.count)) == rootComponents else {
-            return path
-        }
-        return pathComponents.dropFirst(rootComponents.count).joined(separator: "/")
-    }
-
-    private static func strippingPrivatePrefix(_ components: [String]) -> [String] {
-        // KI-16: macOS Foundation strips /private inconsistently between /var, /tmp, and /private/...
-        if components.count >= 3, components[0] == "/", components[1] == "private" {
-            return ["/"] + Array(components.dropFirst(2))
-        }
-        return components
+        return LibraryPathNormalizer.relativePath(of: path, under: destinationPath) ?? path
     }
 
     private func dateRangeText(start: String, end: String) -> String {
@@ -748,13 +723,7 @@ public struct PDFReceiptReportBuilder {
     }
 
     private func boolValue(_ value: Any?) -> Bool {
-        if let bool = value as? Bool {
-            return bool
-        }
-        if let number = value as? NSNumber {
-            return number.boolValue
-        }
-        return false
+        ReceiptJSONParsing.strictBool(value) ?? false
     }
 
     private func stringValue(_ value: Any?) -> String {
@@ -765,7 +734,7 @@ public struct PDFReceiptReportBuilder {
     }
 
     private func parseISO8601Date(_ rawValue: String) -> Date? {
-        fractionalISOFormatter.date(from: rawValue) ?? isoFormatter.date(from: rawValue)
+        ISO8601TimestampParser.parse(rawValue)
     }
 
     private func displayDate(_ rawValue: String) -> String {

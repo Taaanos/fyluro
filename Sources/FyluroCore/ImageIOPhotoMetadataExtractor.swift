@@ -129,20 +129,7 @@ public struct ImageIOPhotoMetadataExtractor: PhotoMetadataExtracting {
             return true
         }
 
-        return isOpaqueModelCode(model)
-    }
-    private func isOpaqueModelCode(_ value: String) -> Bool {
-        let compact = value.replacingOccurrences(
-            of: #"[^A-Za-z0-9]"#,
-            with: "",
-            options: [.regularExpression]
-        )
-        guard !compact.isEmpty else {
-            return false
-        }
-
-        let range = NSRange(compact.startIndex..., in: compact)
-        return Self.opaqueModelCodeRegex.firstMatch(in: compact, range: range) != nil
+        return CameraIdentityResolver.isOpaqueModelCode(model)
     }
 
     private func normalizeDictionary(_ value: Any?) -> [String: String]? {
@@ -177,10 +164,6 @@ public struct ImageIOPhotoMetadataExtractor: PhotoMetadataExtracting {
 
         return trimmed
     }
-
-    private static let opaqueModelCodeRegex = try! NSRegularExpression(
-        pattern: #"^[A-Za-z]{2,}[0-9]{3,}$"#
-    )
 }
 
 struct EmbeddedPhotoMetadataSnapshot: Equatable, Sendable {

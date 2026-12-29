@@ -48,7 +48,10 @@ struct ISOBMFFBoxWalker {
                 break
             }
 
-            let declaredSize = UInt64(bigEndianUInt32: header.subdata(in: 0..<4))
+            guard let rawDeclaredSize = BinaryReader.readUInt32BE(header, at: 0) else {
+                break
+            }
+            let declaredSize = UInt64(rawDeclaredSize)
             let type = Self.fourCC(header.subdata(in: 4..<8))
 
             var headerLength = Self.headerSize
@@ -58,11 +61,11 @@ struct ISOBMFFBoxWalker {
                 headerLength += Self.extendedSizeFieldLength
                 guard offset + headerLength <= range.upperBound,
                       let extended = read(handle: handle, offset: offset + Self.headerSize, length: Self.extendedSizeFieldLength),
-                      extended.count == Self.extendedSizeFieldLength
+                      let extendedSize = BinaryReader.readUInt64BE(extended, at: 0)
                 else {
                     break
                 }
-                boxSize = extended.bigEndianUInt64
+                boxSize = extendedSize
             } else if declaredSize == 0 {
                 boxSize = range.upperBound - offset
             }
@@ -157,11 +160,14 @@ struct ISOBMFFBoxWalker {
     /// anything that lies about its length rather than guessing.
     static func childBoxes(in data: Data) -> [(type: String, payload: Data)] {
         var children: [(type: String, payload: Data)] = []
-        let bytes = data.startIndex == 0 ? data : Data(data)
+        let bytes = BinaryReader.rebased(data)
         var offset = 0
 
         while bytes.count - offset >= 8, children.count < maxBoxesPerLevel {
-            let declaredSize = Int(UInt64(bigEndianUInt32: bytes.subdata(in: offset..<(offset + 4))))
+            guard let rawDeclaredSize = BinaryReader.readUInt32BE(bytes, at: offset) else {
+                break
+            }
+            let declaredSize = Int(rawDeclaredSize)
             let type = fourCC(bytes.subdata(in: (offset + 4)..<(offset + 8)))
 
             // In-memory vendor payloads never legitimately use the 64-bit
@@ -186,17 +192,5 @@ struct ISOBMFFBoxWalker {
             return nil
         }
         return data
-    }
-}
-
-private extension UInt64 {
-    init(bigEndianUInt32 data: Data) {
-        self = data.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-    }
-}
-
-private extension Data {
-    var bigEndianUInt64: UInt64 {
-        reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
     }
 }
