@@ -69,6 +69,40 @@ final class VolumeResolverTests: XCTestCase {
         XCTAssertEqual(resolved.destinationURL.path, destination.path)
     }
 
+    func testResolveExcludesDiskImageVolumesWhenAutoDetectingSource() throws {
+        let volumesRoot = try createDirectory(named: "volumes")
+        let diskImage = volumesRoot.appendingPathComponent("INSTALLER_DMG", isDirectory: true)
+        let realCard = volumesRoot.appendingPathComponent("CAMERA_CARD", isDirectory: true)
+        let destination = try createDirectory(named: "archive")
+
+        try FileManager.default.createDirectory(at: diskImage.appendingPathComponent("DCIM", isDirectory: true), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: realCard.appendingPathComponent("DCIM", isDirectory: true), withIntermediateDirectories: true)
+
+        let diskImagePaths: Set<String> = [diskImage.standardizedFileURL.path]
+        let inspector = MountedVolumeInspector(
+            volumesRoot: volumesRoot,
+            fileManager: .default,
+            removableHintProvider: { _ in true },
+            diskImageHintProvider: { diskImagePaths.contains($0.standardizedFileURL.path) }
+        )
+
+        let resolver = VolumeResolver(
+            explicitSourcePath: nil,
+            explicitDestinationPath: destination.path,
+            inspector: inspector,
+            watcher: StubWatcher(result: .failure(.timedOut(seconds: 60))),
+            destinationMemory: StubDestinationMemory(loadedPath: nil),
+            logger: StructuredLogger(verbose: false),
+            isInteractive: false
+        )
+
+        let resolved = try resolver.resolve()
+
+        XCTAssertEqual(resolved.sourceURL.path, realCard.path)
+        XCTAssertEqual(resolved.sourceResolution, "auto_detected_existing")
+        XCTAssertEqual(resolved.destinationURL.path, destination.path)
+    }
+
     private func createDirectory(named name: String) throws -> URL {
         let url = tempRoot.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

@@ -29,7 +29,7 @@ struct VolumesWatcher: VolumesWatching {
     let now: () -> Date
 
     init(
-        inspector: MountedVolumeInspecting = MountedVolumeInspector(diskImageHintProvider: { _ in false }),
+        inspector: MountedVolumeInspecting = MountedVolumeInspector(),
         pollInterval: TimeInterval = 0.5,
         sleep: @escaping (TimeInterval) -> Void = { duration in
             Thread.sleep(forTimeInterval: duration)
@@ -133,7 +133,7 @@ struct VolumeResolver {
         detectTimeoutSeconds: Int = 60,
         forceSourcePicker: Bool = false,
         forceDestinationPicker: Bool = false,
-        inspector: MountedVolumeInspecting = MountedVolumeInspector(diskImageHintProvider: { _ in false }),
+        inspector: MountedVolumeInspecting = MountedVolumeInspector(),
         watcher: VolumesWatching? = nil,
         destinationMemory: DestinationRemembering = ReceiptBasedDestinationMemory(),
         logger: StructuredLogger,
