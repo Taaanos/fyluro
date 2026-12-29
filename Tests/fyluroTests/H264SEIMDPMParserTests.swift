@@ -158,7 +158,7 @@ final class H264SEIMDPMParserTests: XCTestCase {
 
     /// SEI type/size varint framing only (no start code / NAL header).
     private func seiTypeSizePayload(type: Int, payload: [UInt8]) -> [UInt8] {
-        Self.continuationEncode(type) + Self.continuationEncode(payload.count) + payload
+        BinaryFixtureBuilders.seiTypeSizePayload(type: type, payload: payload)
     }
 
     private func seiPayload(type: Int, payload: [UInt8]) -> [UInt8] {
@@ -167,17 +167,6 @@ final class H264SEIMDPMParserTests: XCTestCase {
 
     private func nalUnit(type: UInt8, rbsp: [UInt8]) -> [UInt8] {
         [0, 0, 1, type] + rbsp + [0, 0, 1, 0x0B] // trailing start code bounds the NAL (0x0B = end-of-stream marker, arbitrary)
-    }
-
-    private static func continuationEncode(_ value: Int) -> [UInt8] {
-        var remaining = value
-        var bytes: [UInt8] = []
-        while remaining >= 0xFF {
-            bytes.append(0xFF)
-            remaining -= 0xFF
-        }
-        bytes.append(UInt8(remaining))
-        return bytes
     }
 
     private static func emulationPreventionEncode(_ rbsp: [UInt8]) -> [UInt8] {

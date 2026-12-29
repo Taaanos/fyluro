@@ -62,35 +62,21 @@ final class CanonVideoMetadataDecodersTests: XCTestCase {
     }
 
     private func u32(_ value: UInt32, _ order: ExifByteOrder) -> [UInt8] {
-        let bytes = [UInt8(value >> 24), UInt8((value >> 16) & 0xFF), UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)]
-        return order == .bigEndian ? bytes : bytes.reversed()
+        BinaryFixtureBuilders.u32(value, order)
     }
 
     private func u16(_ value: UInt16, _ order: ExifByteOrder) -> [UInt8] {
-        order == .bigEndian ? [UInt8(value >> 8), UInt8(value & 0xFF)] : [UInt8(value & 0xFF), UInt8(value >> 8)]
+        BinaryFixtureBuilders.u16(value, order)
     }
 
-    private struct Entry {
-        let tag: UInt16
-        let type: UInt16
-        let count: UInt32
-        let value: [UInt8]
-    }
+    private typealias Entry = BinaryFixtureBuilders.TIFFEntry
 
     private func tiffEntry(tag: UInt16, type: UInt16, count: UInt32, value: [UInt8]) -> Entry {
         Entry(tag: tag, type: type, count: count, value: value)
     }
 
     private func tiff(entries: [Entry], order: ExifByteOrder, tail: [UInt8]) -> [UInt8] {
-        var bytes: [UInt8] = order == .bigEndian ? [0x4D, 0x4D] : [0x49, 0x49]
-        bytes += u16(0x2A, order) + u32(8, order)
-        bytes += u16(UInt16(entries.count), order)
-        for entry in entries {
-            bytes += u16(entry.tag, order) + u16(entry.type, order) + u32(entry.count, order) + entry.value
-        }
-        bytes += u32(0, order)
-        bytes += tail
-        return bytes
+        BinaryFixtureBuilders.tiff(entries: entries, order: order, tail: tail)
     }
 
     private func jpegWithExifModel(_ model: String) -> [UInt8] {
@@ -108,10 +94,6 @@ final class CanonVideoMetadataDecodersTests: XCTestCase {
     }
 
     private func box(_ type: String, payload: Data) -> Data {
-        var data = Data()
-        data.append(contentsOf: withUnsafeBytes(of: UInt32(8 + payload.count).bigEndian) { Array($0) })
-        data.append(type.data(using: .ascii)!)
-        data.append(payload)
-        return data
+        BinaryFixtureBuilders.box(type, payload: payload)
     }
 }

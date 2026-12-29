@@ -6,46 +6,6 @@ import SwiftUI
 import XCTest
 @testable import fyluroLauncher
 
-final class StubCameraLabelsPreference: LauncherCameraLabelsPreferring, @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedValue: Bool
-
-    init(isEnabled: Bool = false) {
-        self.storedValue = isEnabled
-    }
-
-    var isEnabled: Bool {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return storedValue
-        }
-        set {
-            lock.lock()
-            defer { lock.unlock() }
-            storedValue = newValue
-        }
-    }
-}
-
-final class StubCameraCatalogRemembering: LauncherCameraCatalogRemembering {
-    var result: CameraUserCatalogLoadResult
-    var movedAsideURL: URL?
-
-    init(_ result: CameraUserCatalogLoadResult = .missing) {
-        self.result = result
-    }
-
-    func load() -> CameraUserCatalogLoadResult {
-        result
-    }
-
-    func save(_ entries: [String: String]) throws -> URL? {
-        result = .loaded(entries)
-        return movedAsideURL
-    }
-}
-
 @MainActor
 final class HostedHIGView {
     let window: NSWindow
@@ -208,23 +168,10 @@ enum LauncherHIGTestHarness {
     static func makeIsolatedViewModel(
         pathSchemeStore: LauncherPathSchemeSettingsStore? = nil
     ) -> LauncherViewModel {
-        let suiteName = "fyluro-hig-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        let resolvedPathSchemeStore = pathSchemeStore ?? LauncherPathSchemeSettingsStore(
-            pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
-        )
-        let viewModel = LauncherViewModel(
-            sourceDefaulting: StubLauncherSourceDefaulting(path: nil),
-            destinationRemembering: StubLauncherDestinationRemembering(initialPath: nil),
-            destinationDefaulting: StubLauncherDestinationDefaulting(path: nil),
-            pathSchemeSettingsStore: resolvedPathSchemeStore,
-            filmModeRemembering: LauncherFilmModeMemory(userDefaults: defaults),
-            cameraLabelsPreference: StubCameraLabelsPreference(isEnabled: false),
-            finderOpening: StubLauncherFinderOpening(),
-            workspaceNotificationCenter: NotificationCenter()
-        )
-        viewModel.hasPreparedLaunchDefaults = true
-        return viewModel
+        makeIsolatedLauncherViewModel(
+            suitePrefix: "fyluro-hig-tests",
+            pathSchemeStore: pathSchemeStore
+        ).viewModel
     }
 
     static func cancelBackgroundTasks(on viewModel: LauncherViewModel) {

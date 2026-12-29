@@ -90,12 +90,11 @@ final class MinoltaMRWIdentityReaderTests: XCTestCase {
     }
 
     private func u32(_ value: UInt32, _ order: ExifByteOrder) -> Data {
-        let bytes = [UInt8(value >> 24), UInt8((value >> 16) & 0xFF), UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)]
-        return Data(order == .bigEndian ? bytes : bytes.reversed())
+        Data(BinaryFixtureBuilders.u32(value, order))
     }
 
     private func u16(_ value: UInt16, _ order: ExifByteOrder) -> [UInt8] {
-        order == .bigEndian ? [UInt8(value >> 8), UInt8(value & 0xFF)] : [UInt8(value & 0xFF), UInt8(value >> 8)]
+        BinaryFixtureBuilders.u16(value, order)
     }
 
     private func minimalTIFF(make: String?, model: String, order: ExifByteOrder) -> [UInt8] {

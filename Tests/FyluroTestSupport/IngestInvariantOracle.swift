@@ -6,32 +6,51 @@ import XCTest
 @testable import FyluroEngine
 
 /// Filesystem snapshot captured without following symbolic links.
-struct TreeSnapshot {
-    struct Entry: Equatable {
-        enum Kind: Equatable {
+public struct TreeSnapshot {
+    public struct Entry: Equatable {
+        public enum Kind: Equatable {
             case file(size: Int64, sha256: String?, readable: Bool)
             case symlink(target: String)
             case directory
         }
 
-        let relativePath: String
-        let kind: Kind
-        let modificationDateEpoch: TimeInterval
-        let creationDateEpoch: TimeInterval
-        let posixMode: UInt16
+        public let relativePath: String
+        public let kind: Kind
+        public let modificationDateEpoch: TimeInterval
+        public let creationDateEpoch: TimeInterval
+        public let posixMode: UInt16
+
+        public init(
+            relativePath: String,
+            kind: Kind,
+            modificationDateEpoch: TimeInterval,
+            creationDateEpoch: TimeInterval,
+            posixMode: UInt16
+        ) {
+            self.relativePath = relativePath
+            self.kind = kind
+            self.modificationDateEpoch = modificationDateEpoch
+            self.creationDateEpoch = creationDateEpoch
+            self.posixMode = posixMode
+        }
     }
 
-    let rootPath: String
-    let entries: [String: Entry]
+    public let rootPath: String
+    public let entries: [String: Entry]
 
-    var files: [String: Entry] {
+    public init(rootPath: String, entries: [String: Entry]) {
+        self.rootPath = rootPath
+        self.entries = entries
+    }
+
+    public var files: [String: Entry] {
         entries.filter {
             if case .file = $0.value.kind { return true }
             return false
         }
     }
 
-    static func capture(rootURL: URL) throws -> TreeSnapshot {
+    public static func capture(rootURL: URL) throws -> TreeSnapshot {
         let rootPath = rootURL.resolvingSymlinksInPath().path
         var entries: [String: Entry] = [:]
         if FileManager.default.fileExists(atPath: rootPath) {
@@ -95,7 +114,7 @@ struct TreeSnapshot {
         }
     }
 
-    static func relative(_ fullPath: String, under rootPath: String) -> String {
+    public static func relative(_ fullPath: String, under rootPath: String) -> String {
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         if fullPath.hasPrefix(prefix) {
             return String(fullPath.dropFirst(prefix.count))
@@ -103,12 +122,12 @@ struct TreeSnapshot {
         return fullPath
     }
 
-    static func sha256OfFile(atPath path: String) throws -> String {
+    public static func sha256OfFile(atPath path: String) throws -> String {
         let data = try Data(contentsOf: URL(fileURLWithPath: path, isDirectory: false))
         return sha256Hex(data)
     }
 
-    static func sha256Hex(_ data: Data) -> String {
+    public static func sha256Hex(_ data: Data) -> String {
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
         data.withUnsafeBytes { rawBuffer in
             _ = CC_SHA256(rawBuffer.baseAddress, CC_LONG(data.count), &digest)
@@ -117,44 +136,105 @@ struct TreeSnapshot {
     }
 }
 
-struct ParsedReceiptEvent {
-    let sessionID: String
-    let eventIndex: Int
-    let timestamp: String
-    let eventType: String
-    let phase: String
-    let data: [String: Any]
-    let rawLine: String
+public struct ParsedReceiptEvent {
+    public let sessionID: String
+    public let eventIndex: Int
+    public let timestamp: String
+    public let eventType: String
+    public let phase: String
+    public let data: [String: Any]
+    public let rawLine: String
+
+    public init(
+        sessionID: String,
+        eventIndex: Int,
+        timestamp: String,
+        eventType: String,
+        phase: String,
+        data: [String: Any],
+        rawLine: String
+    ) {
+        self.sessionID = sessionID
+        self.eventIndex = eventIndex
+        self.timestamp = timestamp
+        self.eventType = eventType
+        self.phase = phase
+        self.data = data
+        self.rawLine = rawLine
+    }
 }
 
 /// Checks ROL-6 invariants I-1 through I-10 after any real `IngestSession` run.
-enum IngestInvariantOracle {
-    struct ExternalLibraryWrite {
-        let relativePathUnderDest: String
-        let sha256: String
+public enum IngestInvariantOracle {
+    public struct ExternalLibraryWrite {
+        public let relativePathUnderDest: String
+        public let sha256: String
+
+        public init(relativePathUnderDest: String, sha256: String) {
+            self.relativePathUnderDest = relativePathUnderDest
+            self.sha256 = sha256
+        }
     }
 
-    struct RunContext {
-        let seed: UInt64
-        let runIndex: Int
-        let sandboxRoot: URL
-        let sourceRoot: URL
-        let destinationRoot: URL
-        let request: IngestRequest
-        let faultInjection: IngestFaultInjection
-        let result: IngestSessionResult
-        let observedEvents: [IngestEvent]
-        let sourceBefore: TreeSnapshot
-        let sourceAfter: TreeSnapshot
-        let sandboxBefore: TreeSnapshot
-        let sandboxAfter: TreeSnapshot
-        let destBefore: TreeSnapshot
-        let destAfter: TreeSnapshot
-        let externalLibraryWrites: [ExternalLibraryWrite]
-        let expectedSymlinkTargetsOutsideSource: Set<String>
+    public struct RunContext {
+        public let seed: UInt64
+        public let runIndex: Int
+        public let sandboxRoot: URL
+        public let sourceRoot: URL
+        public let destinationRoot: URL
+        public let request: IngestRequest
+        public let faultInjection: IngestFaultInjection
+        public let result: IngestSessionResult
+        public let observedEvents: [IngestEvent]
+        public let sourceBefore: TreeSnapshot
+        public let sourceAfter: TreeSnapshot
+        public let sandboxBefore: TreeSnapshot
+        public let sandboxAfter: TreeSnapshot
+        public let destBefore: TreeSnapshot
+        public let destAfter: TreeSnapshot
+        public let externalLibraryWrites: [ExternalLibraryWrite]
+        public let expectedSymlinkTargetsOutsideSource: Set<String>
+
+        public init(
+            seed: UInt64,
+            runIndex: Int,
+            sandboxRoot: URL,
+            sourceRoot: URL,
+            destinationRoot: URL,
+            request: IngestRequest,
+            faultInjection: IngestFaultInjection,
+            result: IngestSessionResult,
+            observedEvents: [IngestEvent],
+            sourceBefore: TreeSnapshot,
+            sourceAfter: TreeSnapshot,
+            sandboxBefore: TreeSnapshot,
+            sandboxAfter: TreeSnapshot,
+            destBefore: TreeSnapshot,
+            destAfter: TreeSnapshot,
+            externalLibraryWrites: [ExternalLibraryWrite],
+            expectedSymlinkTargetsOutsideSource: Set<String>
+        ) {
+            self.seed = seed
+            self.runIndex = runIndex
+            self.sandboxRoot = sandboxRoot
+            self.sourceRoot = sourceRoot
+            self.destinationRoot = destinationRoot
+            self.request = request
+            self.faultInjection = faultInjection
+            self.result = result
+            self.observedEvents = observedEvents
+            self.sourceBefore = sourceBefore
+            self.sourceAfter = sourceAfter
+            self.sandboxBefore = sandboxBefore
+            self.sandboxAfter = sandboxAfter
+            self.destBefore = destBefore
+            self.destAfter = destAfter
+            self.externalLibraryWrites = externalLibraryWrites
+            self.expectedSymlinkTargetsOutsideSource = expectedSymlinkTargetsOutsideSource
+        }
     }
 
-    static func verify(
+    public static func verify(
         _ ctx: RunContext,
         file: StaticString = #filePath,
         line: UInt = #line
@@ -1151,7 +1231,7 @@ enum IngestInvariantOracle {
         return parsed
     }
 
-    private static func matchesPathScheme(relativePath: String, scheme: ImportPathScheme) -> Bool {
+    public static func matchesPathScheme(relativePath: String, scheme: ImportPathScheme) -> Bool {
         let components = relativePath.split(separator: "/").map(String.init)
         guard components.count >= 2 else { return false }
 

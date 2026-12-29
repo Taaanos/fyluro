@@ -73,26 +73,9 @@ final class LauncherAccessibilityAuditTests: XCTestCase {
     }
 
     private func makeIsolatedViewModel() -> (viewModel: LauncherViewModel, defaults: UserDefaults) {
-        let suiteName = "fyluro-a11y-audit-tests-\(UUID().uuidString)"
-        isolatedSuiteNames.append(suiteName)
-        let defaults = UserDefaults(suiteName: suiteName)!
-        let pathSchemeStore = LauncherPathSchemeSettingsStore(
-            pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
-        )
-        let viewModel = LauncherViewModel(
-            sourceDefaulting: StubLauncherSourceDefaulting(path: nil),
-            destinationRemembering: StubLauncherDestinationRemembering(initialPath: nil),
-            destinationDefaulting: StubLauncherDestinationDefaulting(path: nil),
-            pathSchemeSettingsStore: pathSchemeStore,
-            filmModeRemembering: LauncherFilmModeMemory(userDefaults: defaults),
-            cameraLabelsPreference: StubCameraLabelsPreference(isEnabled: false),
-            finderOpening: StubLauncherFinderOpening(),
-            userDefaults: defaults,
-            devHooksState: .disabled,
-            workspaceNotificationCenter: NotificationCenter()
-        )
-        viewModel.hasPreparedLaunchDefaults = true
-        return (viewModel, defaults)
+        let isolated = makeIsolatedLauncherViewModel(suitePrefix: "fyluro-a11y-audit-tests")
+        isolatedSuiteNames.append(isolated.suiteName)
+        return (isolated.viewModel, isolated.defaults)
     }
 
     private func host<Content: View>(

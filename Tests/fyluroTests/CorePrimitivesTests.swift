@@ -1,4 +1,5 @@
 import Foundation
+import FyluroTestSupport
 import XCTest
 @testable import FyluroCore
 
@@ -44,7 +45,7 @@ final class CorePrimitivesTests: XCTestCase {
     }
 
     func testLookupKeyIdempotenceAndCaseNFCInvarianceProperty() {
-        var rng = SplitMix64(seed: 0xF110_2026_0003)
+        var rng = SplitMix64RNG(seed: 0xF110_2026_0003)
         let segments = ["Alpha", "beta", "Caf\u{00E9}", "Cafe\u{0301}", "2025", "IMG_0001.DNG", "Photos", "raw"]
 
         for _ in 0..<200 {
@@ -221,21 +222,5 @@ final class CorePrimitivesTests: XCTestCase {
         XCTAssertFalse(UnicodeScalarSafety.isControlOrBidiScalar("A"))
         XCTAssertFalse(UnicodeScalarSafety.isControlOrBidiScalar(" "))
         XCTAssertFalse(UnicodeScalarSafety.isControlOrBidiScalar("é"))
-    }
-}
-
-private struct SplitMix64 {
-    private var state: UInt64
-
-    init(seed: UInt64) {
-        self.state = seed
-    }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
     }
 }

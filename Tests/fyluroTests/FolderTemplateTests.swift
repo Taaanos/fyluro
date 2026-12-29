@@ -1,38 +1,11 @@
 import Foundation
+import FyluroTestSupport
 import XCTest
 @testable import FyluroCore
 
-private struct FolderTemplateTestRNG {
-    private var state: UInt64
-
-    init(seed: UInt64) {
-        self.state = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed
-    }
-
-    mutating func nextUInt64() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
-    }
-
-    mutating func nextInt(upperBound: Int) -> Int {
-        Int(nextUInt64() % UInt64(upperBound))
-    }
-
-    mutating func nextBool() -> Bool {
-        (nextUInt64() & 1) == 1
-    }
-
-    mutating func pick<T>(_ items: [T]) -> T {
-        items[nextInt(upperBound: items.count)]
-    }
-}
-
 final class FolderTemplateTests: XCTestCase {
     func testFixedSeedPropertyRoundTripAndCollapseHygiene() throws {
-        var rng = FolderTemplateTestRNG(seed: 0xAD11_2026)
+        var rng = SplitMix64RNG(seed: 0xAD11_2026)
         let dateTokens: [FolderTemplateToken] = [.year, .month, .day, .yearMonthCompact, .yearMonthDayCompact]
         let nonDateTokens: [FolderTemplateToken] = [.cameraModel, .mediaType, .rawSplit]
         let separators = FolderTemplateSeparator.allCases

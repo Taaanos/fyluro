@@ -8,18 +8,10 @@ import FyluroEngine
 @MainActor
 final class LauncherFailureAndWarningPresentationTests: XCTestCase {
     private func makeIsolatedViewModel() -> LauncherViewModel {
-        let suiteName = "fyluro-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        return LauncherViewModel(
-            sourceDefaulting: StubLauncherSourceDefaulting(path: nil),
-            destinationRemembering: StubLauncherDestinationRemembering(initialPath: nil),
-            destinationDefaulting: StubLauncherDestinationDefaulting(path: nil),
-            pathSchemeSettingsStore: LauncherPathSchemeSettingsStore(
-                pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
-            ),
-            filmModeRemembering: LauncherFilmModeMemory(userDefaults: defaults),
-            workspaceNotificationCenter: NotificationCenter()
-        )
+        makeIsolatedLauncherViewModel(
+            suitePrefix: "fyluro-failure-tests",
+            hasPreparedLaunchDefaults: false
+        ).viewModel
     }
 
     func testIngestRequestAlwaysUsesSingleCopyStream() {

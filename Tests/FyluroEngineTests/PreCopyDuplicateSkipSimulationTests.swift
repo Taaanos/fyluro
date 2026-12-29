@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import FyluroCore
+import FyluroTestSupport
 import ImageIO
 import UniformTypeIdentifiers
 import XCTest
@@ -59,7 +60,7 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
         XCTAssertEqual(second.result.bytesCheckedExisting, Int64(payloadA.count + payloadB.count))
         XCTAssertFalse(FileManager.default.fileExists(atPath: second.result.stagingSessionPath))
 
-        let events = try readReceipt(atPath: second.result.receiptPath)
+        let events = try ReceiptTestHelpers.readReceiptEvents(atPath: second.result.receiptPath)
         XCTAssertTrue(events.contains { ($0["event_type"] as? String) == "PLAN_PROGRESS" })
         let summary = try XCTUnwrap(events.last { ($0["event_type"] as? String) == "SUMMARY" }?["data"] as? [String: Any])
         XCTAssertEqual(summary["verified_ok"] as? Bool, true)
@@ -205,7 +206,7 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
             }
         })
         XCTAssertEqual(mixedRun.result.finalStatus, "aborted")
-        let mixedEvents = try readReceipt(atPath: mixedRun.result.receiptPath)
+        let mixedEvents = try ReceiptTestHelpers.readReceiptEvents(atPath: mixedRun.result.receiptPath)
         let mixedSummary = try XCTUnwrap(mixedEvents.last { ($0["event_type"] as? String) == "SUMMARY" }?["data"] as? [String: Any])
         XCTAssertEqual(mixedSummary["verified_ok"] as? Bool, false)
 
@@ -218,14 +219,14 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
             }
         })
         XCTAssertEqual(dupOnlyRun.result.finalStatus, "aborted")
-        let dupEvents = try readReceipt(atPath: dupOnlyRun.result.receiptPath)
+        let dupEvents = try ReceiptTestHelpers.readReceiptEvents(atPath: dupOnlyRun.result.receiptPath)
         let dupSummary = try XCTUnwrap(dupEvents.last { ($0["event_type"] as? String) == "SUMMARY" }?["data"] as? [String: Any])
         XCTAssertEqual(dupSummary["verified_ok"] as? Bool, false)
     }
 
     func testFilmModeOptionASkipsRAWAndSidecarInPlanAndCopiesWritablePhoto() throws {
         let jpgURL = sourceRoot.appendingPathComponent("DCIM/IMG_0001.JPG")
-        try writeTinyJPEG(to: jpgURL)
+        try SyntheticMediaFixtures.writeTinyJPEG(to: jpgURL)
         let rawURL = sourceRoot.appendingPathComponent("DCIM/IMG_0002.CR2")
         try Data("raw-placeholder".utf8).write(to: rawURL)
         let xmpURL = sourceRoot.appendingPathComponent("DCIM/IMG_0001.XMP")
@@ -267,7 +268,7 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
         XCTAssertEqual(dryRun.result.counts.copied, 0)
         XCTAssertEqual(dryRun.result.counts.duplicateNotCopied, 1)
         XCTAssertEqual(dryRun.result.bytesCheckedExisting, Int64(payload.count))
-        let dryEvents = try readReceipt(atPath: dryRun.result.receiptPath)
+        let dryEvents = try ReceiptTestHelpers.readReceiptEvents(atPath: dryRun.result.receiptPath)
         XCTAssertTrue(dryEvents.contains { ($0["event_type"] as? String) == "PLAN_PROGRESS" })
 
         var sessionToCancel: IngestSession?
@@ -407,7 +408,7 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
             XCTAssertNotEqual(warning.receiptHashSHA256, warning.diskHashSHA256)
         }
 
-        let events = try readReceipt(atPath: second.result.receiptPath)
+        let events = try ReceiptTestHelpers.readReceiptEvents(atPath: second.result.receiptPath)
         let warnEvents = events.filter { ($0["event_type"] as? String) == "LIBRARY_FILE_HASH_CHANGED" }
         XCTAssertEqual(warnEvents.count, 3)
         for event in warnEvents {
@@ -432,7 +433,7 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
 
     func testFilmModeWritablePhotoDoesNotEmitFalseLibraryFileHashChangedWarning() throws {
         let jpgURL = sourceRoot.appendingPathComponent("DCIM/FILM.JPG")
-        try writeTinyJPEG(to: jpgURL)
+        try SyntheticMediaFixtures.writeTinyJPEG(to: jpgURL)
 
         let override = FilmModeOverride(
             year: 1998,
@@ -500,57 +501,6 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
             bytes[index] = seed &+ UInt8((index * 17 + 3) & 0xFF)
         }
         return Data(bytes)
-    }
-
-    private func readReceipt(atPath path: String) throws -> [[String: Any]] {
-        let data = try Data(contentsOf: URL(fileURLWithPath: path))
-        return try String(decoding: data, as: UTF8.self)
-            .split(separator: "\n")
-            .compactMap { line in
-                try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-            }
-    }
-
-    private func writeTinyJPEG(to fileURL: URL) throws {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let context = CGContext(
-            data: nil,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else {
-            throw NSError(domain: "PreCopyDuplicateSkipSimulationTests", code: 1)
-        }
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
-        guard let image = context.makeImage() else {
-            throw NSError(domain: "PreCopyDuplicateSkipSimulationTests", code: 2)
-        }
-        let properties: [String: Any] = [
-            kCGImagePropertyTIFFDictionary as String: [
-                kCGImagePropertyTIFFMake as String: "Canon",
-                kCGImagePropertyTIFFModel as String: "EOS 5D Mark IV",
-            ],
-            kCGImagePropertyExifDictionary as String: [
-                kCGImagePropertyExifDateTimeOriginal as String: "2026:07:14 10:00:00",
-            ],
-        ]
-        guard let destination = CGImageDestinationCreateWithURL(
-            fileURL as CFURL,
-            UTType.jpeg.identifier as CFString,
-            1,
-            nil
-        ) else {
-            throw NSError(domain: "PreCopyDuplicateSkipSimulationTests", code: 3)
-        }
-        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else {
-            throw NSError(domain: "PreCopyDuplicateSkipSimulationTests", code: 4)
-        }
     }
 }
 

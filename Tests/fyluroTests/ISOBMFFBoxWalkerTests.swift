@@ -193,11 +193,7 @@ final class ISOBMFFBoxWalkerTests: XCTestCase {
     }
 
     private func box(size: UInt32, type: String, payload: Data = Data()) -> Data {
-        var data = Data()
-        data.append(contentsOf: withUnsafeBytes(of: size.bigEndian) { Array($0) })
-        data.append(type.data(using: .ascii)!)
-        data.append(payload)
-        return data
+        BinaryFixtureBuilders.box(size: size, type: type, payload: payload)
     }
 
     private func makeHandle(_ data: Data, name: String = UUID().uuidString) throws -> FileHandle {

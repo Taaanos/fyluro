@@ -1,21 +1,11 @@
 import Foundation
 import FyluroCore
 import FyluroEngine
+import FyluroTestSupport
 import XCTest
 @testable import fyluro
 
 final class LibraryReceiptHashEvidenceTests: XCTestCase {
-    private struct SeededRNG {
-        var state: UInt64
-
-        mutating func next() -> UInt64 {
-            state &+= 0x9E37_79B9_7F4A_7C15
-            var z = state
-            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-            return z ^ (z >> 31)
-        }
-    }
 
     func testRelativeLibraryPathHandlesPrivatePrefixUnicodeCaseAndRejectsTraversal() {
         XCTAssertEqual(
@@ -53,7 +43,7 @@ final class LibraryReceiptHashEvidenceTests: XCTestCase {
     }
 
     func testMergePropertyPrecedenceIsDeterministicAcrossFixedSeed() {
-        var rng = SeededRNG(state: 0x5725_0400)
+        var rng = SplitMix64RNG(seed: 0x5725_0400)
         let baseDate = Date(timeIntervalSince1970: 1_750_000_000)
         let hashA = String(repeating: "a", count: 64)
         let hashB = String(repeating: "b", count: 64)

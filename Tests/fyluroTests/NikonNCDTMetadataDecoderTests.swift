@@ -75,10 +75,6 @@ final class NikonNCDTMetadataDecoderTests: XCTestCase {
     }
 
     private func box(_ type: String, payload: Data) -> Data {
-        var data = Data()
-        data.append(contentsOf: withUnsafeBytes(of: UInt32(8 + payload.count).bigEndian) { Array($0) })
-        data.append(type.data(using: .ascii)!)
-        data.append(payload)
-        return data
+        BinaryFixtureBuilders.box(type, payload: payload)
     }
 }

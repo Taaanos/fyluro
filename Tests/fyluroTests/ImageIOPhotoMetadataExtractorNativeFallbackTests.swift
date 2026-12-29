@@ -42,11 +42,11 @@ final class ImageIOPhotoMetadataExtractorNativeFallbackTests: XCTestCase {
     }
 
     private func u32(_ value: UInt32) -> [UInt8] {
-        [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF), UInt8((value >> 16) & 0xFF), UInt8(value >> 24)]
+        BinaryFixtureBuilders.u32LE(value)
     }
 
     private func u16(_ value: UInt16) -> [UInt8] {
-        [UInt8(value & 0xFF), UInt8(value >> 8)]
+        BinaryFixtureBuilders.u16LE(value)
     }
 
     /// Builds a minimal little-endian standard-magic TIFF with Make (0x010F),

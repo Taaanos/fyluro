@@ -1,4 +1,5 @@
 import Foundation
+import FyluroTestSupport
 import PDFKit
 import XCTest
 @testable import FyluroCore
@@ -36,7 +37,7 @@ final class PlanReceiptPlumbingTests: XCTestCase {
         XCTAssertEqual(result.counts.committed, 2)
         XCTAssertEqual(result.counts.conflictsRenamed, 1)
 
-        let events = try readReceiptEvents(atPath: result.receiptPath)
+        let events = try ReceiptTestHelpers.readReceiptEvents(atPath: result.receiptPath)
         let committed = events.filter {
             ($0["event_type"] as? String) == "FILE_COMMITTED"
                 && (($0["data"] as? [String: Any])?["status"] as? String) == "committed"
@@ -181,7 +182,7 @@ final class PlanReceiptPlumbingTests: XCTestCase {
             XCTAssertFalse(plannedFinal.contains(existingDupPath))
             XCTAssertEqual(plannedFinal.count, 1)
 
-            let events = try readReceiptEvents(atPath: writer.sink.path)
+            let events = try ReceiptTestHelpers.readReceiptEvents(atPath: writer.sink.path)
             let planCommitted = events.filter {
                 ($0["event_type"] as? String) == "FILE_COMMITTED" && ($0["phase"] as? String) == "plan"
             }
@@ -280,14 +281,5 @@ final class PlanReceiptPlumbingTests: XCTestCase {
             pickSource: false,
             pickDestination: false
         )
-    }
-
-    private func readReceiptEvents(atPath path: String) throws -> [[String: Any]] {
-        let data = try Data(contentsOf: URL(fileURLWithPath: path))
-        return try String(decoding: data, as: UTF8.self)
-            .split(separator: "\n")
-            .compactMap { line in
-                try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-            }
     }
 }

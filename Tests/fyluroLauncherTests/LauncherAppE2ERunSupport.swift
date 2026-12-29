@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import FyluroTestSupport
 import XCTest
 @testable import FyluroCore
 @testable import fyluroLauncher
@@ -190,25 +191,6 @@ extension LauncherAppE2ETests {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    func waitUntil(
-        timeout: TimeInterval,
-        pollInterval: TimeInterval = 0.02,
-        _ condition: () -> Bool,
-        _ message: String? = nil
-    ) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() {
-                return true
-            }
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(pollInterval))
-        }
-        if let message {
-            XCTFail(message)
-        }
-        return condition()
-    }
-
     func resolveReceiptPath(viewModel: LauncherViewModel, destination: URL) -> String? {
         XCTAssertFalse(viewModel.receiptPath.isEmpty, "Expected viewModel.receiptPath to be populated")
         guard !viewModel.receiptPath.isEmpty,
@@ -285,16 +267,7 @@ extension LauncherAppE2ETests {
     }
 
     func loadReceiptEvents(path: String) throws -> [[String: Any]] {
-        let text = try String(contentsOfFile: path, encoding: .utf8)
-        var events: [[String: Any]] = []
-        for line in text.split(separator: "\n") {
-            guard let data = line.data(using: .utf8),
-                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                continue
-            }
-            events.append(json)
-        }
-        return events
+        try ReceiptTestHelpers.readReceiptEvents(atPath: path)
     }
 
     func summaryEventData(events: [[String: Any]]) throws -> [String: Any] {

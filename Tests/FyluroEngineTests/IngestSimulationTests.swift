@@ -1,48 +1,11 @@
 import CoreGraphics
 import Foundation
 import FyluroCore
+import FyluroTestSupport
 import ImageIO
 import UniformTypeIdentifiers
 import XCTest
 @testable import FyluroEngine
-
-/// Deterministic SplitMix64 generator so any failing seed replays identically.
-private struct SeededRNG {
-    private var state: UInt64
-
-    init(seed: UInt64) {
-        self.state = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed
-    }
-
-    mutating func nextUInt64() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
-    }
-
-    mutating func nextInt(in range: ClosedRange<Int>) -> Int {
-        let span = UInt64(range.upperBound - range.lowerBound + 1)
-        return range.lowerBound + Int(nextUInt64() % span)
-    }
-
-    mutating func nextBool(probabilityPercent: Int = 50) -> Bool {
-        nextInt(in: 1...100) <= probabilityPercent
-    }
-
-    mutating func pick<T>(_ items: [T]) -> T {
-        items[nextInt(in: 0...(items.count - 1))]
-    }
-
-    mutating func nextBytes(count: Int) -> Data {
-        var bytes = [UInt8](repeating: 0, count: count)
-        for index in 0..<count {
-            bytes[index] = UInt8(truncatingIfNeeded: nextUInt64())
-        }
-        return Data(bytes)
-    }
-}
 
 private struct NoopSleepAssertionManager: IdleSleepAssertionManaging {
     func acquire(reason: String, logger: any IngestLogging) -> (any IdleSleepAssertionToken)? { nil }
@@ -230,7 +193,7 @@ final class IngestSimulationTests: XCTestCase {
     /// Verifies overlap preflight (ROL-6 Section 11, I-1, I-9) rejects source==dest,
     /// dest inside source, and source inside dest with zero filesystem writes.
     func testOverlappingPathsRejectBeforeAnyWrite() throws {
-        var rng = SeededRNG(seed: 0xF550_0001)
+        var rng = SplitMix64RNG(seed: 0xF550_0001)
         let card = try generateCardAndDestination(seed: 0xF550_0001, rng: &rng)
         let nestedDest = card.sourceURL.appendingPathComponent("nested-dest", isDirectory: true)
         let nestedSource = card.destURL.appendingPathComponent("nested-source", isDirectory: true)
@@ -293,10 +256,10 @@ final class IngestSimulationTests: XCTestCase {
 
         for index in 1...totalFiles {
             let fileURL = dcimURL.appendingPathComponent(String(format: "IMG_%04d.JPG", index))
-            try writeTinyJPEG(
+            try SyntheticMediaFixtures.writeTinyJPEG(
                 to: fileURL,
-                make: "Canon",
-                model: "EOS R5",
+                tiffMake: "Canon",
+                tiffModel: "EOS R5",
                 dateTimeOriginal: "2025:06:15 12:00:00",
                 seedByte: UInt8(truncatingIfNeeded: index)
             )
@@ -445,7 +408,7 @@ final class IngestSimulationTests: XCTestCase {
         mode: ScenarioMode,
         allowHardwareVerification: Bool = true
     ) throws -> Int {
-        var rng = SeededRNG(seed: seed)
+        var rng = SplitMix64RNG(seed: seed)
         let card = try generateCardAndDestination(seed: seed, rng: &rng)
         let baseScheme = randomPathScheme(rng: &rng)
         let medium = rng.pick([DestinationMediumType.rotationalHDD, .solidState, .unknown])
@@ -701,7 +664,7 @@ final class IngestSimulationTests: XCTestCase {
         cancelTrigger: CancelTrigger,
         raceMode: ConcurrentRaceMode,
         allowPathSchemeChange: Bool = false,
-        rng: inout SeededRNG
+        rng: inout SplitMix64RNG
     ) throws -> RunOutcome {
         let sessionID = String(format: "sim-%@-%016llx-r%d-%04x", invocationTag, seed, runIndex, rng.nextInt(in: 0...0xFFFF))
         let request = IngestRequest(
@@ -855,7 +818,7 @@ final class IngestSimulationTests: XCTestCase {
 
     // MARK: - Seeded Generators
 
-    private func generateCardAndDestination(seed: UInt64, rng: inout SeededRNG) throws -> GeneratedCard {
+    private func generateCardAndDestination(seed: UInt64, rng: inout SplitMix64RNG) throws -> GeneratedCard {
         let sandboxURL = tempRoot.appendingPathComponent(String(format: "seed-%016llx", seed), isDirectory: true)
         let sourceURL = sandboxURL.appendingPathComponent("source", isDirectory: true)
         let destURL = sandboxURL.appendingPathComponent("dest", isDirectory: true)
@@ -905,10 +868,10 @@ final class IngestSimulationTests: XCTestCase {
                 let filename = String(format: "IMG_%04d.JPG", idx)
                 let fileURL = folder.appendingPathComponent(filename, isDirectory: false)
                 let exifDate = String(format: "%04d:%02d:%02d 12:%02d:00", year, month, day, idx % 60)
-                try writeTinyJPEG(
+                try SyntheticMediaFixtures.writeTinyJPEG(
                     to: fileURL,
-                    make: cam.make,
-                    model: cam.model,
+                    tiffMake: cam.make,
+                    tiffModel: cam.model,
                     dateTimeOriginal: exifDate,
                     seedByte: UInt8((idx &* 37 &+ Int(seed & 0xFF)) & 0xFF)
                 )
@@ -937,7 +900,7 @@ final class IngestSimulationTests: XCTestCase {
                 // Valid PNG without EXIF (tests mtime fallback + unknown-camera).
                 let filename = String(format: "SHOT_%04d.PNG", idx)
                 let fileURL = folder.appendingPathComponent(filename, isDirectory: false)
-                try writeTinyPNG(to: fileURL, seedByte: UInt8((idx &* 53) & 0xFF))
+                try SyntheticMediaFixtures.writeTinyPNG(to: fileURL, seedByte: UInt8((idx &* 53) & 0xFF))
                 try FileManager.default.setAttributes(
                     [.creationDate: mtime.addingTimeInterval(-3600), .modificationDate: mtime],
                     ofItemAtPath: fileURL.path
@@ -1049,7 +1012,7 @@ final class IngestSimulationTests: XCTestCase {
         )
     }
 
-    private func randomPathScheme(rng: inout SeededRNG) -> ImportPathScheme {
+    private func randomPathScheme(rng: inout SplitMix64RNG) -> ImportPathScheme {
         ImportPathScheme(
             chronologicalLayout: rng.pick(PathChronologicalLayout.allCases),
             includeCameraFolder: rng.nextBool(),
@@ -1057,7 +1020,7 @@ final class IngestSimulationTests: XCTestCase {
         )
     }
 
-    private func randomFilmMode(rng: inout SeededRNG) -> FilmModeOverride {
+    private func randomFilmMode(rng: inout SplitMix64RNG) -> FilmModeOverride {
         FilmModeOverride(
             year: rng.nextInt(in: 1985...2005),
             month: rng.nextInt(in: 1...12),
@@ -1069,7 +1032,7 @@ final class IngestSimulationTests: XCTestCase {
         )
     }
 
-    private func randomFaultInjection(rng: inout SeededRNG, maxFiles: Int) -> IngestFaultInjection {
+    private func randomFaultInjection(rng: inout SplitMix64RNG, maxFiles: Int) -> IngestFaultInjection {
         var fault = IngestFaultInjection.none
         let roll = rng.nextInt(in: 1...100)
         switch roll {
@@ -1094,7 +1057,7 @@ final class IngestSimulationTests: XCTestCase {
         return fault
     }
 
-    private func randomCancelTrigger(rng: inout SeededRNG, maxFiles: Int) -> CancelTrigger {
+    private func randomCancelTrigger(rng: inout SplitMix64RNG, maxFiles: Int) -> CancelTrigger {
         guard rng.nextBool(probabilityPercent: 20) else {
             return .none
         }
@@ -1109,7 +1072,7 @@ final class IngestSimulationTests: XCTestCase {
         ])
     }
 
-    private func randomRaceMode(rng: inout SeededRNG) -> ConcurrentRaceMode {
+    private func randomRaceMode(rng: inout SplitMix64RNG) -> ConcurrentRaceMode {
         let roll = rng.nextInt(in: 1...100)
         if roll <= 15 { return .conflictAtFirstPlannedFinal }
         if roll <= 25 { return .duplicateAtFirstPlannedFinal }
@@ -1130,70 +1093,10 @@ final class IngestSimulationTests: XCTestCase {
         return Date(timeIntervalSince1970: floor(raw.timeIntervalSince1970))
     }
 
-    private func writeTinyJPEG(
-        to url: URL,
-        make: String,
-        model: String,
-        dateTimeOriginal: String,
-        seedByte: UInt8
-    ) throws {
-        let image = try makeTinyCGImage(seedByte: seedByte)
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
-            throw NSError(domain: "IngestSimulationTests", code: 1)
-        }
-        let properties: [CFString: Any] = [
-            kCGImagePropertyTIFFDictionary: [
-                kCGImagePropertyTIFFMake: make,
-                kCGImagePropertyTIFFModel: model,
-            ],
-            kCGImagePropertyExifDictionary: [
-                kCGImagePropertyExifDateTimeOriginal: dateTimeOriginal,
-            ],
-        ]
-        CGImageDestinationAddImage(dest, image, properties as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else {
-            throw NSError(domain: "IngestSimulationTests", code: 2)
-        }
-    }
-
-    private func writeTinyPNG(to url: URL, seedByte: UInt8) throws {
-        let image = try makeTinyCGImage(seedByte: seedByte)
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-            throw NSError(domain: "IngestSimulationTests", code: 3)
-        }
-        CGImageDestinationAddImage(dest, image, nil)
-        guard CGImageDestinationFinalize(dest) else {
-            throw NSError(domain: "IngestSimulationTests", code: 4)
-        }
-    }
-
-    private func makeTinyCGImage(seedByte: UInt8) throws -> CGImage {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        var pixels: [UInt8] = [
-            seedByte, seedByte ^ 0x55, seedByte ^ 0xAA, 255,
-            seedByte ^ 0x11, seedByte, 128, 255,
-            64, seedByte ^ 0x33, seedByte, 255,
-            255, 128, seedByte, 255,
-        ]
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
-        guard let context = CGContext(
-            data: &pixels,
-            width: 2,
-            height: 2,
-            bitsPerComponent: 8,
-            bytesPerRow: 8,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo.rawValue
-        ), let image = context.makeImage() else {
-            throw NSError(domain: "IngestSimulationTests", code: 5)
-        }
-        return image
-    }
-
     // MARK: - Path-Scheme Preflight Guard (ST-24, ROL-6 Section 11, ADR-010)
 
     func testPathSchemeMismatchBlocksRealRunBeforeAnyWrite() throws {
-        var rng = SeededRNG(seed: 0xF660_0001)
+        var rng = SplitMix64RNG(seed: 0xF660_0001)
         let card = try generateCardAndDestination(seed: 0xF660_0001, rng: &rng)
         let schemeA = ImportPathScheme.default
         let schemeB = ImportPathScheme(
@@ -1223,7 +1126,7 @@ final class IngestSimulationTests: XCTestCase {
     }
 
     func testPathSchemeMismatchOverrideRecordsFieldsAndUpdatesLatestScheme() throws {
-        var rng = SeededRNG(seed: 0xF660_0002)
+        var rng = SplitMix64RNG(seed: 0xF660_0002)
         let card = try generateCardAndDestination(seed: 0xF660_0002, rng: &rng)
         let schemeA = ImportPathScheme.default
         let schemeB = ImportPathScheme(
@@ -1251,7 +1154,7 @@ final class IngestSimulationTests: XCTestCase {
             )
         )
 
-        let run2Events = try readReceiptEvents(at: URL(fileURLWithPath: run2.receiptPath))
+        let run2Events = try ReceiptTestHelpers.readReceiptEvents(at: URL(fileURLWithPath: run2.receiptPath))
         let sessionStartedData = try XCTUnwrap(run2Events.first(where: { $0["event_type"] as? String == "SESSION_STARTED" })?["data"] as? [String: Any])
         let summaryData = try XCTUnwrap(run2Events.first(where: { $0["event_type"] as? String == "SUMMARY" })?["data"] as? [String: Any])
         XCTAssertEqual(sessionStartedData["path_scheme_override"] as? Bool, true)
@@ -1277,7 +1180,7 @@ final class IngestSimulationTests: XCTestCase {
     }
 
     func testPathSchemeMismatchAllowsDryRunWithWarningWithoutChangingArchiveScheme() throws {
-        var rng = SeededRNG(seed: 0xF660_0003)
+        var rng = SplitMix64RNG(seed: 0xF660_0003)
         let card = try generateCardAndDestination(seed: 0xF660_0003, rng: &rng)
         let schemeA = ImportPathScheme.default
         let schemeB = ImportPathScheme(
@@ -1301,7 +1204,7 @@ final class IngestSimulationTests: XCTestCase {
             )
         )
 
-        let dryEvents = try readReceiptEvents(at: URL(fileURLWithPath: dryRun.receiptPath))
+        let dryEvents = try ReceiptTestHelpers.readReceiptEvents(at: URL(fileURLWithPath: dryRun.receiptPath))
         let dryStartedData = try XCTUnwrap(dryEvents.first(where: { $0["event_type"] as? String == "SESSION_STARTED" })?["data"] as? [String: Any])
         let drySummaryData = try XCTUnwrap(dryEvents.first(where: { $0["event_type"] as? String == "SUMMARY" })?["data"] as? [String: Any])
         XCTAssertEqual(dryStartedData["path_scheme_mismatch"] as? Bool, true)
@@ -1321,7 +1224,7 @@ final class IngestSimulationTests: XCTestCase {
     }
 
     func testPathSchemeEvidenceRulesForCrashedEmptyAppleDoubleAndUnreadableReceipts() throws {
-        var rng = SeededRNG(seed: 0xF660_0004)
+        var rng = SplitMix64RNG(seed: 0xF660_0004)
         let card = try generateCardAndDestination(seed: 0xF660_0004, rng: &rng)
         let schemeA = ImportPathScheme.default
         let schemeB = ImportPathScheme(
@@ -1424,7 +1327,7 @@ final class IngestSimulationTests: XCTestCase {
     }
 
     func testCustomTemplateIngestRerunDuplicatesAndPreflightCrossMacRecovery() throws {
-        var rng = SeededRNG(seed: 0xAD11_0001)
+        var rng = SplitMix64RNG(seed: 0xAD11_0001)
         let card = try generateCardAndDestination(seed: 0xAD11_0001, rng: &rng)
         let customTemplate = try FolderTemplate(
             canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/{media_type}_{raw_split}"
@@ -1439,7 +1342,7 @@ final class IngestSimulationTests: XCTestCase {
         XCTAssertEqual(run1.finalStatus, "completed")
         XCTAssertGreaterThan(run1.counts.committed, 0)
 
-        let run1Events = try readReceiptEvents(at: URL(fileURLWithPath: run1.receiptPath))
+        let run1Events = try ReceiptTestHelpers.readReceiptEvents(at: URL(fileURLWithPath: run1.receiptPath))
         let summaryData = try XCTUnwrap(run1Events.first(where: { $0["event_type"] as? String == "SUMMARY" })?["data"] as? [String: Any])
         XCTAssertEqual(summaryData["path_scheme"] as? String, customScheme.receiptPathSchemeString)
 
@@ -1476,7 +1379,7 @@ final class IngestSimulationTests: XCTestCase {
     }
 
     func testHardwareVerificationReceiptRecordsDegradedFallbacksOnlyWhenTriggered() throws {
-        var cleanRNG = SeededRNG(seed: 0x53_0001)
+        var cleanRNG = SplitMix64RNG(seed: 0x53_0001)
         let cleanCard = try generateCardAndDestination(seed: 0x53_0001, rng: &cleanRNG)
 
         let cleanSession = makeBasicSession(
@@ -1495,7 +1398,7 @@ final class IngestSimulationTests: XCTestCase {
         XCTAssertEqual(cleanResult.finalStatus, "completed")
         XCTAssertEqual(cleanResult.hardwareVerificationStatus, .full)
 
-        let cleanEvents = try readReceiptEvents(at: URL(fileURLWithPath: cleanResult.receiptPath))
+        let cleanEvents = try ReceiptTestHelpers.readReceiptEvents(at: URL(fileURLWithPath: cleanResult.receiptPath))
         let cleanSummary = try XCTUnwrap(
             cleanEvents.last { ($0["event_type"] as? String) == "SUMMARY" }?["data"] as? [String: Any]
         )
@@ -1503,7 +1406,7 @@ final class IngestSimulationTests: XCTestCase {
         XCTAssertNil(cleanSummary["hardware_verification_degraded"])
         XCTAssertNil(cleanSummary["hardware_verification_fallbacks"])
 
-        var degradedRNG = SeededRNG(seed: 0x53_0002)
+        var degradedRNG = SplitMix64RNG(seed: 0x53_0002)
         let degradedCard = try generateCardAndDestination(seed: 0x53_0002, rng: &degradedRNG)
 
         let degradedSession = makeBasicSession(
@@ -1530,7 +1433,7 @@ final class IngestSimulationTests: XCTestCase {
             .degraded(fallbacks: [.fullFsyncUnsupported, .readNoCacheUnsupported])
         )
 
-        let degradedEvents = try readReceiptEvents(at: URL(fileURLWithPath: degradedResult.receiptPath))
+        let degradedEvents = try ReceiptTestHelpers.readReceiptEvents(at: URL(fileURLWithPath: degradedResult.receiptPath))
         let degradedSummary = try XCTUnwrap(
             degradedEvents.last { ($0["event_type"] as? String) == "SUMMARY" }?["data"] as? [String: Any]
         )
@@ -1575,16 +1478,6 @@ final class IngestSimulationTests: XCTestCase {
         )
         session.idleSleepAssertionManager = NoopSleepAssertionManager()
         return session
-    }
-
-    private func readReceiptEvents(at url: URL) throws -> [[String: Any]] {
-        let data = try Data(contentsOf: url)
-        let text = String(decoding: data, as: UTF8.self)
-        return try text
-            .split(separator: "\n")
-            .compactMap { line in
-                try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-            }
     }
 
     private func syntheticReceiptLine(eventType: String, sessionID: String = "s", timestamp: String = "2026-12-26T08:00:00Z", data: [String: Any]) -> Data {

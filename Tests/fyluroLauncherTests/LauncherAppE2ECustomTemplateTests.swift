@@ -1,6 +1,7 @@
 import Foundation
 import FyluroCore
 import FyluroEngine
+import FyluroTestSupport
 import XCTest
 @testable import fyluroLauncher
 
@@ -45,23 +46,6 @@ final class LauncherAppE2ECustomTemplateTests: XCTestCase {
             try FileManager.default.setAttributes([.modificationDate: captureDate], ofItemAtPath: fileURL.path)
         }
         return (sourceURL, files)
-    }
-
-    private func readReceiptEvents(at receiptPath: String) throws -> [[String: Any]] {
-        let raw = try Data(contentsOf: URL(fileURLWithPath: receiptPath))
-        let lines = String(decoding: raw, as: UTF8.self).split(separator: "\n")
-        return try lines.compactMap {
-            try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
-        }
-    }
-
-    @MainActor
-    private func waitUntilMain(timeout: TimeInterval = 20.0, _ predicate: @escaping () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !predicate() && Date() < deadline {
-            try await Task.sleep(nanoseconds: 25_000_000)
-        }
-        XCTAssertTrue(predicate(), "Timed out waiting for condition after \(timeout)s")
     }
 
     @MainActor
@@ -132,7 +116,7 @@ final class LauncherAppE2ECustomTemplateTests: XCTestCase {
         }
         XCTAssertEqual(viewModel.uiState, .success)
 
-        let events = try readReceiptEvents(at: viewModel.receiptPath)
+        let events = try ReceiptTestHelpers.readReceiptEvents(atPath: viewModel.receiptPath)
         let sessionStarted = try XCTUnwrap(events.first(where: { $0["event_type"] as? String == "SESSION_STARTED" })?["data"] as? [String: Any])
         let summaryData = try XCTUnwrap(events.first(where: { $0["event_type"] as? String == "SUMMARY" })?["data"] as? [String: Any])
         XCTAssertEqual(sessionStarted["path_scheme"] as? String, customScheme.receiptPathSchemeString)
@@ -230,7 +214,7 @@ final class LauncherAppE2ECustomTemplateTests: XCTestCase {
         }
         XCTAssertEqual(viewModel.uiState, .success)
 
-        let events = try readReceiptEvents(at: viewModel.receiptPath)
+        let events = try ReceiptTestHelpers.readReceiptEvents(atPath: viewModel.receiptPath)
         let summaryData = try XCTUnwrap(events.first(where: { $0["event_type"] as? String == "SUMMARY" })?["data"] as? [String: Any])
         let touchedPaths = try XCTUnwrap(summaryData["touched_paths"] as? [String: Any])
         let writtenFinal = try XCTUnwrap(touchedPaths["written_final_files"] as? [String])

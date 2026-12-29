@@ -90,12 +90,10 @@ final class AVFoundationAudioMetadataExtractorTests: XCTestCase {
             return box
         }
         func appendU16BE(_ value: UInt16, to data: inout Data) {
-            var be = value.bigEndian
-            withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
+            BinaryFixtureBuilders.appendU16BE(value, to: &data)
         }
         func appendU32BE(_ value: UInt32, to data: inout Data) {
-            var be = value.bigEndian
-            withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
+            BinaryFixtureBuilders.appendU32BE(value, to: &data)
         }
         func appendU64BE(_ value: UInt64, to data: inout Data) {
             var be = value.bigEndian
@@ -134,12 +132,10 @@ final class AVFoundationAudioMetadataExtractorTests: XCTestCase {
 
     private func makeSyntheticWAV() -> Data {
         func appendU16LE(_ value: UInt16, to data: inout Data) {
-            var le = value.littleEndian
-            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+            BinaryFixtureBuilders.appendU16LE(value, to: &data)
         }
         func appendU32LE(_ value: UInt32, to data: inout Data) {
-            var le = value.littleEndian
-            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+            BinaryFixtureBuilders.appendU32LE(value, to: &data)
         }
 
         var fmt = Data("fmt ".utf8)

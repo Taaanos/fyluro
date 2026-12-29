@@ -86,15 +86,7 @@ final class VideoEmbeddedBoxMetadataResolverVendorTierTests: XCTestCase {
     }
 
     private func box(_ type: String, payload: Data = Data()) -> Data {
-        var data = Data()
-        data.append(contentsOf: withUnsafeBytes(of: UInt32(8 + payload.count).bigEndian) { Array($0) })
-        // FourCC bytes are one raw byte per character (0xA9 for '©', not its
-        // 2-byte UTF-8 encoding) -- the inverse of ISOBMFFBoxWalker.fourCC,
-        // needed for tags like "\u{A9}mak". Plain .ascii encoding would
-        // return nil (and crash the force-unwrap) for any such type string.
-        data.append(Data(type.unicodeScalars.map { UInt8($0.value & 0xFF) }))
-        data.append(payload)
-        return data
+        BinaryFixtureBuilders.box(type, payload: payload)
     }
 
     private func writeFile(_ data: Data, name: String = UUID().uuidString) throws -> URL {

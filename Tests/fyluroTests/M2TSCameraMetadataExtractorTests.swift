@@ -109,7 +109,7 @@ final class M2TSCameraMetadataExtractorTests: XCTestCase {
     }
 
     private func seiTypeSizePayload(type: Int, payload: [UInt8]) -> [UInt8] {
-        [UInt8(type)] + [UInt8(payload.count)] + payload // (kept < 255 in all these tests, no continuation needed)
+        BinaryFixtureBuilders.seiTypeSizePayload(type: type, payload: payload)
     }
 
     private func nalUnit(type: UInt8, rbsp: [UInt8]) -> [UInt8] {

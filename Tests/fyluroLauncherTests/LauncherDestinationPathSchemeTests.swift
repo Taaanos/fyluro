@@ -482,13 +482,4 @@ final class LauncherDestinationPathSchemeTests: XCTestCase {
             return false
         }
     }
-
-    @MainActor
-    private func waitUntilMain(timeout: TimeInterval = 5.0, _ predicate: @escaping () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !predicate() && Date() < deadline {
-            try await Task.sleep(nanoseconds: 25_000_000)
-        }
-        XCTAssertTrue(predicate(), "Timed out waiting for condition after \(timeout)s")
-    }
 }

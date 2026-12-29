@@ -99,12 +99,7 @@ final class VideoEmbeddedBoxMetadataResolverTests: XCTestCase {
     }
 
     private func box(_ type: String, payload: Data = Data()) -> Data {
-        var data = Data()
-        let size = UInt32(8 + payload.count)
-        data.append(contentsOf: withUnsafeBytes(of: size.bigEndian) { Array($0) })
-        data.append(type.data(using: .ascii)!)
-        data.append(payload)
-        return data
+        BinaryFixtureBuilders.box(type, payload: payload)
     }
 
     private func fullBoxPayload(_ content: Data) -> Data {

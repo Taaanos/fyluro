@@ -34,19 +34,24 @@ let package = Package(
             name: "fyluroLauncher",
             dependencies: ["FyluroCore", "FyluroEngine"]
         ),
+        .target(
+            name: "FyluroTestSupport",
+            dependencies: ["FyluroCore", "FyluroEngine"],
+            path: "Tests/FyluroTestSupport"
+        ),
         .testTarget(
             name: "fyluroTests",
-            dependencies: ["fyluro", "FyluroCore", "FyluroEngine"],
+            dependencies: ["fyluro", "FyluroCore", "FyluroEngine", "FyluroTestSupport"],
             // Oracle snapshot JSON is read via #filePath, not bundled.
             exclude: ["Fixtures"]
         ),
         .testTarget(
             name: "FyluroEngineTests",
-            dependencies: ["FyluroEngine", "FyluroCore"]
+            dependencies: ["FyluroEngine", "FyluroCore", "FyluroTestSupport"]
         ),
         .testTarget(
             name: "fyluroLauncherTests",
-            dependencies: ["fyluroLauncher", "FyluroCore"]
+            dependencies: ["fyluroLauncher", "FyluroCore", "FyluroTestSupport"]
         ),
     ]
 )

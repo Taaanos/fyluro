@@ -98,12 +98,11 @@ final class NativeRAWIdentityFallbackReaderTests: XCTestCase {
     }
 
     private func u32(_ value: UInt32, _ order: ExifByteOrder) -> [UInt8] {
-        let bytes = [UInt8(value >> 24), UInt8((value >> 16) & 0xFF), UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)]
-        return order == .bigEndian ? bytes : bytes.reversed()
+        BinaryFixtureBuilders.u32(value, order)
     }
 
     private func u16(_ value: UInt16, _ order: ExifByteOrder) -> [UInt8] {
-        order == .bigEndian ? [UInt8(value >> 8), UInt8(value & 0xFF)] : [UInt8(value & 0xFF), UInt8(value >> 8)]
+        BinaryFixtureBuilders.u16(value, order)
     }
 
     private func minimalTIFF(make: String?, model: String?, magic: UInt16, order: ExifByteOrder) -> [UInt8] {
@@ -136,11 +135,7 @@ final class NativeRAWIdentityFallbackReaderTests: XCTestCase {
     }
 
     private func box(_ type: String, payload: Data) -> Data {
-        var data = Data()
-        data.append(contentsOf: u32(UInt32(8 + payload.count), .bigEndian))
-        data.append(Data(type.unicodeScalars.map { UInt8($0.value & 0xFF) }))
-        data.append(payload)
-        return data
+        BinaryFixtureBuilders.box(type, payload: payload)
     }
 
     private func minimalCR3(make: String, model: String) -> Data {

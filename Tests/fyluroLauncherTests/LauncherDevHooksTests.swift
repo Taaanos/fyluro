@@ -463,32 +463,24 @@ private final class CancellingStubLauncherSourceScanner: LauncherSourceScanning,
     private var observedCancellation = false
     private var exited = false
 
-    private func waitUntil(timeout: TimeInterval, _ predicate: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            lock.lock()
-            let done = predicate()
-            lock.unlock()
-            if done {
-                return true
-            }
-            try? await Task.sleep(nanoseconds: 10_000_000)
+    private func waitUntil(timeout: TimeInterval, _ predicate: @escaping @Sendable () -> Bool) async -> Bool {
+        await waitUntilAsync(timeout: timeout) {
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return predicate()
         }
-        lock.lock()
-        defer { lock.unlock() }
-        return predicate()
     }
 
     func waitForScanStart(timeout: TimeInterval) async -> Bool {
-        await waitUntil(timeout: timeout) { started }
+        await waitUntil(timeout: timeout) { self.started }
     }
 
     func waitForCancellationObserved(timeout: TimeInterval) async -> Bool {
-        await waitUntil(timeout: timeout) { observedCancellation }
+        await waitUntil(timeout: timeout) { self.observedCancellation }
     }
 
     func waitForScanExit(timeout: TimeInterval) async -> Bool {
-        await waitUntil(timeout: timeout) { exited }
+        await waitUntil(timeout: timeout) { self.exited }
     }
 
     func scan(

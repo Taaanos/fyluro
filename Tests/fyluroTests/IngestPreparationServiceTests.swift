@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import FyluroTestSupport
 import ImageIO
 import UniformTypeIdentifiers
 import XCTest
@@ -138,7 +139,14 @@ final class IngestPreparationServiceTests: RuntimeFixtureTestCase {
             at: photoURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try writeTinyJPEG(to: photoURL, tiffModel: "Canon EOS 5D Mark IV", exifBodySerial: "DSLR123")
+        try SyntheticMediaFixtures.writeTinyJPEG(
+            to: photoURL,
+            tiffMake: "DJI",
+            tiffModel: "Canon EOS 5D Mark IV",
+            tiffDateTime: "2025:03:09 16:43:06",
+            dateTimeOriginal: "2025:03:09 13:13:11",
+            exifBodySerial: "DSLR123"
+        )
 
         let override = FilmModeOverride(year: 1998, month: 7, camera: "Pentax K1000", filmStock: "Kodak Gold 200", iso: 200, creator: nil, copyright: nil)
 
@@ -182,7 +190,14 @@ final class IngestPreparationServiceTests: RuntimeFixtureTestCase {
             at: photoURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try writeTinyJPEG(to: photoURL, tiffModel: "Canon EOS 5D Mark IV", exifBodySerial: "DSLR123")
+        try SyntheticMediaFixtures.writeTinyJPEG(
+            to: photoURL,
+            tiffMake: "DJI",
+            tiffModel: "Canon EOS 5D Mark IV",
+            tiffDateTime: "2025:03:09 16:43:06",
+            dateTimeOriginal: "2025:03:09 13:13:11",
+            exifBodySerial: "DSLR123"
+        )
 
         let videoURL = try createBinaryFile(path: "PRIVATE/CLIP_0001.MOV", bytes: 64)
         let videoDate = Date(timeIntervalSince1970: 1_708_516_800)
@@ -231,7 +246,14 @@ final class IngestPreparationServiceTests: RuntimeFixtureTestCase {
             at: photoURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try writeTinyJPEG(to: photoURL, tiffModel: "Canon EOS 5D Mark IV", exifBodySerial: "DSLR123")
+        try SyntheticMediaFixtures.writeTinyJPEG(
+            to: photoURL,
+            tiffMake: "DJI",
+            tiffModel: "Canon EOS 5D Mark IV",
+            tiffDateTime: "2025:03:09 16:43:06",
+            dateTimeOriginal: "2025:03:09 13:13:11",
+            exifBodySerial: "DSLR123"
+        )
         _ = try createBinaryFile(path: "DCIM/IMG_9003.XMP", bytes: 16)
 
         let override = FilmModeOverride(year: 2001, month: 3, camera: "Nikon FM2", filmStock: "Fuji Superia 400", iso: 400, creator: nil, copyright: nil)
@@ -250,57 +272,6 @@ final class IngestPreparationServiceTests: RuntimeFixtureTestCase {
         XCTAssertEqual(plannedByPath["DCIM/IMG_9003.XMP"]?.cameraLabel, "nikon-fm2")
         XCTAssertTrue(plannedByPath["DCIM/IMG_9003.JPG"]?.finalPath.contains("/2001/200103/") ?? false)
         XCTAssertTrue(plannedByPath["DCIM/IMG_9003.XMP"]?.finalPath.contains("/2001/200103/") ?? false)
-    }
-
-    private func writeTinyJPEG(to fileURL: URL, tiffModel: String, exifBodySerial: String?) throws {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let context = CGContext(
-            data: nil,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else {
-            throw NSError(domain: "IngestPreparationServiceTests", code: 1)
-        }
-
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
-        guard let image = context.makeImage() else {
-            throw NSError(domain: "IngestPreparationServiceTests", code: 2)
-        }
-
-        let exifDictionary: [String: Any?] = [
-            kCGImagePropertyExifDateTimeOriginal as String: "2025:03:09 13:13:11",
-            kCGImagePropertyExifBodySerialNumber as String: exifBodySerial,
-        ]
-        .compactMapValues { $0 }
-
-        let properties: [String: Any] = [
-            kCGImagePropertyTIFFDictionary as String: [
-                kCGImagePropertyTIFFMake as String: "DJI",
-                kCGImagePropertyTIFFModel as String: tiffModel,
-                kCGImagePropertyTIFFDateTime as String: "2025:03:09 16:43:06",
-            ],
-            kCGImagePropertyExifDictionary as String: exifDictionary,
-        ]
-
-        guard let destination = CGImageDestinationCreateWithURL(
-            fileURL as CFURL,
-            UTType.jpeg.identifier as CFString,
-            1,
-            nil
-        ) else {
-            throw NSError(domain: "IngestPreparationServiceTests", code: 3)
-        }
-
-        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else {
-            throw NSError(domain: "IngestPreparationServiceTests", code: 4)
-        }
     }
 }
 

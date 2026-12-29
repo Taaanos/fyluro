@@ -1,4 +1,5 @@
 import Foundation
+import FyluroTestSupport
 import XCTest
 @testable import FyluroCore
 @testable import fyluroLauncher
@@ -162,6 +163,10 @@ extension LauncherAppE2ETests {
         for fullPath in writtenFinalFiles {
             XCTAssertTrue(fullPath.hasPrefix(destinationPrefix), "\(label): final path should stay in destination: \(fullPath)")
             let relativePath = String(fullPath.dropFirst(destinationPrefix.count))
+            XCTAssertTrue(
+                IngestInvariantOracle.matchesPathScheme(relativePath: relativePath, scheme: scheme.corePathScheme),
+                "\(label): final path '\(relativePath)' does not conform to scheme '\(scheme.corePathScheme.receiptPathSchemeString)'"
+            )
             let components = relativePath.split(separator: "/").map(String.init)
             XCTAssertGreaterThanOrEqual(components.count, 3, "\(label): expected at least 3 path components in \(relativePath)")
             if components.isEmpty {
