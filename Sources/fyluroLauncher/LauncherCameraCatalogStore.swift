@@ -15,29 +15,11 @@ struct LauncherSavedCameraLabel: Equatable, Identifiable {
 
 @MainActor
 final class LauncherCameraCatalogStore: ObservableObject {
-    enum CatalogFileHealth: Equatable {
-        case healthy
-        case malformed(warning: String)
-        case recovered(notice: String)
-
-        var loadWarning: String? {
-            if case let .malformed(warning) = self {
-                return warning
-            }
-            return nil
-        }
-
-        var recoveryNotice: String? {
-            if case let .recovered(notice) = self {
-                return notice
-            }
-            return nil
-        }
-    }
+    typealias CatalogFileHealth = LauncherStoreFileHealth
 
     @Published private(set) var entries: [String: String] = [:]
     @Published private(set) var detectedCameras: [LauncherDetectedCamera] = []
-    @Published private(set) var fileHealth: CatalogFileHealth = .healthy
+    @Published private(set) var fileHealth: LauncherStoreFileHealth = .healthy
     @Published private(set) var saveError: String?
     @Published private(set) var revision = 0
     @Published private(set) var isEnabled: Bool

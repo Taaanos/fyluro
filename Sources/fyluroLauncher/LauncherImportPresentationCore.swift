@@ -197,16 +197,7 @@ struct LauncherImportPresentation {
     }
 
     static func elapsedValueText(milliseconds: Int) -> String {
-        let seconds = Double(max(milliseconds, 0)) / 1_000.0
-        let rounded = max(0, Int(seconds.rounded()))
-        let minutes = rounded / 60
-        let leftoverSeconds = rounded % 60
-
-        if minutes == 0 {
-            return "\(leftoverSeconds)s"
-        }
-
-        return String(format: "%dm %02ds", minutes, leftoverSeconds)
+        LauncherFormatters.elapsed(milliseconds: milliseconds)
     }
 
     static func scanHeartbeatText(now: Date, lastProgressEventAt: Date?) -> String {

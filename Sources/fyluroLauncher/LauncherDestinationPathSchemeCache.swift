@@ -6,33 +6,20 @@ enum LauncherDestinationPathSchemeCacheLocation {
     static let environmentOverrideKey = "FYLURO_DESTINATION_SCHEME_CACHE_PATH"
 
     static func fileURL(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String]? = nil,
         devHooksState: LauncherDevHooks.State = .disabled,
         fileManager: FileManager = .default
     ) -> URL {
-        if let override = environment[environmentOverrideKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !override.isEmpty {
-            return URL(fileURLWithPath: override)
-        }
-
-        if case let .enabled(configuration) = devHooksState,
-           let suiteName = configuration.defaultsSuiteName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !suiteName.isEmpty {
-            return fileManager.temporaryDirectory
-                .appendingPathComponent("fyluro-dev-path-scheme-cache-\(suiteName).plist", isDirectory: false)
-        }
-
-        // Keep unit and UI tests isolated from the developer's Application Support directory.
-        if environment["XCTestConfigurationFilePath"] != nil {
-            return fileManager.temporaryDirectory
-                .appendingPathComponent("fyluro-test-path-scheme-cache-\(ProcessInfo.processInfo.processIdentifier).plist", isDirectory: false)
-        }
-
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return base
-            .appendingPathComponent("Fyluro", isDirectory: true)
-            .appendingPathComponent("DestinationPathSchemeCache.plist", isDirectory: false)
+        return LauncherAppSupportFileLocation.fileURL(
+            environmentOverrideKey: environmentOverrideKey,
+            devTempFilePrefix: "fyluro-dev-path-scheme-cache",
+            testTempFilePrefix: "fyluro-test-path-scheme-cache",
+            fileName: "DestinationPathSchemeCache",
+            fileExtension: "plist",
+            environment: environment,
+            devHooksState: devHooksState,
+            fileManager: fileManager
+        )
     }
 }
 

@@ -29,25 +29,11 @@ struct LauncherPathsSettingsView: View {
 
     var body: some View {
         Form {
-            if pathTemplatesStore.loadWarning != nil
-                || pathTemplatesStore.recoveryNotice != nil
-                || pathTemplatesStore.saveError != nil
-                || transferStatusNotice != nil {
-                Section {
-                    if let warning = pathTemplatesStore.loadWarning {
-                        NoticeBanner(tone: .attention, text: warning, emphasizedText: true)
-                    }
-                    if let notice = pathTemplatesStore.recoveryNotice {
-                        NoticeBanner(tone: .info, text: notice, emphasizedText: true)
-                    }
-                    if let error = pathTemplatesStore.saveError {
-                        NoticeBanner(tone: .error, text: error, emphasizedText: true)
-                    }
-                    if let transferStatusNotice {
-                        NoticeBanner(tone: .info, text: transferStatusNotice, emphasizedText: true)
-                    }
-                }
-            }
+            LauncherStoreStatusBannersSection(
+                fileHealth: pathTemplatesStore.fileHealth,
+                saveError: pathTemplatesStore.saveError,
+                extraNotice: transferStatusNotice
+            )
 
             presetsSection
             folderTemplateSection
@@ -377,7 +363,7 @@ struct LauncherPathsSettingsView: View {
         } header: {
             Text("Folder Template")
         } footer: {
-            SettingsFootnote("Select a folder segment above, then add tokens. Every template needs at least one date token. RAW/Non-RAW applies to photos only and collapses on videos and audio.")
+            FormFootnote("Select a folder segment above, then add tokens. Every template needs at least one date token. RAW/Non-RAW applies to photos only and collapses on videos and audio.")
         }
     }
 
@@ -493,38 +479,37 @@ struct LauncherPathsSettingsView: View {
         } header: {
             Text("Preview")
         } footer: {
-            SettingsFootnote("Sample paths rendered by Fyluro's path planner (RAW, JPEG, video with sidecar, audio, and undated photo). Click Apply to use this template for the next import.")
+            FormFootnote("Sample paths rendered by Fyluro's path planner (RAW, JPEG, video with sidecar, audio, and undated photo). Click Apply to use this template for the next import.")
         }
     }
 
+    @ViewBuilder
     private func previewTreeRow(_ row: LauncherPathPreviewTreeRow) -> some View {
-        HStack(spacing: 6) {
-            switch row.kind {
-            case .folder:
-                Image(systemName: "folder")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(row.name)
-                    .font(.system(.caption, design: .monospaced).weight(.medium))
-                    .foregroundStyle(.primary)
-            case .file(let symbolName, let badge):
-                Image(systemName: symbolName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(row.name)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
+        switch row.kind {
+        case .folder:
+            LauncherTreeRowView(
+                depth: row.depth,
+                systemImage: "folder",
+                name: row.name,
+                isFolder: true
+            ) {
+                Spacer(minLength: 0)
+            }
+        case .file(let symbolName, let badge):
+            LauncherTreeRowView(
+                depth: row.depth,
+                systemImage: symbolName,
+                name: row.name,
+                isFolder: false
+            ) {
                 if let badge {
                     Text(badge)
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.leading, CGFloat(row.depth) * 14)
-        .lineLimit(1)
-        .truncationMode(.middle)
     }
 
     private var actionBar: some View {

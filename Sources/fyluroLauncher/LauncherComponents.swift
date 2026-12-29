@@ -178,6 +178,201 @@ struct StatItem: View {
     }
 }
 
+struct LauncherDisclosureToggle: View {
+    let title: String
+    let systemImage: String
+    let isExpanded: Bool
+    var titleWeight: Font.Weight = .medium
+    let accessibilityLabel: String
+    var accessibilityIdentifier: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .frame(width: 10)
+                Image(systemName: systemImage)
+                    .font(.caption)
+                Text(title)
+                    .font(.caption.weight(titleWeight))
+            }
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .optionalAccessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+struct BoundedScrollContainer<Content: View>: View {
+    let itemCount: Int
+    let maxVisibleItems: Int
+    let maxHeight: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        // A ScrollView always takes its full height, so short lists render inline.
+        if itemCount > maxVisibleItems {
+            // Trailing space keeps the overlay scrollbar off row counts and badges.
+            ScrollView(.vertical) {
+                content()
+                    .padding(.trailing, 14)
+            }
+            .frame(height: maxHeight)
+        } else {
+            content()
+        }
+    }
+}
+
+struct LauncherTreeRowView<Trailing: View>: View {
+    let depth: Int
+    let systemImage: String?
+    let name: String
+    let isFolder: Bool
+    let nameForegroundStyle: AnyShapeStyle
+    @ViewBuilder let trailing: () -> Trailing
+
+    init(
+        depth: Int,
+        systemImage: String?,
+        name: String,
+        isFolder: Bool,
+        nameForegroundStyle: AnyShapeStyle? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.depth = depth
+        self.systemImage = systemImage
+        self.name = name
+        self.isFolder = isFolder
+        self.nameForegroundStyle = nameForegroundStyle ?? (isFolder ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            Text(name)
+                .font(isFolder ? .system(.caption, design: .monospaced).weight(.medium) : .system(.caption, design: .monospaced))
+                .foregroundStyle(nameForegroundStyle)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            trailing()
+        }
+        .padding(.leading, CGFloat(depth) * 14)
+    }
+}
+
+extension LauncherTreeRowView where Trailing == EmptyView {
+    init(
+        depth: Int,
+        systemImage: String?,
+        name: String,
+        isFolder: Bool,
+        nameForegroundStyle: AnyShapeStyle? = nil
+    ) {
+        self.init(
+            depth: depth,
+            systemImage: systemImage,
+            name: name,
+            isFolder: isFolder,
+            nameForegroundStyle: nameForegroundStyle
+        ) {
+            EmptyView()
+        }
+    }
+}
+
+struct LauncherEmptyStateView: View {
+    let title: String
+    let systemImage: String
+    let description: String
+
+    var body: some View {
+        if #available(macOS 14.0, *) {
+            ContentUnavailableView(
+                title,
+                systemImage: systemImage,
+                description: Text(description)
+            )
+            .frame(maxWidth: .infinity)
+        } else {
+            // macOS 13 fallback (ADR-006).
+            VStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 28, weight: .regular))
+                    .foregroundStyle(.secondary)
+                Text(title)
+                    .font(.headline)
+                Text(description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+/// Hint text under a settings group or form field. Explicit leading alignment and
+/// wrapping avoid macOS Form footer right-alignment and primary-color quirks.
+struct FormFootnote: View {
+    let text: String
+    let tone: LauncherTone
+
+    init(_ text: String, tone: LauncherTone = .neutral) {
+        self.text = text
+        self.tone = tone
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(tone == .neutral ? AnyShapeStyle(.secondary) : AnyShapeStyle(tone.color))
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct LauncherStoreStatusBannersSection: View {
+    let fileHealth: LauncherStoreFileHealth
+    let saveError: String?
+    var extraNotice: String? = nil
+
+    var body: some View {
+        if fileHealth.loadWarning != nil
+            || fileHealth.recoveryNotice != nil
+            || saveError != nil
+            || extraNotice != nil {
+            Section {
+                if let warning = fileHealth.loadWarning {
+                    NoticeBanner(tone: .attention, text: warning, emphasizedText: true)
+                }
+                if let notice = fileHealth.recoveryNotice {
+                    NoticeBanner(tone: .info, text: notice, emphasizedText: true)
+                }
+                if let error = saveError {
+                    NoticeBanner(tone: .error, text: error, emphasizedText: true)
+                }
+                if let extraNotice {
+                    NoticeBanner(tone: .info, text: extraNotice, emphasizedText: true)
+                }
+            }
+        }
+    }
+}
+
 private struct FolderDropTarget: ViewModifier {
     let isEnabled: Bool
     let cornerRadius: CGFloat

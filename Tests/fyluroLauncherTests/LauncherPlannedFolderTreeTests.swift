@@ -429,4 +429,46 @@ final class LauncherPlannedFolderTreeTests: XCTestCase {
         viewModel.disableFilmMode()
         XCTAssertNil(viewModel.filmModeDayTokenNoticeText)
     }
+
+    func testGenericPathTreeBuilderAggregatesSortsAndCapsRows() {
+        enum Row: Equatable {
+            case folder(path: String, depth: Int, count: Int)
+            case file(path: String, depth: Int)
+            case overflow(folderPath: String, depth: Int, remaining: Int)
+        }
+
+        let tree = PathTreeBuilder<Int, Int>(
+            initialSummary: { 0 },
+            accumulate: { summary, weight in summary += weight }
+        )
+
+        tree.insert(components: ["b-folder", "file2.jpg"], payload: 1)
+        tree.insert(components: ["b-folder", "file1.jpg"], payload: 1)
+        tree.insert(components: ["b-folder", "file3.jpg"], payload: 1)
+        tree.insert(components: ["A-folder", "only.jpg"], payload: 1)
+        tree.insert(components: ["A-folder", "extra.jpg"], payload: 1)
+
+        let rows: [Row] = tree.flatten(
+            maxFilesPerFolder: 2,
+            maxTotalFiles: 3,
+            makeFolderRow: { folder, depth in
+                .folder(path: folder.path, depth: depth, count: folder.summary)
+            },
+            makeFileRow: { leaf, depth in
+                .file(path: leaf.path, depth: depth)
+            },
+            makeOverflowRow: { folderPath, depth, remaining in
+                .overflow(folderPath: folderPath, depth: depth, remaining: remaining)
+            }
+        )
+
+        XCTAssertEqual(rows, [
+            .folder(path: "A-folder", depth: 0, count: 2),
+            .file(path: "A-folder/extra.jpg", depth: 1),
+            .file(path: "A-folder/only.jpg", depth: 1),
+            .folder(path: "b-folder", depth: 0, count: 3),
+            .file(path: "b-folder/file1.jpg", depth: 1),
+            .overflow(folderPath: "b-folder", depth: 1, remaining: 2),
+        ])
+    }
 }

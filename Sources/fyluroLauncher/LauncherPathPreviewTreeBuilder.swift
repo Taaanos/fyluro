@@ -31,14 +31,9 @@ enum LauncherPathPreviewTreeBuilder {
             sessionID: "preview",
             files: makeSampleFiles()
         )
-        let rootPath = previewRoot.standardizedFileURL.path
-        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         return plan.files.map { planned in
-            let normalized = URL(fileURLWithPath: planned.finalPath).standardizedFileURL.path
-            if normalized.hasPrefix(prefix) {
-                return String(normalized.dropFirst(prefix.count))
-            }
-            return normalized
+            LibraryPathNormalizer.relativePath(of: planned.finalPath, under: previewRoot.path)
+                ?? LibraryPathNormalizer.standardizedPath(planned.finalPath)
         }
     }
 
@@ -50,31 +45,37 @@ enum LauncherPathPreviewTreeBuilder {
             sessionID: "preview",
             files: sampleFiles
         )
-        let rootPath = previewRoot.standardizedFileURL.path
-        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
 
-        let rootNode = TreeNode(name: "", path: "")
+        let tree = PathTreeBuilder<Void, (symbolName: String, badge: String?)>()
         for planned in plan.files {
-            let normalized = URL(fileURLWithPath: planned.finalPath).standardizedFileURL.path
-            let relative = normalized.hasPrefix(prefix)
-                ? String(normalized.dropFirst(prefix.count))
-                : normalized
-            let components = relative.split(separator: "/").map(String.init)
+            let components = PathTreeBuilder<Void, (symbolName: String, badge: String?)>
+                .relativePathComponents(for: planned.finalPath, under: previewRoot)
             guard !components.isEmpty else {
                 continue
             }
 
             let meta = sampleDisplayMetadata(for: planned.candidate)
-            rootNode.insert(
-                components: components,
-                fileSymbol: meta.symbolName,
-                fileBadge: meta.badge
-            )
+            tree.insert(components: components, payload: meta)
         }
 
-        var rows: [LauncherPathPreviewTreeRow] = []
-        rootNode.flattenChildren(depth: 0, into: &rows)
-        return rows
+        return tree.flatten(
+            makeFolderRow: { folder, depth in
+                LauncherPathPreviewTreeRow(
+                    id: "dir:\(folder.path)",
+                    name: folder.name,
+                    depth: depth,
+                    kind: .folder
+                )
+            },
+            makeFileRow: { leaf, depth in
+                LauncherPathPreviewTreeRow(
+                    id: "file:\(leaf.path)",
+                    name: leaf.name,
+                    depth: depth,
+                    kind: .file(symbolName: leaf.payload.symbolName, badge: leaf.payload.badge)
+                )
+            }
+        )
     }
 
     private static func makeSampleFiles() -> [DestinationPathPlanner.SourceFile] {
@@ -210,65 +211,6 @@ enum LauncherPathPreviewTreeBuilder {
             return ("video", "Video")
         case .audio:
             return ("waveform", "Audio")
-        }
-    }
-
-    private final class TreeNode {
-        let name: String
-        let path: String
-        var folders: [String: TreeNode] = [:]
-        var files: [(name: String, path: String, symbolName: String, badge: String?)] = []
-
-        init(name: String, path: String) {
-            self.name = name
-            self.path = path
-        }
-
-        func insert(components: [String], fileSymbol: String, fileBadge: String?) {
-            guard let head = components.first else {
-                return
-            }
-            let nextPath = path.isEmpty ? head : "\(path)/\(head)"
-            if components.count == 1 {
-                files.append((name: head, path: nextPath, symbolName: fileSymbol, badge: fileBadge))
-                return
-            }
-
-            let folderNode = folders[head] ?? TreeNode(name: head, path: nextPath)
-            folders[head] = folderNode
-            folderNode.insert(
-                components: Array(components.dropFirst()),
-                fileSymbol: fileSymbol,
-                fileBadge: fileBadge
-            )
-        }
-
-        func flattenChildren(depth: Int, into rows: inout [LauncherPathPreviewTreeRow]) {
-            let sortedFolderKeys = folders.keys.sorted {
-                $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
-            }
-            for key in sortedFolderKeys {
-                guard let child = folders[key] else { continue }
-                rows.append(LauncherPathPreviewTreeRow(
-                    id: "dir:\(child.path)",
-                    name: child.name,
-                    depth: depth,
-                    kind: .folder
-                ))
-                child.flattenChildren(depth: depth + 1, into: &rows)
-            }
-
-            let sortedFiles = files.sorted {
-                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-            }
-            for file in sortedFiles {
-                rows.append(LauncherPathPreviewTreeRow(
-                    id: "file:\(file.path)",
-                    name: file.name,
-                    depth: depth,
-                    kind: .file(symbolName: file.symbolName, badge: file.badge)
-                ))
-            }
         }
     }
 }

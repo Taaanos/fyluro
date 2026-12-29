@@ -1,22 +1,6 @@
 import FyluroCore
 import SwiftUI
 
-/// A hint under a field or a section. It wraps to every line, starts at the leading edge,
-/// and uses normal secondary text. A Form footer is right-aligned and bright without this.
-private struct FilmModeFootnote: View {
-    let text: String
-    var tone: LauncherTone = .neutral
-
-    var body: some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(tone == .neutral ? AnyShapeStyle(.secondary) : AnyShapeStyle(tone.color))
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
 struct LauncherFilmModeSheet: View {
     @ObservedObject var viewModel: LauncherViewModel
     @Environment(\.dismiss) private var dismiss
@@ -152,9 +136,9 @@ struct LauncherFilmModeSheet: View {
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 if let yearError = draft.yearError {
-                    FilmModeFootnote(text: yearError, tone: .error)
+                    FormFootnote(yearError, tone: .error)
                 }
-                FilmModeFootnote(text: "Month, year, and camera are required. All other fields are optional.")
+                FormFootnote("Month, year, and camera are required. All other fields are optional.")
             }
         }
     }
@@ -177,7 +161,7 @@ struct LauncherFilmModeSheet: View {
                 .accessibilityIdentifier(LauncherAccessibilityID.filmModeRecentCameras)
             }
 
-            FilmModeFootnote(text: "Enter the camera that exposed the film. Do not enter the scanner or the camera that digitized the film.")
+            FormFootnote("Enter the camera that exposed the film. Do not enter the scanner or the camera that digitized the film.")
 
             TextField("Lens", text: $draft.lens, prompt: Text("50mm f/1.8"))
                 .accessibilityLabel("Lens")
@@ -206,7 +190,7 @@ struct LauncherFilmModeSheet: View {
             }
 
             if let isoError = draft.isoError {
-                FilmModeFootnote(text: isoError, tone: .error)
+                FormFootnote(isoError, tone: .error)
             }
 
             TextField("Development notes", text: $draft.developmentNotes, prompt: Text("HC-110 dilution B, 9 min, pulled 1 stop"))
@@ -215,7 +199,7 @@ struct LauncherFilmModeSheet: View {
         } header: {
             Text("Shot On")
         } footer: {
-            FilmModeFootnote(text: "If you rated the roll at a different speed than the box speed, enter that speed in “Shot at”. This is for a pushed or pulled roll.")
+            FormFootnote("If you rated the roll at a different speed than the box speed, enter that speed in “Shot at”. This is for a pushed or pulled roll.")
         }
     }
 
@@ -227,7 +211,7 @@ struct LauncherFilmModeSheet: View {
         } header: {
             Text("Digitized With")
         } footer: {
-            FilmModeFootnote(text: "The device that scanned or photographed the film.")
+            FormFootnote("The device that scanned or photographed the film.")
         }
     }
 
@@ -242,7 +226,7 @@ struct LauncherFilmModeSheet: View {
         } header: {
             Text("Credit")
         } footer: {
-            FilmModeFootnote(text: "If you leave Creator or Copyright blank, each photo keeps the value from its source file.")
+            FormFootnote("If you leave Creator or Copyright blank, each photo keeps the value from its source file.")
         }
     }
 

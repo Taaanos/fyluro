@@ -7,39 +7,9 @@ struct LauncherContentView: View {
     @ObservedObject private var cameraCatalogStore: LauncherCameraCatalogStore
     private let windowCoordinator: LauncherMainWindowCoordinator?
     #if FYLURO_DEV_HOOKS
-    private let screenshotDriver: LauncherScreenshotDriver?
+    @Environment(\.screenshotDriver) private var screenshotDriver
     #endif
 
-    #if FYLURO_DEV_HOOKS
-    init(
-        pathSchemeSettingsStore: LauncherPathSchemeSettingsStore? = nil,
-        cameraCatalogStore: LauncherCameraCatalogStore? = nil,
-        windowCoordinator: LauncherMainWindowCoordinator? = nil,
-        userDefaults: UserDefaults = .standard,
-        devHooksState: LauncherDevHooks.State = LauncherDevHooks.current(),
-        appLogger: LauncherAppLogger = LauncherAppLogger(),
-        screenshotDriver: LauncherScreenshotDriver? = nil
-    ) {
-        let store = pathSchemeSettingsStore ?? LauncherPathSchemeSettingsStore(
-            pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: userDefaults)
-        )
-        _viewModel = StateObject(
-            wrappedValue: LauncherViewModel(
-                pathSchemeSettingsStore: store,
-                userDefaults: userDefaults,
-                devHooksState: devHooksState,
-                appLogger: appLogger
-            )
-        )
-        _cameraCatalogStore = ObservedObject(
-            wrappedValue: cameraCatalogStore ?? LauncherCameraCatalogStore(
-                preference: LauncherCameraLabelsPreference(userDefaults: userDefaults)
-            )
-        )
-        self.windowCoordinator = windowCoordinator
-        self.screenshotDriver = screenshotDriver
-    }
-    #else
     init(
         pathSchemeSettingsStore: LauncherPathSchemeSettingsStore? = nil,
         cameraCatalogStore: LauncherCameraCatalogStore? = nil,
@@ -66,7 +36,6 @@ struct LauncherContentView: View {
         )
         self.windowCoordinator = windowCoordinator
     }
-    #endif
 
     @MainActor
     init(
@@ -77,9 +46,6 @@ struct LauncherContentView: View {
         _viewModel = StateObject(wrappedValue: viewModel)
         _cameraCatalogStore = ObservedObject(wrappedValue: cameraCatalogStore ?? LauncherCameraCatalogStore())
         self.windowCoordinator = windowCoordinator
-        #if FYLURO_DEV_HOOKS
-        self.screenshotDriver = nil
-        #endif
     }
 
     var body: some View {
@@ -313,13 +279,11 @@ struct LauncherContentView: View {
 
                 if viewModel.hasRecordedErrors {
                     NoticeBanner(tone: .attention, title: viewModel.completionWarningTitle) {
-                        if viewModel.completionWarningEntries.count > LauncherWindowMetrics.maxVisibleCompletionWarningRows {
-                            ScrollView(.vertical) {
-                                completionWarningRows
-                                    .padding(.trailing, 14)
-                            }
-                            .frame(height: LauncherWindowMetrics.completionWarningListMaxHeight)
-                        } else {
+                        BoundedScrollContainer(
+                            itemCount: viewModel.completionWarningEntries.count,
+                            maxVisibleItems: LauncherWindowMetrics.maxVisibleCompletionWarningRows,
+                            maxHeight: LauncherWindowMetrics.completionWarningListMaxHeight
+                        ) {
                             completionWarningRows
                         }
 
@@ -382,25 +346,15 @@ struct LauncherContentView: View {
     }
 
     private var throughputToggleButton: some View {
-        Button {
+        LauncherDisclosureToggle(
+            title: "Activity",
+            systemImage: "waveform.path.ecg",
+            isExpanded: viewModel.showThroughputGraph,
+            accessibilityLabel: viewModel.showThroughputGraph ? "Hide import activity graph" : "Show import activity graph",
+            accessibilityIdentifier: LauncherAccessibilityID.activityToggle
+        ) {
             viewModel.showThroughputGraph.toggle()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .rotationEffect(.degrees(viewModel.showThroughputGraph ? 90 : 0))
-                    .frame(width: 10)
-                Image(systemName: "waveform.path.ecg")
-                    .font(.caption)
-                Text("Activity")
-                    .font(.caption.weight(.medium))
-            }
-            .foregroundStyle(.secondary)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(viewModel.showThroughputGraph ? "Hide import activity graph" : "Show import activity graph")
-        .accessibilityIdentifier(LauncherAccessibilityID.activityToggle)
     }
 
     var completionPrimaryAction: ResultAction {

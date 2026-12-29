@@ -963,7 +963,7 @@ extension LauncherViewModel {
     }
 
     func formattedBytes(_ value: Int64) -> String {
-        Self.byteCountFormatter.string(fromByteCount: value)
+        LauncherFormatters.byteCount(value)
     }
 
     private func formattedCaptureDateRange(start: Date, end: Date) -> String {

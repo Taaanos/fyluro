@@ -953,4 +953,15 @@ final class LauncherScreenshotDriver: ObservableObject {
         viewModel.totalVerifiedBytes = tracker.totalVerifiedBytes
     }
 }
+
+private struct LauncherScreenshotDriverKey: EnvironmentKey {
+    static let defaultValue: LauncherScreenshotDriver? = nil
+}
+
+extension EnvironmentValues {
+    var screenshotDriver: LauncherScreenshotDriver? {
+        get { self[LauncherScreenshotDriverKey.self] }
+        set { self[LauncherScreenshotDriverKey.self] = newValue }
+    }
+}
 #endif

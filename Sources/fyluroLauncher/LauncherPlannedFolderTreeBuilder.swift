@@ -114,14 +114,50 @@ enum LauncherPlannedFolderTreeBuilder {
         )
     }
 
+    private struct FolderSummary {
+        var fileCount = 0
+        var totalBytes: Int64 = 0
+        var renamedCount = 0
+        var existingMatchCount = 0
+    }
+
+    private struct FilePayload {
+        let symbolName: String
+        let sizeBytes: Int64
+        let outcome: LauncherPlannedFolderTreeRow.FileOutcome
+
+        var priority: Int {
+            switch outcome {
+            case .renamed:
+                return 0
+            case .existingFile:
+                return 1
+            case .new:
+                return 2
+            }
+        }
+    }
+
     private static func makeTree(
         from plan: DestinationPathPlanner.Plan,
         destRoot: URL,
         sameSizeExistingPathsBySourcePath: [String: String]
     ) -> LauncherPlannedFolderTree {
-        let rootPath = destRoot.standardizedFileURL.path
-        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-        let rootNode = TreeNode(name: "", path: "")
+        let tree = PathTreeBuilder<FolderSummary, FilePayload>(
+            initialSummary: { FolderSummary() },
+            accumulate: { summary, payload in
+                summary.fileCount += 1
+                summary.totalBytes += payload.sizeBytes
+                switch payload.outcome {
+                case .renamed:
+                    summary.renamedCount += 1
+                case .existingFile:
+                    summary.existingMatchCount += 1
+                case .new:
+                    break
+                }
+            }
+        )
 
         var totalBytes: Int64 = 0
         var stageAndCommitCount = 0
@@ -149,27 +185,65 @@ enum LauncherPlannedFolderTreeBuilder {
                 outcome = .new
             }
 
-            let normalized = URL(fileURLWithPath: effectivePath, isDirectory: false)
-                .standardizedFileURL.path
-            let relative = normalized.hasPrefix(prefix)
-                ? String(normalized.dropFirst(prefix.count))
-                : normalized
-            let components = relative.split(separator: "/").map(String.init)
+            let components = PathTreeBuilder<FolderSummary, FilePayload>
+                .relativePathComponents(for: effectivePath, under: destRoot)
             guard !components.isEmpty else {
                 continue
             }
 
-            rootNode.insert(
+            tree.insert(
                 components: components,
-                symbolName: symbolName(for: planned.candidate.mediaType),
-                sizeBytes: sizeBytes,
-                outcome: outcome
+                payload: FilePayload(
+                    symbolName: symbolName(for: planned.candidate.mediaType),
+                    sizeBytes: sizeBytes,
+                    outcome: outcome
+                )
             )
         }
 
-        var rows: [LauncherPlannedFolderTreeRow] = []
-        var remainingFileBudget = maxTotalFileRows
-        rootNode.flattenChildren(depth: 0, remainingFileBudget: &remainingFileBudget, into: &rows)
+        let rows = tree.flatten(
+            fileOrder: { lhs, rhs in
+                if lhs.payload.priority != rhs.payload.priority {
+                    return lhs.payload.priority < rhs.payload.priority
+                }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            },
+            maxFilesPerFolder: maxFilesPerFolder,
+            maxTotalFiles: maxTotalFileRows,
+            makeFolderRow: { folder, depth in
+                LauncherPlannedFolderTreeRow(
+                    id: "dir:\(folder.path)",
+                    name: folder.name,
+                    depth: depth,
+                    kind: .folder(
+                        fileCount: folder.summary.fileCount,
+                        totalBytes: folder.summary.totalBytes,
+                        renamedCount: folder.summary.renamedCount,
+                        existingMatchCount: folder.summary.existingMatchCount
+                    )
+                )
+            },
+            makeFileRow: { leaf, depth in
+                LauncherPlannedFolderTreeRow(
+                    id: "file:\(leaf.path)",
+                    name: leaf.name,
+                    depth: depth,
+                    kind: .file(
+                        symbolName: leaf.payload.symbolName,
+                        sizeBytes: leaf.payload.sizeBytes,
+                        outcome: leaf.payload.outcome
+                    )
+                )
+            },
+            makeOverflowRow: { folderPath, depth, remainingCount in
+                LauncherPlannedFolderTreeRow(
+                    id: "overflow:\(folderPath)",
+                    name: "",
+                    depth: depth,
+                    kind: .overflow(remainingCount: remainingCount)
+                )
+            }
+        )
 
         return LauncherPlannedFolderTree(
             totalFileCount: plan.files.count,
@@ -189,151 +263,6 @@ enum LauncherPlannedFolderTreeBuilder {
             return "video"
         case .audio:
             return "waveform"
-        }
-    }
-
-    private final class TreeNode {
-        let name: String
-        let path: String
-        var folders: [String: TreeNode] = [:]
-        var files: [FileEntry] = []
-        var fileCount = 0
-        var totalBytes: Int64 = 0
-        var renamedCount = 0
-        var existingMatchCount = 0
-
-        struct FileEntry {
-            let name: String
-            let path: String
-            let symbolName: String
-            let sizeBytes: Int64
-            let outcome: LauncherPlannedFolderTreeRow.FileOutcome
-
-            var priority: Int {
-                switch outcome {
-                case .renamed:
-                    return 0
-                case .existingFile:
-                    return 1
-                case .new:
-                    return 2
-                }
-            }
-        }
-
-        init(name: String, path: String) {
-            self.name = name
-            self.path = path
-        }
-
-        func insert(
-            components: [String],
-            symbolName: String,
-            sizeBytes: Int64,
-            outcome: LauncherPlannedFolderTreeRow.FileOutcome
-        ) {
-            guard let head = components.first else {
-                return
-            }
-
-            fileCount += 1
-            totalBytes += sizeBytes
-            switch outcome {
-            case .renamed:
-                renamedCount += 1
-            case .existingFile:
-                existingMatchCount += 1
-            case .new:
-                break
-            }
-
-            let nextPath = path.isEmpty ? head : "\(path)/\(head)"
-            if components.count == 1 {
-                files.append(FileEntry(
-                    name: head,
-                    path: nextPath,
-                    symbolName: symbolName,
-                    sizeBytes: sizeBytes,
-                    outcome: outcome
-                ))
-                return
-            }
-
-            let child = folders[head] ?? TreeNode(name: head, path: nextPath)
-            folders[head] = child
-            child.insert(
-                components: Array(components.dropFirst()),
-                symbolName: symbolName,
-                sizeBytes: sizeBytes,
-                outcome: outcome
-            )
-        }
-
-        func flattenChildren(
-            depth: Int,
-            remainingFileBudget: inout Int,
-            into rows: inout [LauncherPlannedFolderTreeRow]
-        ) {
-            let sortedFolderKeys = folders.keys.sorted {
-                $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
-            }
-            for key in sortedFolderKeys {
-                guard let child = folders[key] else { continue }
-                rows.append(LauncherPlannedFolderTreeRow(
-                    id: "dir:\(child.path)",
-                    name: child.name,
-                    depth: depth,
-                    kind: .folder(
-                        fileCount: child.fileCount,
-                        totalBytes: child.totalBytes,
-                        renamedCount: child.renamedCount,
-                        existingMatchCount: child.existingMatchCount
-                    )
-                ))
-                child.flattenChildren(
-                    depth: depth + 1,
-                    remainingFileBudget: &remainingFileBudget,
-                    into: &rows
-                )
-            }
-
-            guard !files.isEmpty else {
-                return
-            }
-
-            let orderedFiles = files.sorted { lhs, rhs in
-                if lhs.priority != rhs.priority {
-                    return lhs.priority < rhs.priority
-                }
-                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            }
-
-            let allowedHere = max(0, min(maxFilesPerFolder, remainingFileBudget))
-            let visibleFiles = orderedFiles.prefix(allowedHere)
-            remainingFileBudget -= visibleFiles.count
-
-            for file in visibleFiles {
-                rows.append(LauncherPlannedFolderTreeRow(
-                    id: "file:\(file.path)",
-                    name: file.name,
-                    depth: depth,
-                    kind: .file(
-                        symbolName: file.symbolName,
-                        sizeBytes: file.sizeBytes,
-                        outcome: file.outcome
-                    )
-                ))
-            }
-
-            let remaining = orderedFiles.count - visibleFiles.count
-            if remaining > 0 {
-                rows.append(LauncherPlannedFolderTreeRow(
-                    id: "overflow:\(path)",
-                    name: "",
-                    depth: depth,
-                    kind: .overflow(remainingCount: remaining)
-                ))
-            }
         }
     }
 }

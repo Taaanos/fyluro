@@ -3,24 +3,20 @@ import FyluroCore
 
 enum LauncherCameraCatalogFileLocation {
     static func fileURL(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String]? = nil,
         devHooksState: LauncherDevHooks.State = .disabled,
         fileManager: FileManager = .default
     ) -> URL {
-        if let override = environment[CameraUserCatalogFileLocation.environmentOverrideKey]?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !override.isEmpty {
-            return URL(fileURLWithPath: override)
-        }
-
-        if case let .enabled(configuration) = devHooksState,
-           let suiteName = configuration.defaultsSuiteName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !suiteName.isEmpty {
-            return fileManager.temporaryDirectory
-                .appendingPathComponent("fyluro-dev-camera-catalog-\(suiteName).json", isDirectory: false)
-        }
-
-        return CameraUserCatalogFileLocation.fileURL(environment: environment, fileManager: fileManager)
+        return LauncherAppSupportFileLocation.fileURL(
+            environmentOverrideKey: CameraUserCatalogFileLocation.environmentOverrideKey,
+            devTempFilePrefix: "fyluro-dev-camera-catalog",
+            testTempFilePrefix: "fyluro-test-camera-catalog",
+            fileName: "CameraCatalog",
+            fileExtension: "json",
+            environment: environment,
+            devHooksState: devHooksState,
+            fileManager: fileManager
+        )
     }
 }
 
@@ -37,7 +33,7 @@ struct LauncherCameraCatalogFileStore: LauncherCameraCatalogRemembering {
     private let now: () -> Date
 
     init(
-        fileURL: URL = CameraUserCatalogFileLocation.fileURL(),
+        fileURL: URL = LauncherCameraCatalogFileLocation.fileURL(),
         now: @escaping () -> Date = Date.init
     ) {
         self.fileURL = fileURL
@@ -49,41 +45,21 @@ struct LauncherCameraCatalogFileStore: LauncherCameraCatalogRemembering {
     }
 
     func save(_ entries: [String: String]) throws -> URL? {
-        let fileManager = FileManager.default
-        try fileManager.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-
-        var movedAsideURL: URL?
+        let isUnreadable: Bool
         if case .malformed = load() {
-            movedAsideURL = try moveUnreadableFileAside(fileManager: fileManager)
+            isUnreadable = true
+        } else {
+            isUnreadable = false
         }
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(entries).write(to: fileURL, options: .atomic)
-        return movedAsideURL
-    }
-
-    private func moveUnreadableFileAside(fileManager: FileManager) throws -> URL {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = formatter.string(from: now())
-
-        let directory = fileURL.deletingLastPathComponent()
-        let baseName = fileURL.deletingPathExtension().lastPathComponent
-        let fileExtension = fileURL.pathExtension.isEmpty ? "" : ".\(fileURL.pathExtension)"
-
-        var destination = directory.appendingPathComponent("\(baseName).corrupt-\(stamp)\(fileExtension)")
-        var counter = 1
-        while fileManager.fileExists(atPath: destination.path) {
-            destination = directory.appendingPathComponent("\(baseName).corrupt-\(stamp)-\(counter)\(fileExtension)")
-            counter += 1
-        }
-
-        try fileManager.moveItem(at: fileURL, to: destination)
-        return destination
+        let data = try encoder.encode(entries)
+        return try CorruptFileBackup.writeAtomically(
+            data,
+            to: fileURL,
+            backingUpIfUnreadable: isUnreadable,
+            now: now
+        )
     }
 }

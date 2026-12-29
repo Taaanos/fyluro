@@ -231,4 +231,43 @@ final class LauncherPathTemplatesStoreTests: XCTestCase {
         store.deleteTemplate(id: first.id)
         XCTAssertTrue(store.customTemplates.isEmpty)
     }
+
+    @MainActor
+    func testFileHealthTransitionsMalformedRecoveredHealthy() throws {
+        let dir = try makeTempDir()
+        let fileURL = dir.appendingPathComponent("PathTemplates.json", isDirectory: false)
+        try Data("{broken".utf8).write(to: fileURL)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_766_700_000)
+        let fileStore = LauncherPathTemplatesFileStore(fileURL: fileURL, now: { fixedDate })
+        let store = LauncherPathTemplatesStore(remembering: fileStore)
+
+        if case .malformed = store.fileHealth {
+            XCTAssertNotNil(store.loadWarning)
+            XCTAssertNil(store.recoveryNotice)
+        } else {
+            XCTFail("Expected .malformed fileHealth, got \(store.fileHealth)")
+        }
+
+        let validTemplate = try FolderTemplate(canonicalString: "{YYYY}/{YYYY}-{MM}-{DD}/{media_type}")
+        XCTAssertNotNil(store.addCustomTemplate(name: "Recovered", template: validTemplate))
+
+        if case .recovered = store.fileHealth {
+            XCTAssertNil(store.loadWarning)
+            XCTAssertNotNil(store.recoveryNotice)
+        } else {
+            XCTFail("Expected .recovered fileHealth, got \(store.fileHealth)")
+        }
+
+        let cleanDir = try makeTempDir()
+        let cleanURL = cleanDir.appendingPathComponent("PathTemplates.json", isDirectory: false)
+        try Data("{broken".utf8).write(to: cleanURL)
+        let cleanStore = LauncherPathTemplatesStore(remembering: LauncherPathTemplatesFileStore(fileURL: cleanURL))
+        if case .malformed = cleanStore.fileHealth {} else {
+            XCTFail("Expected .malformed before file removal")
+        }
+        try FileManager.default.removeItem(at: cleanURL)
+        cleanStore.reload()
+        XCTAssertEqual(cleanStore.fileHealth, .healthy)
+    }
 }

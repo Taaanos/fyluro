@@ -58,17 +58,6 @@ struct FyluroLauncherApp: App {
         let _ = configureWindowHandling()
 
         WindowGroup(id: LauncherSceneID.main) {
-            #if FYLURO_DEV_HOOKS
-            LauncherContentView(
-                pathSchemeSettingsStore: pathSchemeSettingsStore,
-                cameraCatalogStore: cameraCatalogStore,
-                windowCoordinator: windowCoordinator,
-                userDefaults: userDefaults,
-                devHooksState: devHooksState,
-                appLogger: appLogger,
-                screenshotDriver: screenshotDriver
-            )
-            #else
             LauncherContentView(
                 pathSchemeSettingsStore: pathSchemeSettingsStore,
                 cameraCatalogStore: cameraCatalogStore,
@@ -77,6 +66,8 @@ struct FyluroLauncherApp: App {
                 devHooksState: devHooksState,
                 appLogger: appLogger
             )
+            #if FYLURO_DEV_HOOKS
+            .environment(\.screenshotDriver, screenshotDriver)
             #endif
         }
         .windowResizability(.contentSize)
@@ -96,21 +87,14 @@ struct FyluroLauncherApp: App {
         }
 
         Settings {
-            #if FYLURO_DEV_HOOKS
-            LauncherSettingsRootView(
-                pathSchemeSettingsStore: pathSchemeSettingsStore,
-                pathTemplatesStore: pathTemplatesStore,
-                cameraCatalogStore: cameraCatalogStore,
-                navigationState: settingsNavigationState,
-                screenshotDriver: screenshotDriver
-            )
-            #else
             LauncherSettingsRootView(
                 pathSchemeSettingsStore: pathSchemeSettingsStore,
                 pathTemplatesStore: pathTemplatesStore,
                 cameraCatalogStore: cameraCatalogStore,
                 navigationState: settingsNavigationState
             )
+            #if FYLURO_DEV_HOOKS
+            .environment(\.screenshotDriver, screenshotDriver)
             #endif
         }
         .windowResizability(.contentSize)

@@ -5,33 +5,20 @@ enum LauncherPathTemplatesFileLocation {
     static let environmentOverrideKey = "FYLURO_PATH_TEMPLATES_PATH"
 
     static func fileURL(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String]? = nil,
         devHooksState: LauncherDevHooks.State = .disabled,
         fileManager: FileManager = .default
     ) -> URL {
-        if let override = environment[environmentOverrideKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !override.isEmpty {
-            return URL(fileURLWithPath: override)
-        }
-
-        if case let .enabled(configuration) = devHooksState,
-           let suiteName = configuration.defaultsSuiteName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !suiteName.isEmpty {
-            return fileManager.temporaryDirectory
-                .appendingPathComponent("fyluro-dev-path-templates-\(suiteName).json", isDirectory: false)
-        }
-
-        // Keep unit and UI tests isolated from the developer's Application Support directory.
-        if environment["XCTestConfigurationFilePath"] != nil {
-            return fileManager.temporaryDirectory
-                .appendingPathComponent("fyluro-test-path-templates-\(ProcessInfo.processInfo.processIdentifier).json", isDirectory: false)
-        }
-
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return base
-            .appendingPathComponent("Fyluro", isDirectory: true)
-            .appendingPathComponent("PathTemplates.json", isDirectory: false)
+        return LauncherAppSupportFileLocation.fileURL(
+            environmentOverrideKey: environmentOverrideKey,
+            devTempFilePrefix: "fyluro-dev-path-templates",
+            testTempFilePrefix: "fyluro-test-path-templates",
+            fileName: "PathTemplates",
+            fileExtension: "json",
+            environment: environment,
+            devHooksState: devHooksState,
+            fileManager: fileManager
+        )
     }
 }
 
@@ -256,50 +243,36 @@ struct LauncherPathTemplatesFileStore: LauncherPathTemplatesRemembering {
     }
 
     func save(_ templates: [SavedPathTemplate]) throws -> URL? {
-        let fileManager = FileManager.default
-        try fileManager.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-
-        var movedAsideURL: URL?
+        let isUnreadable: Bool
         if case .malformed = load() {
-            movedAsideURL = try moveUnreadableFileAside(fileManager: fileManager)
+            isUnreadable = true
+        } else {
+            isUnreadable = false
         }
 
         let data = try LauncherPathTemplatesTransfer.exportData(templates: templates)
-        try data.write(to: fileURL, options: .atomic)
-        return movedAsideURL
-    }
-
-    private func moveUnreadableFileAside(fileManager: FileManager) throws -> URL {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = formatter.string(from: now())
-
-        let directory = fileURL.deletingLastPathComponent()
-        let baseName = fileURL.deletingPathExtension().lastPathComponent
-        let fileExtension = fileURL.pathExtension.isEmpty ? "" : ".\(fileURL.pathExtension)"
-
-        var destination = directory.appendingPathComponent("\(baseName).corrupt-\(stamp)\(fileExtension)")
-        var counter = 1
-        while fileManager.fileExists(atPath: destination.path) {
-            destination = directory.appendingPathComponent("\(baseName).corrupt-\(stamp)-\(counter)\(fileExtension)")
-            counter += 1
-        }
-
-        try fileManager.moveItem(at: fileURL, to: destination)
-        return destination
+        return try CorruptFileBackup.writeAtomically(
+            data,
+            to: fileURL,
+            backingUpIfUnreadable: isUnreadable,
+            now: now
+        )
     }
 }
 
 @MainActor
 final class LauncherPathTemplatesStore: ObservableObject {
     @Published private(set) var customTemplates: [SavedPathTemplate] = []
-    @Published private(set) var loadWarning: String?
-    @Published private(set) var recoveryNotice: String?
+    @Published private(set) var fileHealth: LauncherStoreFileHealth = .healthy
     @Published private(set) var saveError: String?
+
+    var loadWarning: String? {
+        fileHealth.loadWarning
+    }
+
+    var recoveryNotice: String? {
+        fileHealth.recoveryNotice
+    }
 
     private let remembering: LauncherPathTemplatesRemembering
 
@@ -320,13 +293,17 @@ final class LauncherPathTemplatesStore: ObservableObject {
         switch remembering.load() {
         case .missing:
             customTemplates = []
-            loadWarning = nil
+            if case .malformed = fileHealth {
+                fileHealth = .healthy
+            }
         case .loaded(let templates):
             customTemplates = templates
-            loadWarning = nil
+            if case .malformed = fileHealth {
+                fileHealth = .healthy
+            }
         case .malformed(let reason):
             customTemplates = []
-            loadWarning = "Could not read PathTemplates.json, so only built-in presets are shown. \(reason)"
+            fileHealth = .malformed(warning: "Could not read PathTemplates.json, so only built-in presets are shown. \(reason)")
         }
     }
 
@@ -443,8 +420,9 @@ final class LauncherPathTemplatesStore: ObservableObject {
             customTemplates = templates
             saveError = nil
             if let movedAsideURL {
-                loadWarning = nil
-                recoveryNotice = "Backed up unreadable PathTemplates.json to \(movedAsideURL.lastPathComponent)."
+                fileHealth = .recovered(notice: "Backed up unreadable PathTemplates.json to \(movedAsideURL.lastPathComponent).")
+            } else if case .malformed = fileHealth {
+                fileHealth = .healthy
             }
             return true
         } catch {

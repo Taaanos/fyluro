@@ -17,35 +17,7 @@ struct LauncherSettingsRootView: View {
     @ObservedObject var cameraCatalogStore: LauncherCameraCatalogStore
     @ObservedObject var navigationState: LauncherSettingsNavigationState
     #if FYLURO_DEV_HOOKS
-    let screenshotDriver: LauncherScreenshotDriver?
-    #endif
-
-    #if FYLURO_DEV_HOOKS
-    init(
-        pathSchemeSettingsStore: LauncherPathSchemeSettingsStore,
-        pathTemplatesStore: LauncherPathTemplatesStore,
-        cameraCatalogStore: LauncherCameraCatalogStore,
-        navigationState: LauncherSettingsNavigationState,
-        screenshotDriver: LauncherScreenshotDriver? = nil
-    ) {
-        self.pathSchemeSettingsStore = pathSchemeSettingsStore
-        self.pathTemplatesStore = pathTemplatesStore
-        self.cameraCatalogStore = cameraCatalogStore
-        self.navigationState = navigationState
-        self.screenshotDriver = screenshotDriver
-    }
-    #else
-    init(
-        pathSchemeSettingsStore: LauncherPathSchemeSettingsStore,
-        pathTemplatesStore: LauncherPathTemplatesStore,
-        cameraCatalogStore: LauncherCameraCatalogStore,
-        navigationState: LauncherSettingsNavigationState
-    ) {
-        self.pathSchemeSettingsStore = pathSchemeSettingsStore
-        self.pathTemplatesStore = pathTemplatesStore
-        self.cameraCatalogStore = cameraCatalogStore
-        self.navigationState = navigationState
-    }
+    @Environment(\.screenshotDriver) private var screenshotDriver
     #endif
 
     var body: some View {
@@ -109,22 +81,3 @@ private struct LauncherScreenshotSettingsWindowAccessor: NSViewRepresentable {
     }
 }
 #endif
-
-/// The note under a settings group. The style is set here, not left to the Form footer,
-/// because the footer rendered with trailing line alignment and body-size primary text.
-struct SettingsFootnote: View {
-    private let text: String
-
-    init(_ text: String) {
-        self.text = text
-    }
-
-    var body: some View {
-        Text(text)
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}

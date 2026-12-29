@@ -105,36 +105,39 @@ extension LauncherViewModel {
             let launcherPhase = LauncherPhase.fromReceiptPhase(phase.rawValue)
             if let launcherPhase {
                 throughputTracker.enterPhase(launcherPhase, at: now)
+                recordPhase(launcherPhase)
+                updateRunningStatus()
             }
-            applyReceiptUpdate(ParsedReceiptUpdate(phase: launcherPhase))
 
         case let .scanProgress(filesChecked, bytesChecked, candidates, photos, photoBytes, videos, videoBytes, audios, audioBytes, currentPath):
-            applyReceiptUpdate(ParsedReceiptUpdate(
-                phase: .scan,
-                scanState: .inProgress,
-                scannedCandidateCount: candidates,
-                scannedFilesCheckedCount: filesChecked,
-                scannedCheckedBytes: bytesChecked,
-                scanPhotoCount: photos,
-                scanVideoCount: videos,
-                scanAudioCount: audios,
-                scanPhotoBytes: photoBytes,
-                scanVideoBytes: videoBytes,
-                scanAudioBytes: audioBytes,
-                currentFilePath: currentPath
-            ))
+            recordScanMetrics(
+                isCompleted: false,
+                filesChecked: filesChecked,
+                bytesChecked: bytesChecked,
+                candidates: candidates,
+                photos: photos,
+                photoBytes: photoBytes,
+                videos: videos,
+                videoBytes: videoBytes,
+                audios: audios,
+                audioBytes: audioBytes,
+                currentPath: currentPath
+            )
 
         case let .scanCompleted(candidates, photos, photoBytes, videos, videoBytes, audios, audioBytes):
-            applyReceiptUpdate(ParsedReceiptUpdate(
-                scanState: .completed,
-                scannedCandidateCount: candidates,
-                scanPhotoCount: photos,
-                scanVideoCount: videos,
-                scanAudioCount: audios,
-                scanPhotoBytes: photoBytes,
-                scanVideoBytes: videoBytes,
-                scanAudioBytes: audioBytes
-            ))
+            recordScanMetrics(
+                isCompleted: true,
+                filesChecked: nil,
+                bytesChecked: nil,
+                candidates: candidates,
+                photos: photos,
+                photoBytes: photoBytes,
+                videos: videos,
+                videoBytes: videoBytes,
+                audios: audios,
+                audioBytes: audioBytes,
+                currentPath: nil
+            )
 
         case let .planProgress(filesChecked, totalFiles, duplicatesFound, bytesCheckedExisting, currentPath):
             let now = Date()
@@ -148,10 +151,9 @@ extension LauncherViewModel {
             if planBytesCheckedExisting > 0 {
                 throughputTracker.recordCheckedBytes(planBytesCheckedExisting, at: now)
             }
-            applyReceiptUpdate(ParsedReceiptUpdate(
-                phase: .plan,
-                currentFilePath: currentPath
-            ))
+            recordPhase(.plan)
+            _ = recordCurrentFilePath(currentPath)
+            updateRunningStatus()
             planHighWaterProgressFraction = max(planHighWaterProgressFraction, importingProgressFraction)
 
         case let .planCompleted(plannedStageAndCommit, duplicatesSkipped, _, bytesToCopy, directoriesToCreate):
@@ -165,10 +167,10 @@ extension LauncherViewModel {
             )
             self.bytesToCopy = bytesToCopy
             createdDirectories = directoriesToCreate
-            applyReceiptUpdate(ParsedReceiptUpdate(
-                plannedStageAndCommit: plannedStageAndCommit,
-                duplicateNotCopied: duplicatesSkipped
-            ))
+            if progressCounters.recordPlanTotals(stageAndCommit: plannedStageAndCommit, duplicatesSkipped: duplicatesSkipped) {
+                markProgressEvent()
+            }
+            updateRunningStatus()
 
         case let .fileCopyStarted(path, _):
             let now = Date()
@@ -176,7 +178,10 @@ extension LauncherViewModel {
                 transferPhaseStartedAt = now
             }
             throughputTracker.enterPhase(.copy, at: now)
-            applyReceiptUpdate(ParsedReceiptUpdate(phase: .copy, copiedIncrement: 1, currentFilePath: path))
+            recordPhase(.copy)
+            _ = progressCounters.incrementCopied()
+            _ = recordCurrentFilePath(path)
+            updateRunningStatus()
 
         case let .fileCopyProgress(path, bytesCopied, _):
             let previous = copiedBytesByPath[path] ?? 0
@@ -195,18 +200,28 @@ extension LauncherViewModel {
                 totalVerifiedBytes += (bytesVerified - previous)
             }
             throughputTracker.recordVerifiedBytes(totalVerifiedBytes, at: Date())
-            applyReceiptUpdate(ParsedReceiptUpdate(phase: .verify, currentFilePath: path))
+            recordPhase(.verify)
+            _ = recordCurrentFilePath(path)
+            updateRunningStatus()
 
         case let .fileVerified(path):
-            applyReceiptUpdate(ParsedReceiptUpdate(phase: .verify, verifiedIncrement: 1, currentFilePath: path))
+            recordPhase(.verify)
+            _ = progressCounters.incrementVerified()
+            _ = recordCurrentFilePath(path)
+            updateRunningStatus()
 
         case let .fileCommitted(_, finalPath):
             throughputTracker.enterPhase(.commit, at: Date())
-            applyReceiptUpdate(ParsedReceiptUpdate(phase: .commit, committedIncrement: 1, currentFilePath: finalPath))
+            recordPhase(.commit)
+            _ = progressCounters.incrementCommitted()
+            _ = recordCurrentFilePath(finalPath)
+            updateRunningStatus()
 
         case let .duplicateSkipped(path):
             throughputTracker.enterPhase(.commit, at: Date())
-            applyReceiptUpdate(ParsedReceiptUpdate(phase: .commit, currentFilePath: path))
+            recordPhase(.commit)
+            _ = recordCurrentFilePath(path)
+            updateRunningStatus()
 
         case let .receiptLineAppended(line):
             appendReceiptLine(line)
@@ -218,7 +233,7 @@ extension LauncherViewModel {
                 message: message,
                 paths: paths
             )
-            applyReceiptUpdate(ParsedReceiptUpdate(errorItem: item))
+            recordReceiptError(item)
 
         case let .finished(result):
             applyFinished(result)
@@ -309,7 +324,7 @@ extension LauncherViewModel {
         let finishedAt = Date()
         stopThroughputTicker()
         throughputTracker.finalize(at: finishedAt)
-        let result = parsedResult ?? (sawFinishedEvent ? .success(idempotentRerun: parsedIdempotentRerun) : .failure)
+        let result = parsedResult ?? (sawFinishedEvent ? .success(idempotentRerun: false) : .failure)
         switch result {
         case .success(let idempotentRerun):
             runState = .succeeded(idempotentRerun: idempotentRerun)
@@ -368,7 +383,6 @@ extension LauncherViewModel {
 
     func resetRunState() {
         parsedResult = nil
-        parsedIdempotentRerun = false
         receiptPath = ""
         pdfSummaryPath = ""
         stagingPath = ""
@@ -376,12 +390,7 @@ extension LauncherViewModel {
         outputText = ""
         receiptPreviewText = ""
         receiptPreviewLines = []
-        plannedStageAndCommitCount = 0
-        scannedCandidateCount = 0
-        duplicateNotCopiedCount = 0
-        copiedCount = 0
-        verifiedCount = 0
-        committedCount = 0
+        progressCounters = LauncherProgressCounters()
         currentFilePath = ""
         finalizedCommittedCount = 0
         finalizedDuplicateNotCopiedCount = 0
@@ -405,7 +414,6 @@ extension LauncherViewModel {
         planBytesCheckedExisting = 0
         planOutcome = nil
         receiptErrors = []
-        touchedPaths = []
         createdDirectories = []
         seenErrorEventIndexes = []
         bytesToCopy = 0
@@ -421,7 +429,6 @@ extension LauncherViewModel {
         transferPhaseStartedAt = nil
         planHighWaterProgressFraction = 0
         lastProgressEventAt = nil
-        progressCounters = LauncherProgressCounters()
         activeRun = nil
         ingestTask?.cancel()
         ingestTask = nil

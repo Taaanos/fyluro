@@ -121,6 +121,50 @@ final class LauncherCameraCatalogFileStoreTests: XCTestCase {
         let siblings = try FileManager.default.contentsOfDirectory(atPath: tempRoot.path)
         XCTAssertEqual(siblings, ["CameraCatalog.json"])
     }
+
+    func testCameraCatalogFileLocationIsolatesUnderXCTest() {
+        let testURL = LauncherCameraCatalogFileLocation.fileURL(
+            environment: ["XCTestConfigurationFilePath": "/tmp/fake.xctestconfiguration"],
+            devHooksState: .disabled
+        )
+        XCTAssertTrue(testURL.lastPathComponent.hasPrefix("fyluro-test-camera-catalog-"))
+        XCTAssertTrue(testURL.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+
+        // Earlier E2E suites in the same process may set FYLURO_CAMERA_CATALOG_PATH globally.
+        let overrideKey = CameraUserCatalogFileLocation.environmentOverrideKey
+        let previousOverride = getenv(overrideKey).map { String(cString: $0) }
+        unsetenv(overrideKey)
+        defer {
+            if let previousOverride {
+                setenv(overrideKey, previousOverride, 1)
+            }
+        }
+
+        let defaultStoreURL = LauncherCameraCatalogFileStore().fileURL
+        XCTAssertTrue(defaultStoreURL.lastPathComponent.hasPrefix("fyluro-test-camera-catalog-"))
+        XCTAssertFalse(defaultStoreURL.path.contains("Application Support/Fyluro/CameraCatalog.json"))
+    }
+
+    func testCorruptFileBackupAppendsCollisionSuffixes() throws {
+        let fileURL = tempRoot.appendingPathComponent("CameraCatalog.json")
+        let fixedNow = Date(timeIntervalSince1970: 1_790_000_000)
+
+        try "first".write(to: fileURL, atomically: true, encoding: .utf8)
+        let firstBackup = try CorruptFileBackup.moveAside(at: fileURL, now: { fixedNow })
+
+        try "second".write(to: fileURL, atomically: true, encoding: .utf8)
+        let secondBackup = try CorruptFileBackup.moveAside(at: fileURL, now: { fixedNow })
+
+        try "third".write(to: fileURL, atomically: true, encoding: .utf8)
+        let thirdBackup = try CorruptFileBackup.moveAside(at: fileURL, now: { fixedNow })
+
+        XCTAssertFalse(firstBackup.lastPathComponent.hasSuffix("-1.json"))
+        XCTAssertTrue(secondBackup.lastPathComponent.hasSuffix("-1.json"))
+        XCTAssertTrue(thirdBackup.lastPathComponent.hasSuffix("-2.json"))
+        XCTAssertEqual(try String(contentsOf: firstBackup, encoding: .utf8), "first")
+        XCTAssertEqual(try String(contentsOf: secondBackup, encoding: .utf8), "second")
+        XCTAssertEqual(try String(contentsOf: thirdBackup, encoding: .utf8), "third")
+    }
 }
 
 @MainActor

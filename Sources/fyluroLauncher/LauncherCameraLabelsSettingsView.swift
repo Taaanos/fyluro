@@ -34,7 +34,7 @@ struct LauncherCameraLabelsSettingsView: View {
                     .accessibilityLabel("Use camera labels (experimental)")
                     .accessibilityIdentifier(LauncherAccessibilityID.settingsCameraLabelsEnabled)
             } footer: {
-                SettingsFootnote(store.isEnabled
+                FormFootnote(store.isEnabled
                      ? "Imports name library folders with your labels. A label you change later puts new files in a new folder. Old folders stay as they are."
                      : "When off, library folders use the camera code from each file. This feature is experimental and may change.")
             }
@@ -48,26 +48,17 @@ struct LauncherCameraLabelsSettingsView: View {
 
     @ViewBuilder
     private var labelEditorSections: some View {
-        if store.loadWarning != nil || store.recoveryNotice != nil || store.saveError != nil {
-            Section {
-                if let warning = store.loadWarning {
-                    NoticeBanner(tone: .attention, text: warning, emphasizedText: true)
-                }
-                if let notice = store.recoveryNotice {
-                    NoticeBanner(tone: .info, text: notice, emphasizedText: true)
-                }
-                if let error = store.saveError {
-                    NoticeBanner(tone: .error, text: error, emphasizedText: true)
-                }
-            }
-        }
+        LauncherStoreStatusBannersSection(
+            fileHealth: store.fileHealth,
+            saveError: store.saveError
+        )
 
         Section {
             currentCardContent
         } header: {
             Text("On the Current Card")
         } footer: {
-            SettingsFootnote("Cameras found on the scanned card that do not have a label yet.")
+            FormFootnote("Cameras found on the scanned card that do not have a label yet.")
         }
 
         Section {
@@ -75,7 +66,7 @@ struct LauncherCameraLabelsSettingsView: View {
         } header: {
             Text("Your Labels")
         } footer: {
-            SettingsFootnote("Saved as you type. Add a camera even if it is not on the card.")
+            FormFootnote("Saved as you type. Add a camera even if it is not on the card.")
         }
     }
 

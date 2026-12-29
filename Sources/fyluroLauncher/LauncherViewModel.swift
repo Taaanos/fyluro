@@ -48,12 +48,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var receiptPath = ""
     @Published var stagingPath = ""
     @Published var failureReason = ""
-    @Published var scannedCandidateCount = 0
-    @Published var plannedStageAndCommitCount = 0
-    @Published var duplicateNotCopiedCount = 0
-    @Published var copiedCount = 0
-    @Published var verifiedCount = 0
-    @Published var committedCount = 0
+    @Published var progressCounters = LauncherProgressCounters()
     @Published var currentFilePath = ""
     @Published var finalizedCommittedCount = 0
     @Published var finalizedDuplicateNotCopiedCount = 0
@@ -77,7 +72,6 @@ final class LauncherViewModel: ObservableObject {
     @Published var planBytesCheckedExisting: Int64 = 0
     @Published var planOutcome: LauncherPlanOutcome?
     @Published var receiptErrors: [ReceiptErrorItem] = []
-    @Published var touchedPaths: [String] = []
     @Published var createdDirectories: [String] = []
     @Published var sourceScanState: LauncherSourceScanState = .idle {
         didSet {
@@ -181,6 +175,36 @@ final class LauncherViewModel: ObservableObject {
         return false
     }
 
+    var scannedCandidateCount: Int {
+        get { progressCounters.scannedCandidateCount }
+        set { progressCounters.scannedCandidateCount = newValue }
+    }
+
+    var plannedStageAndCommitCount: Int {
+        get { progressCounters.plannedStageAndCommitCount }
+        set { progressCounters.plannedStageAndCommitCount = newValue }
+    }
+
+    var duplicateNotCopiedCount: Int {
+        get { progressCounters.duplicateNotCopiedCount }
+        set { progressCounters.duplicateNotCopiedCount = newValue }
+    }
+
+    var copiedCount: Int {
+        get { progressCounters.copiedCount }
+        set { progressCounters.copiedCount = newValue }
+    }
+
+    var verifiedCount: Int {
+        get { progressCounters.verifiedCount }
+        set { progressCounters.verifiedCount = newValue }
+    }
+
+    var committedCount: Int {
+        get { progressCounters.committedCount }
+        set { progressCounters.committedCount = newValue }
+    }
+
     var destinationSpaceCheck: DestinationSpaceChecker.CheckOutcome? {
         destinationSpaceState.checkOutcome
     }
@@ -188,16 +212,6 @@ final class LauncherViewModel: ObservableObject {
     var destinationSpaceOverrideAccepted: Bool {
         destinationSpaceState.isOverrideAccepted
     }
-
-    static let byteCountFormatter: ByteCountFormatter = {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useKB, .useMB, .useGB, .useTB]
-        formatter.countStyle = .file
-        formatter.includesUnit = true
-        formatter.includesCount = true
-        formatter.isAdaptive = true
-        return formatter
-    }()
 
     static let captureDateRangeDayFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -233,11 +247,9 @@ final class LauncherViewModel: ObservableObject {
     var ingestTask: Task<Void, Never>?
     @Published var pdfSummaryPath = ""
     var parsedResult: LauncherRunResult?
-    var parsedIdempotentRerun = false
     var latestCorePhase: LauncherPhase = .idle
     var receiptPreviewLines: [String] = []
     var seenErrorEventIndexes: Set<Int> = []
-    var progressCounters = LauncherProgressCounters()
     var bytesToCopy: Int64 = 0
     var copiedBytesByPath: [String: Int64] = [:]
     var verifiedBytesByPath: [String: Int64] = [:]

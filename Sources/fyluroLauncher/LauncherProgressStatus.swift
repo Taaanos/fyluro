@@ -1,12 +1,12 @@
 import Foundation
 
 struct LauncherProgressCounters: Equatable {
-    private(set) var scannedCandidateCount = 0
-    private(set) var plannedStageAndCommitCount = 0
-    private(set) var duplicateNotCopiedCount = 0
-    private(set) var copiedCount = 0
-    private(set) var verifiedCount = 0
-    private(set) var committedCount = 0
+    var scannedCandidateCount = 0
+    var plannedStageAndCommitCount = 0
+    var duplicateNotCopiedCount = 0
+    var copiedCount = 0
+    var verifiedCount = 0
+    var committedCount = 0
     private(set) var preferredTotalCount: Int?
     private(set) var fallbackTotalCount: Int?
 
@@ -15,55 +15,58 @@ struct LauncherProgressCounters: Equatable {
     }
 
     @discardableResult
-    mutating func apply(_ update: ParsedReceiptUpdate) -> Bool {
+    mutating func recordScannedCandidates(_ count: Int) -> Bool {
+        let normalized = max(count, 0)
+        let changed = normalized > scannedCandidateCount
+        if changed {
+            scannedCandidateCount = normalized
+        }
+        preferredTotalCount = maxOptional(preferredTotalCount, normalized)
+        clampCounters()
+        return changed
+    }
+
+    @discardableResult
+    mutating func recordPlanTotals(stageAndCommit: Int, duplicatesSkipped: Int) -> Bool {
         var progressChanged = false
 
-        if let scanned = update.scannedCandidateCount {
-            let normalized = max(scanned, 0)
-            if normalized > scannedCandidateCount {
-                scannedCandidateCount = normalized
-                progressChanged = true
-            }
-            preferredTotalCount = maxOptional(preferredTotalCount, normalized)
-        }
-
-        if let planned = update.plannedStageAndCommit {
-            let normalized = max(planned, 0)
-            if normalized > plannedStageAndCommitCount {
-                plannedStageAndCommitCount = normalized
-                progressChanged = true
-            }
-        }
-
-        if let duplicates = update.duplicateNotCopied {
-            let normalized = max(duplicates, 0)
-            if normalized > duplicateNotCopiedCount {
-                duplicateNotCopiedCount = normalized
-                progressChanged = true
-            }
-        }
-
-        let hasPlanTotals = update.plannedStageAndCommit != nil || update.duplicateNotCopied != nil || fallbackTotalCount != nil
-        if hasPlanTotals {
-            let fallback = max(plannedStageAndCommitCount + duplicateNotCopiedCount, 0)
-            fallbackTotalCount = maxOptional(fallbackTotalCount, fallback)
-        }
-
-        if update.copiedIncrement > 0 {
-            copiedCount += update.copiedIncrement
-            progressChanged = true
-        }
-        if update.verifiedIncrement > 0 {
-            verifiedCount += update.verifiedIncrement
-            progressChanged = true
-        }
-        if update.committedIncrement > 0 {
-            committedCount += update.committedIncrement
+        let normalizedPlanned = max(stageAndCommit, 0)
+        if normalizedPlanned > plannedStageAndCommitCount {
+            plannedStageAndCommitCount = normalizedPlanned
             progressChanged = true
         }
 
+        let normalizedDuplicates = max(duplicatesSkipped, 0)
+        if normalizedDuplicates > duplicateNotCopiedCount {
+            duplicateNotCopiedCount = normalizedDuplicates
+            progressChanged = true
+        }
+
+        let fallback = max(plannedStageAndCommitCount + duplicateNotCopiedCount, 0)
+        fallbackTotalCount = maxOptional(fallbackTotalCount, fallback)
         clampCounters()
         return progressChanged
+    }
+
+    @discardableResult
+    mutating func incrementCopied() -> Bool {
+        copiedCount += 1
+        clampCounters()
+        return true
+    }
+
+    @discardableResult
+    mutating func incrementVerified() -> Bool {
+        verifiedCount += 1
+        clampCounters()
+        return true
+    }
+
+    @discardableResult
+    mutating func incrementCommitted() -> Bool {
+        committedCount += 1
+        clampCounters()
+        return true
     }
 
     private mutating func clampCounters() {

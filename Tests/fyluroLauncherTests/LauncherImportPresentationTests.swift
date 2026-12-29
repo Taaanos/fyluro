@@ -188,4 +188,45 @@ final class LauncherImportPresentationTests: XCTestCase {
         viewModel.apply(.fileCommitted(path: "DCIM/IMG_0091.JPG", finalPath: "/dest/IMG_0091.JPG"))
         XCTAssertEqual(viewModel.importingProgressText, "1 of 10 items added to library")
     }
+
+    func testLauncherFormattersHandleHoursAndSubKilobyteCounts() {
+        XCTAssertEqual(LauncherImportPresentation.elapsedValueText(milliseconds: 45_000), "45s")
+        XCTAssertEqual(LauncherImportPresentation.elapsedValueText(milliseconds: 754_000), "12m 34s")
+        XCTAssertEqual(LauncherImportPresentation.elapsedValueText(milliseconds: 3_900_000), "1h 05m")
+
+        let subKB = LauncherFormatters.byteCount(512)
+        XCTAssertTrue(subKB.contains("512"), "Expected byte value in '\(subKB)'")
+        XCTAssertTrue(subKB.lowercased().contains("byte"), "Expected byte unit in '\(subKB)'")
+        XCTAssertEqual(LauncherFormatters.transferRate(0.5), "0 B/s")
+        XCTAssertEqual(LauncherFormatters.transferRate(.nan), "0 B/s")
+    }
+
+    func testProgressCountersUpdateMonotonicallyAndClamp() {
+        var counters = LauncherProgressCounters()
+
+        XCTAssertTrue(counters.recordScannedCandidates(2))
+        XCTAssertFalse(counters.recordScannedCandidates(1))
+        XCTAssertEqual(counters.scannedCandidateCount, 2)
+        XCTAssertEqual(counters.totalCount, 2)
+
+        XCTAssertTrue(counters.incrementCopied())
+        XCTAssertTrue(counters.incrementCopied())
+        XCTAssertTrue(counters.incrementCopied())
+        XCTAssertEqual(counters.copiedCount, 2)
+
+        XCTAssertTrue(counters.recordPlanTotals(stageAndCommit: 2, duplicatesSkipped: 1))
+        XCTAssertEqual(counters.plannedStageAndCommitCount, 2)
+        XCTAssertEqual(counters.duplicateNotCopiedCount, 1)
+        XCTAssertEqual(counters.totalCount, 2)
+
+        XCTAssertTrue(counters.incrementVerified())
+        XCTAssertTrue(counters.incrementVerified())
+        XCTAssertTrue(counters.incrementVerified())
+        XCTAssertEqual(counters.verifiedCount, 2)
+
+        XCTAssertTrue(counters.incrementCommitted())
+        XCTAssertTrue(counters.incrementCommitted())
+        XCTAssertTrue(counters.incrementCommitted())
+        XCTAssertEqual(counters.committedCount, 2)
+    }
 }

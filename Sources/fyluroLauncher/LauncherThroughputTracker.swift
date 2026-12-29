@@ -47,16 +47,6 @@ struct LauncherThroughputTracker: Equatable {
     static let defaultStallThresholdSeconds: TimeInterval = 2.5
     static let minimumLiveTimelineSpanSeconds: TimeInterval = 30.0
 
-    private static let rateFormatter: ByteCountFormatter = {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB]
-        formatter.countStyle = .file
-        formatter.includesUnit = true
-        formatter.includesCount = true
-        formatter.isAdaptive = true
-        return formatter
-    }()
-
     private(set) var samples: [LauncherThroughputSample] = []
     private(set) var totalCheckedBytes: Int64 = 0
     private(set) var totalCopiedBytes: Int64 = 0
@@ -341,11 +331,7 @@ struct LauncherThroughputTracker: Equatable {
     }
 
     static func formattedRate(_ bytesPerSecond: Double) -> String {
-        guard bytesPerSecond.isFinite, bytesPerSecond >= 1 else {
-            return "0 B/s"
-        }
-        let rounded = Int64(bytesPerSecond.rounded())
-        return "\(rateFormatter.string(fromByteCount: rounded))/s"
+        LauncherFormatters.transferRate(bytesPerSecond)
     }
 
     static func niceAxisCeiling(for peakBytesPerSecond: Double) -> Double {
@@ -363,18 +349,7 @@ struct LauncherThroughputTracker: Equatable {
     }
 
     static func formattedElapsed(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded()))
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let secs = total % 60
-
-        if hours > 0 {
-            return String(format: "%dh %02dm", hours, minutes)
-        }
-        if minutes > 0 {
-            return String(format: "%dm %02ds", minutes, secs)
-        }
-        return "\(secs)s"
+        LauncherFormatters.elapsed(seconds: seconds)
     }
 
     private var checkDurationSeconds: TimeInterval? {

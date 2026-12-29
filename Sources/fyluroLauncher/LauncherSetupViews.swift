@@ -276,30 +276,12 @@ struct LauncherSourceInventoryPanel: View {
         }
     }
 
-    @ViewBuilder
     private var emptyMediaView: some View {
-        if #available(macOS 14.0, *) {
-            ContentUnavailableView(
-                "No Supported Media Found",
-                systemImage: "photo.on.rectangle.angled",
-                description: Text("This folder does not contain photos, videos, or audio files that \(AppBrand.name) can import.")
-            )
-            .frame(maxWidth: .infinity)
-        } else {
-            VStack(spacing: 8) {
-                Image(systemName: "photo.on.rectangle.angled")
-                    .font(.system(size: 28, weight: .regular))
-                    .foregroundStyle(.secondary)
-                Text("No Supported Media Found")
-                    .font(.headline)
-                Text("This folder does not contain photos, videos, or audio files that \(AppBrand.name) can import.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity)
-        }
+        LauncherEmptyStateView(
+            title: "No Supported Media Found",
+            systemImage: "photo.on.rectangle.angled",
+            description: "This folder does not contain photos, videos, or audio files that \(AppBrand.name) can import."
+        )
     }
 
     private func statGrid(_ summary: LauncherSourceScopeSummary) -> some View {
@@ -334,13 +316,11 @@ struct LauncherSourceInventoryPanel: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            // A ScrollView always takes its full height. So a short list is a plain stack,
-            // and only a long list scrolls inside a fixed height.
-            if viewModel.setupInventoryCameraEntries.count > LauncherWindowMetrics.maxVisibleCameraRows {
-                // The scrollbar draws over the content. Space on the right keeps it off the counts.
-                ScrollView(.vertical) { cameraRows.padding(.trailing, 14) }
-                    .frame(height: LauncherWindowMetrics.cameraInventoryMaxHeight)
-            } else {
+            BoundedScrollContainer(
+                itemCount: viewModel.setupInventoryCameraEntries.count,
+                maxVisibleItems: LauncherWindowMetrics.maxVisibleCameraRows,
+                maxHeight: LauncherWindowMetrics.cameraInventoryMaxHeight
+            ) {
                 cameraRows
             }
         }
@@ -374,23 +354,15 @@ struct LauncherSourceInventoryPanel: View {
         let isExpanded = viewModel.plannedFolderTreeDisclosure == .expanded
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Button(action: viewModel.togglePlannedFolderTree) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                            .frame(width: 10)
-                        Image(systemName: "folder")
-                            .font(.caption)
-                        Text("Planned Folder Tree")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(.secondary)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isExpanded ? "Hide planned folder tree" : "Show planned folder tree")
-                .accessibilityIdentifier(LauncherAccessibilityID.setupPlannedFolderTreeToggle)
+                LauncherDisclosureToggle(
+                    title: "Planned Folder Tree",
+                    systemImage: "folder",
+                    isExpanded: isExpanded,
+                    titleWeight: .semibold,
+                    accessibilityLabel: isExpanded ? "Hide planned folder tree" : "Show planned folder tree",
+                    accessibilityIdentifier: LauncherAccessibilityID.setupPlannedFolderTreeToggle,
+                    action: viewModel.togglePlannedFolderTree
+                )
 
                 Spacer()
             }
@@ -420,13 +392,11 @@ struct LauncherSourceInventoryPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 plannedTreeSummaryLine(tree)
 
-                if tree.rows.count > LauncherWindowMetrics.maxVisiblePlannedTreeRows {
-                    ScrollView(.vertical) {
-                        plannedTreeRows(tree)
-                            .padding(.trailing, 14)
-                    }
-                    .frame(height: LauncherWindowMetrics.plannedFolderTreeMaxHeight)
-                } else {
+                BoundedScrollContainer(
+                    itemCount: tree.rows.count,
+                    maxVisibleItems: LauncherWindowMetrics.maxVisiblePlannedTreeRows,
+                    maxHeight: LauncherWindowMetrics.plannedFolderTreeMaxHeight
+                ) {
                     plannedTreeRows(tree)
                 }
             }
@@ -465,19 +435,16 @@ struct LauncherSourceInventoryPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @ViewBuilder
     private func plannedTreeRow(_ row: LauncherPlannedFolderTreeRow) -> some View {
-        HStack(spacing: 6) {
-            switch row.kind {
-            case .folder(let fileCount, let totalBytes, let renamedCount, let existingMatchCount):
-                Image(systemName: "folder")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Text(row.name)
-                    .font(.system(.caption, design: .monospaced).weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+        switch row.kind {
+        case .folder(let fileCount, let totalBytes, let renamedCount, let existingMatchCount):
+            LauncherTreeRowView(
+                depth: row.depth,
+                systemImage: "folder",
+                name: row.name,
+                isFolder: true
+            ) {
                 Spacer(minLength: 8)
                 folderMetaText(
                     fileCount: fileCount,
@@ -485,30 +452,31 @@ struct LauncherSourceInventoryPanel: View {
                     renamedCount: renamedCount,
                     existingMatchCount: existingMatchCount
                 )
-            case .file(let symbolName, let sizeBytes, let outcome):
-                Image(systemName: symbolName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Text(row.name)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(outcome == .existingFile ? .tertiary : .secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            }
+        case .file(let symbolName, let sizeBytes, let outcome):
+            LauncherTreeRowView(
+                depth: row.depth,
+                systemImage: symbolName,
+                name: row.name,
+                isFolder: false,
+                nameForegroundStyle: outcome == .existingFile ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary)
+            ) {
                 fileOutcomeBadge(outcome)
                 Spacer(minLength: 8)
                 Text(viewModel.formattedBytes(sizeBytes))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.tertiary)
                     .fixedSize()
-            case .overflow(let remainingCount):
+            }
+        case .overflow(let remainingCount):
+            HStack(spacing: 6) {
                 Text("… and \(remainingCount) more")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
+            .padding(.leading, CGFloat(row.depth) * 14)
         }
-        .padding(.leading, CGFloat(row.depth) * 14)
     }
 
     private func folderMetaText(
@@ -586,29 +554,11 @@ struct LauncherCameraInventoryRowPresentation: Equatable {
 struct LauncherEmptySourcePanel: View {
     var body: some View {
         GroupBox {
-            Group {
-                if #available(macOS 14.0, *) {
-                    ContentUnavailableView(
-                        "No Source Selected",
-                        systemImage: "sdcard",
-                        description: Text("Insert a memory card, drag a folder here, or choose a source to preview files.")
-                    )
-                } else {
-                    VStack(spacing: 8) {
-                        Image(systemName: "sdcard")
-                            .font(.system(size: 28, weight: .regular))
-                            .foregroundStyle(.secondary)
-                        Text("No Source Selected")
-                            .font(.headline)
-                        Text("Insert a memory card, drag a folder here, or choose a source to preview files.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity)
-                }
-            }
+            LauncherEmptyStateView(
+                title: "No Source Selected",
+                systemImage: "sdcard",
+                description: "Insert a memory card, drag a folder here, or choose a source to preview files."
+            )
             .padding(8)
             .frame(maxWidth: .infinity)
         }
