@@ -404,7 +404,7 @@ The summary is the data of the `SUMMARY` event.
 - bytes processed
 - `bytes_checked_existing` (additive field for bytes live-hashed against existing library files during `plan`)
 - applied path scheme as human-readable template string (`path_scheme`). For the 12 v1 schemes, `path_scheme` keeps the exact legacy string. For custom templates, `path_scheme` uses canonical `<dated_template>/<filename> ; <unsorted_template>/<filename>` with `{token}` identifiers.
-- date range
+- date range (`date_range`): min and max capture dates across scanned candidates. Falls back to filesystem `mtime` for undated files. Emits `{"start": "unknown", "end": "unknown"}` when there are no candidates. The app Setup preview uses the same rule.
 - camera inventory summary (per-label distribution with file counts, known/unknown file counts)
 - receipt sink transitions and all receipt paths used (destination and/or local fallback)
 - `touched_paths` containing:

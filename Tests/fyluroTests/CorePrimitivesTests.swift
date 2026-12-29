@@ -223,4 +223,83 @@ final class CorePrimitivesTests: XCTestCase {
         XCTAssertFalse(UnicodeScalarSafety.isControlOrBidiScalar(" "))
         XCTAssertFalse(UnicodeScalarSafety.isControlOrBidiScalar("é"))
     }
+
+    // MARK: - MediaCandidate summary date range
+
+    func testMediaCandidateCaptureDateTimeAndSummaryDateRange() {
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_100_000)
+        let t3 = Date(timeIntervalSince1970: 1_700_200_000)
+        let t4 = Date(timeIntervalSince1970: 1_700_300_000)
+
+        let datedPhoto = MediaCandidate(
+            absolutePath: "/card/DCIM/100/DATED.JPG",
+            relativePath: "DCIM/100/DATED.JPG",
+            mediaType: .photo,
+            sizeBytes: 10,
+            mtime: t4,
+            photoMetadata: PhotoMetadata(
+                captureDateTime: t2,
+                captureDateSource: .dateTimeOriginal,
+                cameraMake: nil,
+                cameraModel: nil,
+                cameraSerial: nil
+            )
+        )
+        let undatedPhoto = MediaCandidate(
+            absolutePath: "/card/DCIM/100/UNDATED.JPG",
+            relativePath: "DCIM/100/UNDATED.JPG",
+            mediaType: .photo,
+            sizeBytes: 10,
+            mtime: t1,
+            photoMetadata: PhotoMetadata(
+                captureDateTime: nil,
+                captureDateSource: .missing,
+                cameraMake: nil,
+                cameraModel: nil,
+                cameraSerial: nil
+            )
+        )
+        let video = MediaCandidate(
+            absolutePath: "/card/DCIM/100/CLIP.MP4",
+            relativePath: "DCIM/100/CLIP.MP4",
+            mediaType: .video,
+            sizeBytes: 20,
+            mtime: t1,
+            videoMetadata: VideoMetadata(
+                captureDateTime: t3,
+                captureDateSource: .creationTime,
+                usedFallback: false
+            )
+        )
+        let audio = MediaCandidate(
+            absolutePath: "/card/REC/TAKE.WAV",
+            relativePath: "REC/TAKE.WAV",
+            mediaType: .audio,
+            sizeBytes: 30,
+            mtime: t4,
+            audioMetadata: AudioMetadata(
+                captureDateTime: t4,
+                captureDateSource: .mtimeFallback,
+                usedFallback: true
+            )
+        )
+
+        XCTAssertEqual(datedPhoto.captureDateTime, t2)
+        XCTAssertNil(undatedPhoto.captureDateTime)
+        XCTAssertEqual(undatedPhoto.summaryDate, t1)
+        XCTAssertEqual(video.captureDateTime, t3)
+        XCTAssertEqual(audio.captureDateTime, t4)
+
+        XCTAssertNil(MediaCandidate.summaryDateRange(for: []))
+
+        let undatedRange = MediaCandidate.summaryDateRange(for: [undatedPhoto])
+        XCTAssertEqual(undatedRange?.start, t1)
+        XCTAssertEqual(undatedRange?.end, t1)
+
+        // Undated photo mtime (t1) extends the lower bound below datedPhoto (t2).
+        let mixedRange = MediaCandidate.summaryDateRange(for: [datedPhoto, undatedPhoto, video])
+        XCTAssertEqual(mixedRange?.start, t1)
+        XCTAssertEqual(mixedRange?.end, t3)
+    }
 }

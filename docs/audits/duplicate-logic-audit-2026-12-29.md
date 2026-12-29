@@ -1,6 +1,6 @@
 # Duplicate Logic Audit (2026-12-29)
 
-- **Status:** Open review findings (tracked in [ST-28](../work/stories.md#st-28-duplicate-logic-audit-follow-ups))
+- **Status:** Mostly resolved — Slices 1–7 and unused `ImportPathScheme` API cleanup are done; 2 product decisions remain open in [ST-28](../work/stories.md#st-28-duplicate-logic-audit-follow-ups)
 - **Date:** 2026-12-29
 - **Scope:** Static audit of `FyluroCore`, `FyluroEngine`, `fyluro`, `fyluroLauncher`, `scripts/`, and `Tests/`
 

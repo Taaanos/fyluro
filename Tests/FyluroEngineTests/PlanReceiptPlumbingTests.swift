@@ -261,6 +261,65 @@ final class PlanReceiptPlumbingTests: XCTestCase {
         XCTAssertEqual(report.renamed.map(\.finalPath), ["2026/A-1.JPG"])
     }
 
+    func testBuildDateRangeFallsBackToMtimeForUndatedFiles() throws {
+        let source = tempRoot.appendingPathComponent("source", isDirectory: true)
+        let dest = tempRoot.appendingPathComponent("dest", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let session = IngestSession(
+            request: makeRequest(source: source, dest: dest, writePDF: false),
+            logger: NoopIngestLogger(),
+            faultInjection: .none
+        )
+        let formatter = ISO8601DateFormatter()
+
+        let emptyRange = session.buildDateRange(candidates: [], formatter: formatter)
+        XCTAssertEqual(emptyRange["start"] as? String, "unknown")
+        XCTAssertEqual(emptyRange["end"] as? String, "unknown")
+
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_100_000)
+        let t3 = Date(timeIntervalSince1970: 1_700_200_000)
+        let undated = MediaCandidate(
+            absolutePath: source.appendingPathComponent("UNDATED.JPG").path,
+            relativePath: "UNDATED.JPG",
+            mediaType: .photo,
+            sizeBytes: 10,
+            mtime: t3,
+            photoMetadata: PhotoMetadata(
+                captureDateTime: nil,
+                captureDateSource: .missing,
+                cameraMake: nil,
+                cameraModel: nil,
+                cameraSerial: nil
+            )
+        )
+        let dated = MediaCandidate(
+            absolutePath: source.appendingPathComponent("DATED.JPG").path,
+            relativePath: "DATED.JPG",
+            mediaType: .photo,
+            sizeBytes: 10,
+            mtime: t1,
+            photoMetadata: PhotoMetadata(
+                captureDateTime: t2,
+                captureDateSource: .dateTimeOriginal,
+                cameraMake: nil,
+                cameraModel: nil,
+                cameraSerial: nil
+            )
+        )
+
+        let undatedOnlyRange = session.buildDateRange(candidates: [undated], formatter: formatter)
+        XCTAssertEqual(undatedOnlyRange["start"] as? String, formatter.string(from: t3))
+        XCTAssertEqual(undatedOnlyRange["end"] as? String, formatter.string(from: t3))
+
+        let mixedRange = session.buildDateRange(candidates: [dated, undated], formatter: formatter)
+        let expected = try XCTUnwrap(MediaCandidate.summaryDateRange(for: [dated, undated]))
+        XCTAssertEqual(mixedRange["start"] as? String, formatter.string(from: expected.start))
+        XCTAssertEqual(mixedRange["end"] as? String, formatter.string(from: expected.end))
+    }
+
     private func makeRequest(
         source: URL,
         dest: URL,

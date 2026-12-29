@@ -181,6 +181,33 @@ public struct MediaCandidate: Equatable, Sendable {
         self.audioMetadata = audioMetadata
         self.sidecars = sidecars
     }
+
+    public var captureDateTime: Date? {
+        switch mediaType {
+        case .photo:
+            return photoMetadata?.captureDateTime
+        case .video:
+            return videoMetadata?.captureDateTime
+        case .audio:
+            return audioMetadata?.captureDateTime
+        }
+    }
+
+    public var summaryDate: Date {
+        captureDateTime ?? mtime
+    }
+
+    public static func summaryDateRange(for candidates: [MediaCandidate]) -> (start: Date, end: Date)? {
+        guard !candidates.isEmpty else {
+            return nil
+        }
+
+        let dates = candidates.map(\.summaryDate)
+        guard let start = dates.min(), let end = dates.max() else {
+            return nil
+        }
+        return (start: start, end: end)
+    }
 }
 
 public struct ScanErrorRecord: Equatable, Sendable {

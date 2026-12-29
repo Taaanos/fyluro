@@ -14,7 +14,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `accepted`, `fixed`
 | KI-5 | Stop Import is slow during the scan | `fixed` | 2026-10-04 |
 | KI-6 | One inventory row can cover files with different camera model codes | `open` | 2026-10-05 |
 | KI-15 | Film Mode temp name exceeds 255 bytes on long filenames | `open` | 2026-10-04 |
-| KI-16 | Commit aborts when destination path uses `/private/var` or `/private/tmp` | `open` | 2026-12-20 |
+| KI-16 | Commit aborts when destination path uses `/private/var` or `/private/tmp` | `fixed` | 2026-12-20 |
 | KI-7 | The app does not detect a card that the user inserts after it opens | `fixed` | 2026-10-05 |
 | KI-8 | A failed or empty scan shows no reason, and the failed text is wrong | `fixed` | 2026-10-05 |
 | KI-9 | The engine does not prevent idle sleep during an import | `fixed` | 2026-11-15 |
@@ -71,26 +71,6 @@ Use a fixed-length temporary name (such as `.fyluro-filmmode-<uuid>.tmp`) if lon
 
 ---
 
-### KI-16. Commit aborts when destination path uses `/private/var` or `/private/tmp`
-
-- **Status:** `open` (root cause confirmed, fix not started)
-- **Found:** 2026-12-20 (during live UI flow checks enabled by ST-23)
-- **Spec / Invariants:** I-9 (guard false positive), I-1, I-7
-- **Code:** `Sources/FyluroEngine/StagingCommitEngine.swift` (`relativePathComponents(for:)`, lines 598–609)
-- **Investigation:** [INV-2-ui-flow-checks-and-commit-path-mismatch.md](../investigations/INV-2-ui-flow-checks-and-commit-path-mismatch.md)
-
-**Problem:**
-`relativePathComponents(for:)` compares `destinationRoot.standardizedFileURL` with `targetURL.standardizedFileURL`.
-On macOS, `standardizedFileURL` strips `/private` from an existing directory (`destinationRoot`), but keeps `/private` on a planned file path that does not yet exist (`targetURL`).
-Every commit under `/private/var` or `/private/tmp` fails with `Destination path /private/var/... is outside library root /var/...`.
-Source files stay untouched (`I-1`), and staging files stay on disk (`I-7`).
-
-**Next step:**
-Normalize `destinationRoot` and `targetPath` symmetrically in `StagingCommitEngine.relativePathComponents(for:)` without weakening the `I-9` / `KI-10` symlink containment guard.
-Add a regression test using a `/private/var` or `/private/tmp` destination root, then re-run `scripts/ui-walk.sh --skip-build --card SD_CARD2`.
-
----
-
 ## Deferred and accepted gaps
 
 ### KI-2. `VERIFIED` does not show files that were skipped
@@ -143,6 +123,19 @@ The scanner checks the cancel flag before traversal, once per enumerated entry, 
 The engine passes the session cancel flag and maps cancellation to phase `scan`.
 The launcher Setup preview scan also passes a task-cancellation token so switching cards or starting an import stops the preview scan.
 Updated ROL-6 Section 9 to list scan per file as a cancel boundary.
+
+### KI-16. Commit aborts when destination path uses `/private/var` or `/private/tmp`
+
+- **Status:** `fixed`
+- **Spec / Invariants:** I-9 (guard false positive), I-1, I-7
+- **Investigation:** [INV-2-ui-flow-checks-and-commit-path-mismatch.md](../investigations/INV-2-ui-flow-checks-and-commit-path-mismatch.md)
+- **Code:** `Sources/FyluroEngine/SafeDestinationFileOpener.swift` (`relativePathComponents(for:)`)
+- **Tests:** `Tests/FyluroEngineTests/StagingCommitEngineTests.swift`
+
+**What was fixed:**
+`SafeDestinationFileOpener.relativePathComponents(for:)` now compares lexical `standardized` path components first.
+If that fails, it resolves only the root prefix and preserves symlinks inside the library for `O_NOFOLLOW` checks (`I-9`).
+`StagingCommitEngineTests` covers `/private/tmp` commits and symlink containment guards.
 
 ### KI-4. The overlap check is not in the engine
 

@@ -162,33 +162,13 @@ extension IngestSession {
     }
 
     func buildDateRange(candidates: [MediaCandidate], formatter: ISO8601DateFormatter) -> [String: Any] {
-        guard !candidates.isEmpty else {
-            return ["start": "unknown", "end": "unknown"]
-        }
-
-        let dates = candidates.map(captureDateForSummary(_:))
-        guard let start = dates.min(), let end = dates.max() else {
+        guard let range = MediaCandidate.summaryDateRange(for: candidates) else {
             return ["start": "unknown", "end": "unknown"]
         }
 
         return [
-            "start": formatter.string(from: start),
-            "end": formatter.string(from: end),
+            "start": formatter.string(from: range.start),
+            "end": formatter.string(from: range.end),
         ]
-    }
-    func captureDateForSummary(_ candidate: MediaCandidate) -> Date {
-        if let photoDate = candidate.photoMetadata?.captureDateTime {
-            return photoDate
-        }
-
-        if let videoDate = candidate.videoMetadata?.captureDateTime {
-            return videoDate
-        }
-
-        if let audioDate = candidate.audioMetadata?.captureDateTime {
-            return audioDate
-        }
-
-        return candidate.mtime
     }
 }

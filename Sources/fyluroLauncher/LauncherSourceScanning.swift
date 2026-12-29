@@ -180,36 +180,12 @@ struct LauncherSourceScopeSummary: Equatable {
 
     private static func unsortedCount(from candidates: [MediaCandidate]) -> Int {
         candidates.reduce(0) { partial, candidate in
-            let hasCaptureDate: Bool
-            switch candidate.mediaType {
-            case .photo:
-                hasCaptureDate = candidate.photoMetadata?.captureDateTime != nil
-            case .video:
-                hasCaptureDate = candidate.videoMetadata?.captureDateTime != nil
-            case .audio:
-                hasCaptureDate = candidate.audioMetadata?.captureDateTime != nil
-            }
-
-            return partial + (hasCaptureDate ? 0 : 1)
+            partial + (candidate.captureDateTime != nil ? 0 : 1)
         }
     }
 
     private static func dateRange(from candidates: [MediaCandidate]) -> (start: Date, end: Date)? {
-        let dates = candidates.compactMap { candidate -> Date? in
-            switch candidate.mediaType {
-            case .photo:
-                return candidate.photoMetadata?.captureDateTime
-            case .video:
-                return candidate.videoMetadata?.captureDateTime
-            case .audio:
-                return candidate.audioMetadata?.captureDateTime
-            }
-        }
-
-        guard let start = dates.min(), let end = dates.max() else {
-            return nil
-        }
-        return (start: start, end: end)
+        MediaCandidate.summaryDateRange(for: candidates)
     }
 }
 
