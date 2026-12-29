@@ -179,4 +179,46 @@ final class ImageIOPhotoMetadataWriterTests: RuntimeFixtureTestCase {
         let afterData = try Data(contentsOf: fileURL)
         XCTAssertEqual(originalData, afterData)
     }
+
+    func testWriteSucceedsFor255ByteFilenameAndLeavesNoTempFile() throws {
+        let longName = String(repeating: "a", count: 251) + ".jpg"
+        XCTAssertEqual(longName.utf8.count, 255)
+
+        let directoryURL = tempRoot.appendingPathComponent("roll", isDirectory: true)
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        let shortURL = directoryURL.appendingPathComponent("seed.jpg", isDirectory: false)
+        let photoURL = directoryURL.appendingPathComponent(longName, isDirectory: false)
+        // CGImageDestinationCreateWithURL rejects 255-byte filenames directly, so seed and rename.
+        try SyntheticMediaFixtures.writeTinyImage(to: shortURL, utType: .jpeg, tiffMake: "Canon", tiffModel: "EOS 5D Mark IV")
+        try FileManager.default.moveItem(at: shortURL, to: photoURL)
+
+        let override = FilmModeOverride(
+            year: 1998,
+            month: 7,
+            camera: "Pentax K1000",
+            filmStock: "Kodak Gold 200",
+            iso: 200,
+            creator: nil,
+            copyright: nil
+        )
+        try ImageIOPhotoMetadataWriter().write(override: override, to: photoURL)
+
+        let metadata = ImageIOPhotoMetadataExtractor().extract(from: photoURL)
+        XCTAssertNil(metadata.cameraMake)
+        XCTAssertEqual(metadata.cameraModel, "Pentax K1000")
+        XCTAssertEqual(metadata.captureDateSource, .dateTimeOriginal)
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let components = calendar.dateComponents(
+            [.year, .month, .day],
+            from: try XCTUnwrap(metadata.captureDateTime)
+        )
+        XCTAssertEqual(components.year, 1998)
+        XCTAssertEqual(components.month, 7)
+        XCTAssertEqual(components.day, 1)
+
+        let entries = try FileManager.default.contentsOfDirectory(atPath: directoryURL.path)
+        XCTAssertEqual(entries, [longName])
+    }
 }

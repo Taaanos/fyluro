@@ -76,9 +76,11 @@ public struct ImageIOPhotoMetadataWriter {
         properties[kCGImagePropertyTIFFDictionary as String] = tiffDictionary
         properties[kCGImagePropertyExifDictionary as String] = exifDictionary
 
+        // Fixed-length temp name in the same staging directory (I-9) so long
+        // source filenames (242+ UTF-8 bytes) stay within the 255-byte limit.
         let tempURL = fileURL
             .deletingLastPathComponent()
-            .appendingPathComponent(".\(fileURL.lastPathComponent).filmmode-tmp")
+            .appendingPathComponent(".fyluro-filmmode-\(UUID().uuidString.lowercased()).tmp", isDirectory: false)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         guard let destination = CGImageDestinationCreateWithURL(tempURL as CFURL, uti as CFString, 1, nil) else {

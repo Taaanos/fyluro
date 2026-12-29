@@ -311,4 +311,92 @@ final class FilmModeEndToEndTests: XCTestCase {
         let rewrittenMeta = ImageIOPhotoMetadataExtractor().extract(from: renamedLibraryJPGURL)
         XCTAssertEqual(rewrittenMeta.cameraModel, "Pentax K1000")
     }
+
+    func testFilmModeAppliesEXIFFor255ByteFilename() throws {
+        let longName = String(repeating: "L", count: 251) + ".JPG"
+        XCTAssertEqual(longName.utf8.count, 255)
+
+        let source = tempRoot.appendingPathComponent("source-long", isDirectory: true)
+        let dcim = source.appendingPathComponent("DCIM", isDirectory: true)
+        try FileManager.default.createDirectory(at: dcim, withIntermediateDirectories: true)
+
+        let shortURL = dcim.appendingPathComponent("seed.JPG", isDirectory: false)
+        let sourcePhotoURL = dcim.appendingPathComponent(longName, isDirectory: false)
+        // CGImageDestinationCreateWithURL rejects 255-byte filenames directly, so seed and rename.
+        try SyntheticMediaFixtures.writeTinyJPEG(
+            to: shortURL,
+            tiffMake: "Canon",
+            tiffModel: "EOS 5D Mark IV",
+            dateTimeOriginal: "2026:07:14 10:00:00"
+        )
+        try FileManager.default.moveItem(at: shortURL, to: sourcePhotoURL)
+        let originalSourceData = try Data(contentsOf: sourcePhotoURL)
+
+        let dest = tempRoot.appendingPathComponent("dest-long", isDirectory: true)
+        let override = FilmModeOverride(
+            year: 1998,
+            month: 7,
+            camera: "Pentax K1000",
+            filmStock: "Kodak Gold 200",
+            iso: 200,
+            creator: nil,
+            copyright: nil
+        )
+        let request = IngestRequest(
+            sourceURL: source,
+            destinationURL: dest,
+            sourceResolution: "explicit",
+            destinationResolution: "explicit",
+            pathScheme: ImportPathScheme(
+                chronologicalLayout: .yearYearMonthCompact,
+                includeCameraFolder: true,
+                splitPhotoCompression: false
+            ),
+            dryRun: false,
+            writePDF: false,
+            maxParallelCopies: 1,
+            jsonSummaryRequested: false,
+            detectTimeoutSeconds: 60,
+            pickSource: false,
+            pickDestination: false,
+            filmModeOverride: override
+        )
+
+        let collector = CommittedPathCollector()
+        let session = IngestSession(request: request, logger: NoopIngestLogger(), faultInjection: .none)
+        session.eventObserver = { event in
+            if case let .fileCommitted(_, finalPath) = event {
+                collector.record(finalPath)
+            }
+        }
+        let result = try session.run()
+
+        XCTAssertEqual(result.finalStatus, "completed")
+        XCTAssertEqual(result.counts.committed, 1)
+        XCTAssertEqual(result.filmModeExifApplied, 1)
+        XCTAssertEqual(result.filmModeExifSkipped, 0)
+
+        let finalPath = try XCTUnwrap(collector.paths.first)
+        XCTAssertTrue(finalPath.hasSuffix("/1998/199807/pentax-k1000/Photos/\(longName)"), finalPath)
+
+        let finalURL = URL(fileURLWithPath: finalPath)
+        let finalMetadata = ImageIOPhotoMetadataExtractor().extract(from: finalURL)
+        XCTAssertNil(finalMetadata.cameraMake)
+        XCTAssertEqual(finalMetadata.cameraModel, "Pentax K1000")
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let components = calendar.dateComponents(
+            [.year, .month],
+            from: try XCTUnwrap(finalMetadata.captureDateTime)
+        )
+        XCTAssertEqual(components.year, 1998)
+        XCTAssertEqual(components.month, 7)
+
+        XCTAssertEqual(try Data(contentsOf: sourcePhotoURL), originalSourceData)
+        let entries = try FileManager.default.contentsOfDirectory(
+            atPath: finalURL.deletingLastPathComponent().path
+        )
+        XCTAssertEqual(entries, [longName])
+    }
 }

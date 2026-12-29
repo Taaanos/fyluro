@@ -13,7 +13,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `accepted`, `fixed`
 | --- | --- | --- | --- |
 | KI-5 | Stop Import is slow during the scan | `fixed` | 2026-10-04 |
 | KI-6 | One inventory row can cover files with different camera model codes | `open` | 2026-10-05 |
-| KI-15 | Film Mode temp name exceeds 255 bytes on long filenames | `open` | 2026-10-04 |
+| KI-15 | Film Mode temp name exceeds 255 bytes on long filenames | `fixed` | 2026-10-04 |
 | KI-16 | Commit aborts when destination path uses `/private/var` or `/private/tmp` | `fixed` | 2026-12-20 |
 | KI-7 | The app does not detect a card that the user inserts after it opens | `fixed` | 2026-10-05 |
 | KI-8 | A failed or empty scan shows no reason, and the failed text is wrong | `fixed` | 2026-10-05 |
@@ -56,21 +56,6 @@ Decide whether to fix the scan (count each model code first, then group) or remo
 
 ---
 
-### KI-15. Film Mode temp name exceeds 255 bytes on long filenames
-
-- **Status:** `open`
-- **Found:** 2026-10-04 (split from [KI-1](#ki-1-a-long-source-filename-aborts-the-whole-run))
-- **Spec / Invariants:** ROL-6 Section 5, I-4
-
-**Problem:**
-The Film Mode temporary name (`.<filename>.filmmode-tmp`) hits the 255-byte filesystem limit for source names of 242 bytes or more.
-The failure is not fatal: the file stays in the library without rewritten EXIF and counts as "Film Mode EXIF skipped".
-
-**Next step:**
-Use a fixed-length temporary name (such as `.fyluro-filmmode-<uuid>.tmp`) if long Film Mode filenames need EXIF writes.
-
----
-
 ## Deferred and accepted gaps
 
 ### KI-2. `VERIFIED` does not show files that were skipped
@@ -108,6 +93,17 @@ The library keeps the file, so I-2 and I-7 hold. The record of what is in the li
 ---
 
 ## Fixed bugs
+
+### KI-15. Film Mode temp name exceeds 255 bytes on long filenames
+
+- **Status:** `fixed` (2026-12-29)
+- **Spec / Invariants:** ROL-6 Section 5, I-4, I-9
+- **Code:** `Sources/FyluroCore/ImageIOPhotoMetadataWriter.swift`
+- **Tests:** `Tests/fyluroTests/ImageIOPhotoMetadataWriterTests.swift`, `Tests/FyluroEngineTests/FilmModeEndToEndTests.swift`
+
+**What was fixed:**
+`ImageIOPhotoMetadataWriter` now writes to a fixed-length temporary file (`.fyluro-filmmode-<uuid>.tmp`) in the same staging directory.
+Source filenames from 242 to 255 UTF-8 bytes now stay under the 255-byte limit and receive Film Mode EXIF writes.
 
 ### KI-5. Stop Import is slow during the scan
 
@@ -241,5 +237,5 @@ The hidden temp name is now `.fyluro-<uuid>.tmp` (fixed length, no filename).
 A test run with names of 154, 204, and 254 bytes commits all three files.
 
 **Related items:**
-- The Film Mode temporary name (`.<filename>.filmmode-tmp`) hits the 255-byte limit for names of 242 bytes or more. Tracked in [KI-15](#ki-15-film-mode-temp-name-exceeds-255-bytes-on-long-filenames).
+- The Film Mode temporary name (`.<filename>.filmmode-tmp`) hits the 255-byte limit for names of 242 bytes or more. Fixed in [KI-15](#ki-15-film-mode-temp-name-exceeds-255-bytes-on-long-filenames).
 - A collision suffix on a name of 254 bytes or more can make the final name too long. Fixed in [KI-12](#ki-12-a-collision-suffix-on-a-254-byte-or-255-byte-filename-exceeds-the-255-byte-limit-and-fails-commit).
