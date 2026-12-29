@@ -6,6 +6,7 @@ struct FyluroLauncherApp: App {
     private let devHooksState: LauncherDevHooks.State
     private let userDefaults: UserDefaults
     private let appLogger = LauncherAppLogger()
+    @StateObject private var autoEjectStore: LauncherAutoEjectStore
     @StateObject private var pathSchemeSettingsStore: LauncherPathSchemeSettingsStore
     @StateObject private var pathTemplatesStore: LauncherPathTemplatesStore
     @StateObject private var cameraCatalogStore: LauncherCameraCatalogStore
@@ -19,6 +20,9 @@ struct FyluroLauncherApp: App {
     init() {
         let resolvedHooks = LauncherDevHooks.current()
         let resolvedDefaults = LauncherDevHooks.resolveUserDefaults(for: resolvedHooks)
+        let resolvedAutoEjectStore = LauncherAutoEjectStore(
+            preference: LauncherAutoEjectPreference(userDefaults: resolvedDefaults)
+        )
         let resolvedPathSchemeStore = LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: LauncherPathSchemeMemory(userDefaults: resolvedDefaults)
         )
@@ -37,6 +41,7 @@ struct FyluroLauncherApp: App {
 
         devHooksState = resolvedHooks
         userDefaults = resolvedDefaults
+        _autoEjectStore = StateObject(wrappedValue: resolvedAutoEjectStore)
         _pathSchemeSettingsStore = StateObject(wrappedValue: resolvedPathSchemeStore)
         _pathTemplatesStore = StateObject(wrappedValue: resolvedPathTemplatesStore)
         _cameraCatalogStore = StateObject(wrappedValue: resolvedCameraCatalogStore)
@@ -88,6 +93,7 @@ struct FyluroLauncherApp: App {
 
         Settings {
             LauncherSettingsRootView(
+                autoEjectStore: autoEjectStore,
                 pathSchemeSettingsStore: pathSchemeSettingsStore,
                 pathTemplatesStore: pathTemplatesStore,
                 cameraCatalogStore: cameraCatalogStore,

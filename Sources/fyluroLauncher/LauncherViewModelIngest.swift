@@ -274,6 +274,10 @@ extension LauncherViewModel {
         finalizedAudioCount = max(0, result.counts.audios)
         finalizedSidecarCount = max(0, result.counts.sidecars)
         finalizedConflictsRenamedCount = max(0, result.counts.conflictsRenamed)
+        finalizedErrorCount = max(0, result.counts.errors)
+        finalizedCandidateCount = max(0, result.counts.candidates)
+        finalizedDryRun = result.dryRun
+        finalizedStatus = result.finalStatus
 
         let totalMs = result.phaseTimings.reduce(0) { $0 + $1.milliseconds }
         if totalMs > 0 {
@@ -357,6 +361,7 @@ extension LauncherViewModel {
             statusMessage = isIdempotentRerun
                 ? "Import complete. All items were already in your library (hash-verified)."
                 : "Import complete."
+            evaluateSourceEjectEligibilityAfterSuccess()
             appLogger.logApp(
                 .info,
                 "ingest_completed",
@@ -411,7 +416,15 @@ extension LauncherViewModel {
         finalizedAudioCount = 0
         finalizedSidecarCount = 0
         finalizedConflictsRenamedCount = 0
+        finalizedErrorCount = 0
+        finalizedCandidateCount = 0
+        finalizedDryRun = false
+        finalizedStatus = ""
         finalizedTotalDurationMs = nil
+        ejectGeneration += 1
+        ejectTask?.cancel()
+        ejectTask = nil
+        ejectState = LauncherEjectStateReducer.reduce(ejectState, event: .reset)
         scannedPhotoCount = 0
         scannedVideoCount = 0
         scannedAudioCount = 0

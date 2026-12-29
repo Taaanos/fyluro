@@ -29,6 +29,7 @@ Given a readable source card and a writable destination mount:
 - The user starts the ingest. The engine copies each file to staging, verifies it by read-back hash, then commits it to its final library path.
 - On success, the result is `VERIFIED` and gives the receipt path. The user can open the receipt and the destination afterward.
 - On failure, the result gives the failed phase, a summary of the reason, the receipt path, and the staging path.
+- After a run ends as `VERIFIED` with no failed files, the user or an opt-in setting can eject the source volume. Eject only unmounts the volume. It runs after ingest ends and never writes to the source. If unmount fails, the app reports the error and leaves the volume mounted. The CLI `--eject` flag follows the same rules and never forces an unmount.
 - The CLI runs the same engine with one command. It reports the same facts. It is a complementary interface and may offer fewer options than the app (see Section 11).
 
 `VERIFIED` has a precise meaning. See Section 8.
@@ -540,6 +541,7 @@ This spec explicitly covers:
 | CLI signal cancellation | 9, I-6, I-7 | `scripts/e2e-cli-signal-cancellation-test.sh` |
 | Launcher end to end | 2 | `scripts/app-e2e-launcher-test.sh` |
 | Launcher HIG layout | 2 | `Tests/fyluroLauncherTests/LauncherHIGMainWindowTests.swift`, `Tests/fyluroLauncherTests/LauncherHIGSecondaryWindowsTests.swift` |
+| Source volume eject (`ST-2`) | 2, I-1, I-5 | `Tests/fyluroTests/SourceEjectEligibilityTests.swift`, `Tests/FyluroEngineTests/VolumeEjectorTests.swift`, `Tests/fyluroTests/CLIEjectTests.swift`, `Tests/fyluroLauncherTests/LauncherEjectTests.swift` |
 
 ## Known issues
 Bugs and gaps are not part of this spec. They are in `docs/work/bugs.md`.

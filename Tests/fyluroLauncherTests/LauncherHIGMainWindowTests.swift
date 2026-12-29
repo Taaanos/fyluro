@@ -224,6 +224,30 @@ final class LauncherHIGMainWindowTests: XCTestCase {
             primaryAction: rerunPrimary,
             context: "Complete (idempotent)"
         )
+
+        freshVM.ejectState = .ready(volumePath: "/Volumes/SD_CARD", volumeName: "SD_CARD")
+        freshHost.relayout()
+        let ejectSecondary = LauncherContentView.completionSecondaryActions(for: freshVM)
+        let ejectPrimary = LauncherContentView.completionPrimaryAction(for: freshVM)
+        XCTAssertEqual(ejectSecondary.map(\.title), ["Eject Card", "Import Another Card"])
+        LauncherHIGTestHarness.assertResultActionBarSingleRow(
+            secondaryActions: ejectSecondary,
+            primaryAction: ejectPrimary,
+            context: "Complete (fresh with Eject Card)"
+        )
+
+        let heightWithEjectReady = freshHost.measuredFittingSize.height
+        freshVM.ejectState = .ejected(volumeName: "SD_CARD")
+        freshHost.relayout()
+        XCTAssertGreaterThan(freshHost.measuredFittingSize.height, heightWithEjectReady + 20.0)
+
+        freshVM.ejectState = .failed(
+            volumePath: "/Volumes/SD_CARD",
+            volumeName: "SD_CARD",
+            reason: "The volume is in use by another app or Finder."
+        )
+        freshHost.relayout()
+        XCTAssertGreaterThan(freshHost.measuredFittingSize.height, heightWithEjectReady + 60.0)
     }
 
     func testEmptyMediaMatchesEmptySourceHeightAndHidesScanPreviewHeader() {

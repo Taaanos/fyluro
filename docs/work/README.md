@@ -50,6 +50,7 @@ See [stories.md](stories.md) for parked ideas, backlog links, and closed stories
 | ST-15 | GitHub Actions public release pipeline | `done` | No |
 | ST-16 | Clean-clone synthetic E2E fixtures for public contributors and CI | `done` | No |
 | ST-28 | Duplicate logic audit follow-ups (bug fixes and consolidation) | `done` | No |
+| ST-2 | Eject card after a verified import | `done` | No |
 
 ## How to add or update work
 

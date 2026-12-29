@@ -2,16 +2,18 @@ import FyluroCore
 import SwiftUI
 
 enum LauncherSettingsTab: Hashable, Sendable {
+    case general
     case paths
     case cameraLabels
 }
 
 @MainActor
 final class LauncherSettingsNavigationState: ObservableObject {
-    @Published var selectedTab: LauncherSettingsTab = .paths
+    @Published var selectedTab: LauncherSettingsTab = .general
 }
 
 struct LauncherSettingsRootView: View {
+    @ObservedObject var autoEjectStore: LauncherAutoEjectStore
     @ObservedObject var pathSchemeSettingsStore: LauncherPathSchemeSettingsStore
     @ObservedObject var pathTemplatesStore: LauncherPathTemplatesStore
     @ObservedObject var cameraCatalogStore: LauncherCameraCatalogStore
@@ -22,6 +24,14 @@ struct LauncherSettingsRootView: View {
 
     var body: some View {
         TabView(selection: $navigationState.selectedTab) {
+            LauncherGeneralSettingsView(store: autoEjectStore)
+                .accessibilityIdentifier(LauncherAccessibilityID.settingsGeneralPane)
+                .tabItem {
+                    Label("General", systemImage: "gearshape")
+                        .accessibilityIdentifier(LauncherAccessibilityID.settingsTabGeneral)
+                }
+                .tag(LauncherSettingsTab.general)
+
             LauncherPathsSettingsView(
                 pathSchemeSettingsStore: pathSchemeSettingsStore,
                 pathTemplatesStore: pathTemplatesStore

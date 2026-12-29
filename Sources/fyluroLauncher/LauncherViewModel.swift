@@ -59,6 +59,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var finalizedSidecarCount = 0
     @Published var finalizedConflictsRenamedCount = 0
     @Published var finalizedTotalDurationMs: Int?
+    @Published var ejectState: LauncherEjectState = .unavailable
     @Published var scannedPhotoCount = 0
     @Published var scannedVideoCount = 0
     @Published var scannedAudioCount = 0
@@ -231,6 +232,8 @@ final class LauncherViewModel: ObservableObject {
     let pathSchemeInspector: any ArchivePathSchemeInspecting
     let destinationPathSchemeCache: any LauncherDestinationPathSchemeCaching
     let cameraLabelsPreference: any LauncherCameraLabelsPreferring
+    let autoEjectPreference: any LauncherAutoEjectPreferring
+    let volumeEjector: any VolumeEjecting
     let filmModeRemembering: LauncherFilmModeRemembering
     let sourceScanner: any LauncherSourceScanning
     let finderOpening: any LauncherFinderOpening
@@ -244,6 +247,12 @@ final class LauncherViewModel: ObservableObject {
     weak var windowCoordinator: LauncherMainWindowCoordinator?
     var activeRun: IngestRunHandle?
     var ingestTask: Task<Void, Never>?
+    var ejectTask: Task<Void, Never>?
+    var ejectGeneration: Int = 0
+    var finalizedErrorCount = 0
+    var finalizedCandidateCount = 0
+    var finalizedDryRun = false
+    var finalizedStatus = ""
     @Published var pdfSummaryPath = ""
     var parsedResult: LauncherRunResult?
     var latestCorePhase: LauncherPhase = .idle
@@ -286,6 +295,8 @@ final class LauncherViewModel: ObservableObject {
         filmModeRemembering: LauncherFilmModeRemembering? = nil,
         sourceScanner: any LauncherSourceScanning = LauncherSharedSourceScanner(),
         cameraLabelsPreference: (any LauncherCameraLabelsPreferring)? = nil,
+        autoEjectPreference: (any LauncherAutoEjectPreferring)? = nil,
+        volumeEjector: any VolumeEjecting = LauncherWorkspaceVolumeEjector(),
         finderOpening: any LauncherFinderOpening = LauncherFinderWorkspace(),
         bookmarkStore: (any LauncherSecurityScopedBookmarking)? = nil,
         userDefaults: UserDefaults = .standard,
@@ -300,6 +311,7 @@ final class LauncherViewModel: ObservableObject {
         )
         let resolvedFilmModeRemembering = filmModeRemembering ?? LauncherFilmModeMemory(userDefaults: userDefaults)
         let resolvedCameraLabelsPreference = cameraLabelsPreference ?? LauncherCameraLabelsPreference(userDefaults: userDefaults)
+        let resolvedAutoEjectPreference = autoEjectPreference ?? LauncherAutoEjectPreference(userDefaults: userDefaults)
         let resolvedBookmarkStore = bookmarkStore ?? LauncherSecurityScopedBookmarkStore(userDefaults: userDefaults)
 
         self.userDefaults = userDefaults
@@ -315,6 +327,8 @@ final class LauncherViewModel: ObservableObject {
         self.filmModeRemembering = resolvedFilmModeRemembering
         self.sourceScanner = sourceScanner
         self.cameraLabelsPreference = resolvedCameraLabelsPreference
+        self.autoEjectPreference = resolvedAutoEjectPreference
+        self.volumeEjector = volumeEjector
         self.finderOpening = finderOpening
         self.bookmarkStore = resolvedBookmarkStore
         self.workspaceNotificationCenter = workspaceNotificationCenter
@@ -434,6 +448,7 @@ final class LauncherViewModel: ObservableObject {
     deinit {
         activeRun?.cancel()
         ingestTask?.cancel()
+        ejectTask?.cancel()
         throughputTickTask?.cancel()
         sourceScanTask?.cancel()
         destinationSpaceCheckTask?.cancel()

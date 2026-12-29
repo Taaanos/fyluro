@@ -43,6 +43,10 @@ enum LauncherAccessibilityID {
     static let completeShowReceipt = "fyluro.complete.showReceipt"
     static let completeShowInFinder = "fyluro.complete.showInFinder"
     static let completeImportAnotherCard = "fyluro.complete.importAnotherCard"
+    static let completeEjectCard = "fyluro.complete.ejectCard"
+    static let completeRetryEject = "fyluro.complete.retryEject"
+    static let completeEjectedNotice = "fyluro.complete.ejectedNotice"
+    static let completeEjectFailureNotice = "fyluro.complete.ejectFailureNotice"
 
     // Failure
     static let failureShowStaging = "fyluro.failure.showStaging"
@@ -52,8 +56,11 @@ enum LauncherAccessibilityID {
     static let failureBackToSetup = "fyluro.failure.backToSetup"
 
     // Settings
+    static let settingsTabGeneral = "fyluro.settings.tab.general"
     static let settingsTabPaths = "fyluro.settings.tab.paths"
     static let settingsTabCameraLabels = "fyluro.settings.tab.cameraLabels"
+    static let settingsGeneralPane = "fyluro.settings.general.pane"
+    static let settingsGeneralAutoEject = "fyluro.settings.general.autoEject"
     static let settingsPathsPane = "fyluro.settings.paths.pane"
     static let settingsPathsPresetPicker = "fyluro.settings.paths.presetPicker"
     static let settingsPathsAddSegment = "fyluro.settings.paths.addSegment"

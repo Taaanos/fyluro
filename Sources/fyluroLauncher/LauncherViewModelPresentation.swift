@@ -132,7 +132,12 @@ extension LauncherViewModel {
     }
 
     var canOpenSource: Bool {
-        sourcePathValid
+        switch ejectState {
+        case .ejecting, .ejected:
+            return false
+        case .unavailable, .ready, .failed:
+            return sourcePathValid
+        }
     }
 
     var newFinalMediaDirectories: [String] {

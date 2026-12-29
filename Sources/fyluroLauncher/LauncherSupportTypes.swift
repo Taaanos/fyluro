@@ -22,6 +22,70 @@ enum LauncherFilmModeState: Equatable {
     }
 }
 
+enum LauncherEjectState: Equatable, Sendable {
+    case unavailable
+    case ready(volumePath: String, volumeName: String)
+    case ejecting(volumePath: String, volumeName: String)
+    case ejected(volumeName: String)
+    case failed(volumePath: String, volumeName: String, reason: String)
+}
+
+enum LauncherEjectEvent: Equatable, Sendable {
+    case markEligible(volumePath: String, volumeName: String)
+    case markUnavailable
+    case startEject
+    case ejectSucceeded
+    case ejectFailed(reason: String)
+    case externalUnmount(unmountedVolumePath: String)
+    case reset
+}
+
+enum LauncherEjectStateReducer {
+    static func reduce(_ state: LauncherEjectState, event: LauncherEjectEvent) -> LauncherEjectState {
+        switch event {
+        case let .markEligible(volumePath, volumeName):
+            return .ready(volumePath: volumePath, volumeName: volumeName)
+        case .markUnavailable, .reset:
+            return .unavailable
+        case .startEject:
+            switch state {
+            case let .ready(volumePath, volumeName),
+                 let .failed(volumePath, volumeName, _):
+                return .ejecting(volumePath: volumePath, volumeName: volumeName)
+            case .unavailable, .ejecting, .ejected:
+                return state
+            }
+        case .ejectSucceeded:
+            switch state {
+            case let .ejecting(_, volumeName):
+                return .ejected(volumeName: volumeName)
+            case .unavailable, .ready, .ejected, .failed:
+                return state
+            }
+        case let .ejectFailed(reason):
+            switch state {
+            case let .ejecting(volumePath, volumeName):
+                return .failed(volumePath: volumePath, volumeName: volumeName, reason: reason)
+            case .unavailable, .ready, .ejected, .failed:
+                return state
+            }
+        case let .externalUnmount(unmountedVolumePath):
+            let unmountedKey = LibraryPathNormalizer.caseInsensitiveLookupKey(unmountedVolumePath)
+            switch state {
+            case let .ready(volumePath, volumeName),
+                 let .ejecting(volumePath, volumeName),
+                 let .failed(volumePath, volumeName, _):
+                guard LibraryPathNormalizer.caseInsensitiveLookupKey(volumePath) == unmountedKey else {
+                    return state
+                }
+                return .ejected(volumeName: volumeName)
+            case .unavailable, .ejected:
+                return state
+            }
+        }
+    }
+}
+
 enum LauncherUIState {
     case idle
     case ready

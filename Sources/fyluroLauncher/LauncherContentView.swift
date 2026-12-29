@@ -270,6 +270,8 @@ struct LauncherContentView: View {
 
                 completionSummary
 
+                completionEjectBanner
+
                 if viewModel.hasThroughputTelemetry {
                     activityDisclosureSection(
                         isCompleted: true,
@@ -380,17 +382,76 @@ struct LauncherContentView: View {
         )
     }
 
+    @ViewBuilder
+    private var completionEjectBanner: some View {
+        switch viewModel.ejectState {
+        case .ejected:
+            NoticeBanner(
+                tone: .success,
+                icon: "eject.circle.fill",
+                text: "Card ejected. Safe to remove."
+            )
+            .accessibilityIdentifier(LauncherAccessibilityID.completeEjectedNotice)
+        case let .failed(_, volumeName, reason):
+            NoticeBanner(
+                tone: .attention,
+                icon: "eject.circle",
+                title: "Could not eject \(volumeName)"
+            ) {
+                Text(reason)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                Text("The volume is still mounted.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Retry Eject", action: viewModel.ejectSourceVolume)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .accessibilityIdentifier(LauncherAccessibilityID.completeRetryEject)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(LauncherAccessibilityID.completeEjectFailureNotice)
+        case .unavailable, .ready, .ejecting:
+            EmptyView()
+        }
+    }
+
     @MainActor
     static func completionSecondaryActions(for viewModel: LauncherViewModel) -> [ResultAction] {
+        var actions: [ResultAction] = []
+        switch viewModel.ejectState {
+        case .ready:
+            actions.append(
+                ResultAction(
+                    title: "Eject Card",
+                    accessibilityIdentifier: LauncherAccessibilityID.completeEjectCard,
+                    action: viewModel.ejectSourceVolume
+                )
+            )
+        case .ejecting:
+            actions.append(
+                ResultAction(
+                    title: "Ejecting…",
+                    isEnabled: false,
+                    accessibilityIdentifier: LauncherAccessibilityID.completeEjectCard,
+                    action: viewModel.ejectSourceVolume
+                )
+            )
+        case .unavailable, .ejected, .failed:
+            break
+        }
         if viewModel.canOpenNewFinalMediaDirectories {
-            return [
+            actions.append(
                 importAnotherCardAction(
                     for: viewModel,
                     accessibilityIdentifier: LauncherAccessibilityID.completeImportAnotherCard
                 )
-            ]
+            )
         }
-        return []
+        return actions
     }
 
     @MainActor

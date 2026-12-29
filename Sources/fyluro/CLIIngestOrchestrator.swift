@@ -86,6 +86,19 @@ extension FyluroCLI {
         warnIfPathSchemePreflightNoticed(result.pathSchemePreflightNotice)
         warnIfLibraryFilesChanged(result.libraryFileHashChangedWarnings)
 
+        let ejectReport: CLIEjectReport?
+        if eject {
+            let report = CLISourceEjectCoordinator.run(
+                result: result,
+                sourceURL: resolvedPaths.sourceURL,
+                destinationURL: resolvedPaths.destinationURL
+            )
+            warnIfEjectFailedOrSkipped(report)
+            ejectReport = report
+        } else {
+            ejectReport = nil
+        }
+
         let exitCode = FyluroExitCode.resolve(
             finalStatus: result.finalStatus,
             failurePhase: result.failurePhase
@@ -93,13 +106,27 @@ extension FyluroCLI {
 
         let finalSummaryRenderer = FinalSummaryRenderer()
         if json {
-            print(finalSummaryRenderer.renderJSON(result, exitCode: exitCode.rawValue))
+            print(finalSummaryRenderer.renderJSON(result, exitCode: exitCode.rawValue, ejectReport: ejectReport))
         } else {
-            print(finalSummaryRenderer.renderHuman(result, exitCode: exitCode.rawValue))
+            print(finalSummaryRenderer.renderHuman(result, exitCode: exitCode.rawValue, ejectReport: ejectReport))
         }
 
         if exitCode != .success {
             throw ExitCode(exitCode.rawValue)
+        }
+    }
+
+    private func warnIfEjectFailedOrSkipped(_ report: CLIEjectReport) {
+        switch report {
+        case .ejected:
+            return
+        case let .failed(_, volumeName, reason):
+            let safeName = TerminalTextSanitizer.sanitize(volumeName)
+            let safeReason = TerminalTextSanitizer.sanitize(reason)
+            FileHandle.standardError.write(Data("warning: could not eject \(safeName): \(safeReason) Volume left mounted.\n".utf8))
+        case let .skipped(reason):
+            let safeReason = TerminalTextSanitizer.sanitize(reason.humanDescription)
+            FileHandle.standardError.write(Data("warning: skipped eject: \(safeReason).\n".utf8))
         }
     }
 
@@ -158,6 +185,48 @@ extension FyluroCLI {
             includeCameraFolder: !pathNoCamera,
             splitPhotoCompression: pathSplitRaw
         )
+    }
+}
+
+enum CLIEjectReport: Equatable, Sendable {
+    case ejected(volumePath: String, volumeName: String)
+    case failed(volumePath: String, volumeName: String, reason: String)
+    case skipped(reason: SourceEjectIneligibleReason)
+}
+
+enum CLISourceEjectCoordinator {
+    static func run(
+        result: IngestSessionResult,
+        sourceURL: URL,
+        destinationURL: URL,
+        volumeEjector: any VolumeEjecting = SystemVolumeEjector()
+    ) -> CLIEjectReport {
+        let sourceVolume = volumeEjector.inspectVolume(for: sourceURL)
+        let destinationVolume = volumeEjector.inspectVolume(for: destinationURL)
+        let eligibility = SourceEjectEligibilityEvaluator.evaluate(
+            SourceEjectEvaluationInput(
+                finalStatus: result.finalStatus,
+                dryRun: result.dryRun,
+                candidateCount: result.counts.candidates,
+                verifiedItemCount: result.counts.committed + result.counts.duplicateNotCopied,
+                errorCount: result.counts.errors,
+                sourceVolume: sourceVolume,
+                destinationVolume: destinationVolume
+            )
+        )
+
+        switch eligibility {
+        case let .eligible(volumePath, volumeName):
+            let outcome = volumeEjector.ejectVolume(at: URL(fileURLWithPath: volumePath, isDirectory: true))
+            switch outcome {
+            case .ejected:
+                return .ejected(volumePath: volumePath, volumeName: volumeName)
+            case .failed(let reason):
+                return .failed(volumePath: volumePath, volumeName: volumeName, reason: reason)
+            }
+        case .ineligible(let reason):
+            return .skipped(reason: reason)
+        }
     }
 }
 

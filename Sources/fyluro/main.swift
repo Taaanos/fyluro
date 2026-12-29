@@ -66,6 +66,12 @@ struct FyluroCLI: ParsableCommand {
     )
     var allowPathSchemeChange = false
 
+    @Flag(
+        name: .long,
+        help: "Safely eject the source volume after a verified import with no errors. Never forces an unmount."
+    )
+    var eject = false
+
     mutating func validate() throws {
         if maxParallelCopies < 1 {
             throw ValidationError("--max-parallel-copies must be at least 1")

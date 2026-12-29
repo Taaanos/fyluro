@@ -39,7 +39,11 @@ enum FyluroExitCode: Int32 {
 }
 
 struct FinalSummaryRenderer {
-    func renderHuman(_ result: IngestSessionResult, exitCode: Int32) -> String {
+    func renderHuman(
+        _ result: IngestSessionResult,
+        exitCode: Int32,
+        ejectReport: CLIEjectReport? = nil
+    ) -> String {
         var lines: [String] = []
         lines.append("Fyluro Final Summary")
         lines.append("Session: \(TerminalTextSanitizer.sanitize(result.sessionID))")
@@ -64,6 +68,16 @@ struct FinalSummaryRenderer {
         lines.append("Receipt: \(TerminalTextSanitizer.sanitize(result.receiptPath)) [\(TerminalTextSanitizer.sanitize(result.receiptSink))]")
         if let pdfSummaryPath = result.pdfSummaryPath {
             lines.append("PDF summary: \(TerminalTextSanitizer.sanitize(pdfSummaryPath))")
+        }
+        if let ejectReport {
+            switch ejectReport {
+            case let .ejected(_, volumeName):
+                lines.append("Eject: Card ejected. Safe to remove. (\(TerminalTextSanitizer.sanitize(volumeName)))")
+            case let .failed(_, volumeName, reason):
+                lines.append("Eject: Failed for \(TerminalTextSanitizer.sanitize(volumeName)) (\(TerminalTextSanitizer.sanitize(reason))). Volume left mounted.")
+            case let .skipped(reason):
+                lines.append("Eject: Skipped (\(TerminalTextSanitizer.sanitize(reason.humanDescription))).")
+            }
         }
         lines.append("")
 
@@ -107,7 +121,11 @@ struct FinalSummaryRenderer {
         return lines.joined(separator: "\n")
     }
 
-    func renderJSON(_ result: IngestSessionResult, exitCode: Int32) -> String {
+    func renderJSON(
+        _ result: IngestSessionResult,
+        exitCode: Int32,
+        ejectReport: CLIEjectReport? = nil
+    ) -> String {
         let idempotency = result.idempotency
         var output: [String: Any] = [
             "session_id": result.sessionID,
@@ -156,6 +174,32 @@ struct FinalSummaryRenderer {
         }
         for (key, value) in result.pathSchemePreflightNotice.receiptPayload {
             output[key] = value
+        }
+        if let ejectReport {
+            switch ejectReport {
+            case let .ejected(volumePath, volumeName):
+                output["eject"] = [
+                    "requested": true,
+                    "status": "ejected",
+                    "volume_path": volumePath,
+                    "volume_name": volumeName,
+                    "message": "Card ejected. Safe to remove.",
+                ]
+            case let .failed(volumePath, volumeName, reason):
+                output["eject"] = [
+                    "requested": true,
+                    "status": "failed",
+                    "volume_path": volumePath,
+                    "volume_name": volumeName,
+                    "reason": reason,
+                ]
+            case let .skipped(reason):
+                output["eject"] = [
+                    "requested": true,
+                    "status": "skipped",
+                    "reason": reason.humanDescription,
+                ]
+            }
         }
 
         guard JSONSerialization.isValidJSONObject(output),

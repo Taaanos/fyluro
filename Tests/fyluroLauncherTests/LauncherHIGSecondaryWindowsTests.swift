@@ -86,6 +86,13 @@ final class LauncherHIGSecondaryWindowsTests: XCTestCase {
         let store = LauncherPathSchemeSettingsStore(
             pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
         )
+        let generalStore = LauncherAutoEjectStore(preference: LauncherAutoEjectPreference(userDefaults: UserDefaults(suiteName: "fyluro-hig-general-\(UUID().uuidString)")!))
+        let generalHost = hostPane(width: LauncherSettingsWindowMetrics.width, title: "General") {
+            LauncherGeneralSettingsView(store: generalStore)
+        }
+        XCTAssertLessThanOrEqual(generalHost.measuredFittingSize.width, LauncherSettingsWindowMetrics.width + 1.0)
+        XCTAssertLessThanOrEqual(generalHost.measuredFittingSize.height, 200.0)
+
         let templatesStore = LauncherPathTemplatesStore(
             remembering: StubLauncherPathTemplatesRemembering()
         )

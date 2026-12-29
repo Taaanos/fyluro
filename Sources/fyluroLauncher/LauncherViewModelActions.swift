@@ -256,6 +256,32 @@ extension LauncherViewModel {
     }
 
     func handleWorkspaceMountNotification(_ notification: Notification) {
+        if notification.name == NSWorkspace.didUnmountNotification,
+           let unmountedURL = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
+            let unmountedPath = unmountedURL.resolvingSymlinksInPath().standardizedFileURL.path
+            let rawUnmountedPath = unmountedURL.standardizedFileURL.path
+            if uiState == .success {
+                let nextState = LauncherEjectStateReducer.reduce(
+                    ejectState,
+                    event: .externalUnmount(unmountedVolumePath: unmountedPath)
+                )
+                let resolvedNextState = nextState != ejectState
+                    ? nextState
+                    : LauncherEjectStateReducer.reduce(
+                        ejectState,
+                        event: .externalUnmount(unmountedVolumePath: rawUnmountedPath)
+                    )
+                if resolvedNextState != ejectState {
+                    ejectGeneration += 1
+                    ejectTask?.cancel()
+                    ejectTask = nil
+                    bookmarkStore.stopAccess(for: .source)
+                    ejectState = resolvedNextState
+                }
+                return
+            }
+        }
+
         guard !isRunning, uiState == .idle || uiState == .ready else {
             return
         }
@@ -275,6 +301,111 @@ extension LauncherViewModel {
         }
 
         applySuggestedSourceIfNeeded()
+    }
+
+    func evaluateSourceEjectEligibilityAfterSuccess() {
+        let trimmedSource = sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDestination = destinationPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sourceVolume = trimmedSource.isEmpty
+            ? nil
+            : volumeEjector.inspectVolume(for: URL(fileURLWithPath: trimmedSource, isDirectory: true))
+        let destinationVolume = trimmedDestination.isEmpty
+            ? nil
+            : volumeEjector.inspectVolume(for: URL(fileURLWithPath: trimmedDestination, isDirectory: true))
+
+        let eligibility = SourceEjectEligibilityEvaluator.evaluate(
+            SourceEjectEvaluationInput(
+                finalStatus: finalizedStatus,
+                dryRun: finalizedDryRun,
+                candidateCount: finalizedCandidateCount,
+                verifiedItemCount: finalizedCommittedCount + finalizedDuplicateNotCopiedCount,
+                errorCount: max(finalizedErrorCount, receiptErrors.count),
+                sourceVolume: sourceVolume,
+                destinationVolume: destinationVolume
+            )
+        )
+
+        switch eligibility {
+        case let .eligible(volumePath, volumeName):
+            ejectState = LauncherEjectStateReducer.reduce(
+                ejectState,
+                event: .markEligible(volumePath: volumePath, volumeName: volumeName)
+            )
+            if autoEjectPreference.mode == .afterVerifiedImport {
+                ejectSourceVolume()
+            }
+        case .ineligible:
+            ejectState = LauncherEjectStateReducer.reduce(ejectState, event: .markUnavailable)
+        }
+    }
+
+    func ejectSourceVolume() {
+        guard uiState == .success else {
+            return
+        }
+        let targetVolumePath: String
+        let targetVolumeName: String
+        switch ejectState {
+        case let .ready(volumePath, volumeName),
+             let .failed(volumePath, volumeName, _):
+            targetVolumePath = volumePath
+            targetVolumeName = volumeName
+        case .unavailable, .ejecting, .ejected:
+            return
+        }
+
+        let nextState = LauncherEjectStateReducer.reduce(ejectState, event: .startEject)
+        guard nextState != ejectState else {
+            return
+        }
+        ejectState = nextState
+        ejectGeneration += 1
+        let activeGeneration = ejectGeneration
+        let ejector = volumeEjector
+        let volumeURL = URL(fileURLWithPath: targetVolumePath, isDirectory: true)
+
+        ejectTask?.cancel()
+        ejectTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome = ejector.ejectVolume(at: volumeURL)
+            await MainActor.run { [weak self] in
+                guard let self,
+                      self.ejectGeneration == activeGeneration,
+                      self.uiState == .success else {
+                    return
+                }
+                self.ejectTask = nil
+                switch outcome {
+                case .ejected:
+                    self.bookmarkStore.stopAccess(for: .source)
+                    self.ejectState = LauncherEjectStateReducer.reduce(
+                        self.ejectState,
+                        event: .ejectSucceeded
+                    )
+                    self.appLogger.logApp(
+                        .info,
+                        "source_volume_ejected",
+                        metadata: [
+                            "volume_path": targetVolumePath,
+                            "volume_name": targetVolumeName,
+                        ]
+                    )
+                case .failed(let reason):
+                    self.ejectState = LauncherEjectStateReducer.reduce(
+                        self.ejectState,
+                        event: .ejectFailed(reason: reason)
+                    )
+                    self.appLogger.logApp(
+                        .warn,
+                        "source_volume_eject_failed",
+                        metadata: [
+                            "volume_path": targetVolumePath,
+                            "volume_name": targetVolumeName,
+                            "reason": reason,
+                        ]
+                    )
+                }
+            }
+        }
     }
 
     func applySuggestedSourceIfNeeded() {

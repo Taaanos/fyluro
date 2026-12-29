@@ -227,6 +227,37 @@ final class LauncherAccessibilityIdentifierTests: XCTestCase {
             in: identifiers,
             context: "complete"
         )
+
+        viewModel.ejectState = .ready(volumePath: "/Volumes/SD_CARD", volumeName: "SD_CARD")
+        hosted.relayout()
+        assertContains(
+            [LauncherAccessibilityID.completeEjectCard],
+            in: collectAccessibilityIdentifiers(in: hosted.hostingView),
+            context: "complete (eject ready)"
+        )
+
+        viewModel.ejectState = .failed(
+            volumePath: "/Volumes/SD_CARD",
+            volumeName: "SD_CARD",
+            reason: "Busy"
+        )
+        hosted.relayout()
+        assertContains(
+            [
+                LauncherAccessibilityID.completeEjectFailureNotice,
+                LauncherAccessibilityID.completeRetryEject,
+            ],
+            in: collectAccessibilityIdentifiers(in: hosted.hostingView),
+            context: "complete (eject failed)"
+        )
+
+        viewModel.ejectState = .ejected(volumeName: "SD_CARD")
+        hosted.relayout()
+        assertContains(
+            [LauncherAccessibilityID.completeEjectedNotice],
+            in: collectAccessibilityIdentifiers(in: hosted.hostingView),
+            context: "complete (ejected)"
+        )
     }
 
     func testFailureScreenIdentifiers() {
@@ -387,6 +418,19 @@ final class LauncherAccessibilityIdentifierTests: XCTestCase {
             ],
             in: cameraIDs,
             context: "Settings Camera Labels"
+        )
+
+        let generalSuite = "fyluro-a11y-general-\(UUID().uuidString)"
+        let generalDefaults = UserDefaults(suiteName: generalSuite)!
+        isolatedSuiteNames.append(generalSuite)
+        let generalStore = LauncherAutoEjectStore(preference: LauncherAutoEjectPreference(userDefaults: generalDefaults))
+        let generalHost = host(width: LauncherSettingsWindowMetrics.width, title: "General") {
+            LauncherGeneralSettingsView(store: generalStore)
+        }
+        assertContains(
+            [LauncherAccessibilityID.settingsGeneralAutoEject],
+            in: collectAccessibilityIdentifiers(in: generalHost.hostingView),
+            context: "Settings General"
         )
     }
 
