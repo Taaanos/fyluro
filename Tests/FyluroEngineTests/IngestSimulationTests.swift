@@ -417,9 +417,25 @@ final class IngestSimulationTests: XCTestCase {
         switch mode {
         case .mixed:
             let runCount = rng.nextInt(in: 1...3)
+            let schemeInspector = ArchivePathSchemeInspector()
             for runIndex in 1...runCount {
+                let currentArchiveScheme: ImportPathScheme
+                switch schemeInspector.inspect(destinationURL: card.destURL).resolution {
+                case .noEvidence:
+                    currentArchiveScheme = baseScheme
+                case .detected(_, let parsedArchiveScheme, _, _, _):
+                    XCTAssertNotNil(
+                        parsedArchiveScheme,
+                        "[seed=\(seed) run=\(runIndex)] expected v1 archive scheme to parse"
+                    )
+                    currentArchiveScheme = parsedArchiveScheme ?? baseScheme
+                case .unreadableReceipts(let files):
+                    XCTFail("[seed=\(seed) run=\(runIndex)] unexpected unreadable receipts before mixed run: \(files)")
+                    currentArchiveScheme = baseScheme
+                }
+
                 let useSameScheme = rng.nextBool(probabilityPercent: 75)
-                let scheme = useSameScheme ? baseScheme : randomPathScheme(rng: &rng)
+                let scheme = useSameScheme ? currentArchiveScheme : randomPathScheme(rng: &rng)
                 let dryRun = rng.nextBool(probabilityPercent: 18)
                 let filmMode: FilmModeOverride? = (!dryRun && rng.nextBool(probabilityPercent: 15))
                     ? randomFilmMode(rng: &rng)
