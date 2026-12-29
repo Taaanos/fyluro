@@ -140,6 +140,7 @@ Write all new or edited docs and all chat replies in ASD-STE100:
 - Use active voice and imperative verbs for steps.
 - Use one word for one meaning. Avoid idioms.
 - Do not rewrite old docs without a request.
+- Always enrich technical descriptions, plans, and summaries with concrete user impact (speed, memory, storage safety, or behavior).
 
 ## Architecture Decisions (ADRs)
 

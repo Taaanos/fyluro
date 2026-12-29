@@ -65,6 +65,29 @@ struct StreamingSHA256Hasher {
         onCancelled: (() -> Error)? = nil,
         onChunkRead: ((_ chunkBytes: Int64, _ totalBytes: Int64) -> Void)? = nil
     ) throws -> (hash: String, bytesRead: Int64) {
+        var buffer = [UInt8](repeating: 0, count: max(1, chunkSize))
+        return try hashFileDescriptor(
+            fd,
+            buffer: &buffer,
+            initialBytes: initialBytes,
+            shouldCancel: shouldCancel,
+            onCancelled: onCancelled,
+            onChunkRead: onChunkRead
+        )
+    }
+
+    static func hashFileDescriptor(
+        _ fd: Int32,
+        buffer: inout [UInt8],
+        initialBytes: Data? = nil,
+        shouldCancel: (() -> Bool)? = nil,
+        onCancelled: (() -> Error)? = nil,
+        onChunkRead: ((_ chunkBytes: Int64, _ totalBytes: Int64) -> Void)? = nil
+    ) throws -> (hash: String, bytesRead: Int64) {
+        if buffer.isEmpty {
+            buffer = [0]
+        }
+
         var hasher = StreamingSHA256Hasher()
         var totalBytes: Int64 = 0
 
@@ -73,7 +96,6 @@ struct StreamingSHA256Hasher {
             totalBytes += Int64(initialBytes.count)
         }
 
-        var buffer = [UInt8](repeating: 0, count: max(1, chunkSize))
         while true {
             if shouldCancel?() == true {
                 throw onCancelled?() ?? CancellationError()

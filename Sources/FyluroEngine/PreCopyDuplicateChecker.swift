@@ -216,6 +216,7 @@ struct PreCopyDuplicateChecker {
     private let configuration: Configuration
     private let fileOpener: SafeDestinationFileOpener
     private let priorReceiptHashLookup: ArchiveReceiptHashLookup?
+    private let streamBufferPool: ReusableIOBufferPool?
     private let shouldCancel: () -> Bool
     private let onProgress: ((PlanProgressSnapshot) -> Void)?
 
@@ -225,6 +226,7 @@ struct PreCopyDuplicateChecker {
         fileManager: FileManager = .default,
         fileOpenerHooks: SafeDestinationFileOpener.Hooks = .system,
         priorReceiptHashLookup: ArchiveReceiptHashLookup? = nil,
+        streamBufferPool: ReusableIOBufferPool? = nil,
         shouldCancel: @escaping () -> Bool = { false },
         onProgress: ((PlanProgressSnapshot) -> Void)? = nil
     ) {
@@ -236,6 +238,7 @@ struct PreCopyDuplicateChecker {
             hooks: fileOpenerHooks
         )
         self.priorReceiptHashLookup = priorReceiptHashLookup
+        self.streamBufferPool = streamBufferPool
         self.shouldCancel = shouldCancel
         self.onProgress = onProgress
     }
@@ -257,6 +260,9 @@ struct PreCopyDuplicateChecker {
                 duplicatesDetected: 0
             )
         }
+
+        let activeStreamBufferPool = streamBufferPool ?? ReusableIOBufferPool(bufferSize: configuration.streamBufferBytes)
+        var headProbeBuffer: [UInt8] = []
 
         // Group targets by leaf directory for HDD locality while leaving caller order untouched.
         var targetsByDirectoryKey: [String: [DestinationPathPlanner.BasePathTarget]] = [:]
@@ -367,7 +373,8 @@ struct PreCopyDuplicateChecker {
             expectedBytes: Int64,
             destFD: Int32,
             destIdentity: DestinationFileIdentity,
-            destHead: Data
+            destHead: Data,
+            streamBufferPool: ReusableIOBufferPool
         ) throws {
             guard let priorReceiptHashLookup else {
                 return
@@ -392,6 +399,7 @@ struct PreCopyDuplicateChecker {
                 destResult = try streamFileSHA256(
                     fd: destFD,
                     initialBytes: destHead,
+                    streamBufferPool: streamBufferPool,
                     shouldCancel: shouldCancel,
                     onBytesRead: { count in
                         addBytesChecked(count)
@@ -566,6 +574,7 @@ struct PreCopyDuplicateChecker {
                                 let hashedSource = try streamFileSHA256(
                                     fd: sourceFD,
                                     initialBytes: nil,
+                                    streamBufferPool: activeStreamBufferPool,
                                     shouldCancel: shouldCancel,
                                     onBytesRead: nil
                                 )
@@ -604,6 +613,7 @@ struct PreCopyDuplicateChecker {
                                 fd: openedDest.fileDescriptor,
                                 maxBytes: configuration.headProbeBytes,
                                 label: candidatePath,
+                                buffer: &headProbeBuffer,
                                 onBytesRead: { count in
                                     addBytesChecked(count)
                                     emitProgress(currentRelativePath: candidate.relativePath)
@@ -619,7 +629,8 @@ struct PreCopyDuplicateChecker {
                                     expectedBytes: expectedBytes,
                                     destFD: openedDest.fileDescriptor,
                                     destIdentity: destIdentity,
-                                    destHead: destHead
+                                    destHead: destHead,
+                                    streamBufferPool: activeStreamBufferPool
                                 )
                                 suffix += 1
                                 continue
@@ -632,6 +643,7 @@ struct PreCopyDuplicateChecker {
                                 destResult = try streamFileSHA256(
                                     fd: openedDest.fileDescriptor,
                                     initialBytes: destHead,
+                                    streamBufferPool: activeStreamBufferPool,
                                     shouldCancel: shouldCancel,
                                     onBytesRead: { count in
                                         addBytesChecked(count)
@@ -673,6 +685,7 @@ struct PreCopyDuplicateChecker {
                                 fd: openedDest.fileDescriptor,
                                 maxBytes: configuration.headProbeBytes,
                                 label: candidatePath,
+                                buffer: &headProbeBuffer,
                                 onBytesRead: { count in
                                     addBytesChecked(count)
                                     emitProgress(currentRelativePath: candidate.relativePath)
@@ -686,7 +699,8 @@ struct PreCopyDuplicateChecker {
                                     expectedBytes: expectedBytes,
                                     destFD: openedDest.fileDescriptor,
                                     destIdentity: destIdentity,
-                                    destHead: destHead
+                                    destHead: destHead,
+                                    streamBufferPool: activeStreamBufferPool
                                 )
                                 suffix += 1
                                 continue
@@ -700,6 +714,7 @@ struct PreCopyDuplicateChecker {
                                 sourceInitialBytes: nil,
                                 destFD: openedDest.fileDescriptor,
                                 destInitialBytes: destHead,
+                                streamBufferPool: activeStreamBufferPool,
                                 onDestBytesRead: { count in
                                     addBytesChecked(count)
                                     emitProgress(currentRelativePath: candidate.relativePath)
@@ -748,6 +763,7 @@ struct PreCopyDuplicateChecker {
                             fd: sourceFD,
                             maxBytes: configuration.headProbeBytes,
                             label: candidate.relativePath,
+                            buffer: &headProbeBuffer,
                             onBytesRead: nil
                         )
                         sourceHeadSlice = sourceHead
@@ -756,6 +772,7 @@ struct PreCopyDuplicateChecker {
                             fd: openedDest.fileDescriptor,
                             maxBytes: configuration.headProbeBytes,
                             label: candidatePath,
+                            buffer: &headProbeBuffer,
                             onBytesRead: { count in
                                 addBytesChecked(count)
                                 emitProgress(currentRelativePath: candidate.relativePath)
@@ -809,7 +826,8 @@ struct PreCopyDuplicateChecker {
                                 expectedBytes: expectedBytes,
                                 destFD: openedDest.fileDescriptor,
                                 destIdentity: destIdentity,
-                                destHead: destHead
+                                destHead: destHead,
+                                streamBufferPool: activeStreamBufferPool
                             )
                             suffix += 1
                             continue
@@ -820,6 +838,7 @@ struct PreCopyDuplicateChecker {
                             sourceInitialBytes: sourceHead,
                             destFD: openedDest.fileDescriptor,
                             destInitialBytes: destHead,
+                            streamBufferPool: activeStreamBufferPool,
                             onDestBytesRead: { count in
                                 addBytesChecked(count)
                                 emitProgress(currentRelativePath: candidate.relativePath)
@@ -976,11 +995,15 @@ struct PreCopyDuplicateChecker {
         fd: Int32,
         maxBytes: Int,
         label: String,
+        buffer: inout [UInt8],
         onBytesRead: ((Int64) -> Void)?
     ) throws -> Data {
         var result = Data()
         result.reserveCapacity(maxBytes)
-        var buffer = [UInt8](repeating: 0, count: min(maxBytes, configuration.streamBufferBytes))
+        let targetBufferSize = max(1, min(maxBytes, configuration.streamBufferBytes))
+        if buffer.count < targetBufferSize {
+            buffer = [UInt8](repeating: 0, count: targetBufferSize)
+        }
 
         while result.count < maxBytes {
             try throwIfCancelled()
@@ -1018,6 +1041,7 @@ struct PreCopyDuplicateChecker {
         sourceInitialBytes: Data?,
         destFD: Int32,
         destInitialBytes: Data?,
+        streamBufferPool: ReusableIOBufferPool,
         onDestBytesRead: ((Int64) -> Void)?
     ) throws -> (source: (hash: String, bytesRead: Int64), dest: (hash: String, bytesRead: Int64)) {
         switch configuration.physicalDiskRelation {
@@ -1025,12 +1049,14 @@ struct PreCopyDuplicateChecker {
             let sourceResult = try streamFileSHA256(
                 fd: sourceFD,
                 initialBytes: sourceInitialBytes,
+                streamBufferPool: streamBufferPool,
                 shouldCancel: shouldCancel,
                 onBytesRead: nil
             )
             let destResult = try streamFileSHA256(
                 fd: destFD,
                 initialBytes: destInitialBytes,
+                streamBufferPool: streamBufferPool,
                 shouldCancel: shouldCancel,
                 onBytesRead: onDestBytesRead
             )
@@ -1061,6 +1087,7 @@ struct PreCopyDuplicateChecker {
                     let result = try streamFileSHA256(
                         fd: sourceFD,
                         initialBytes: sourceInitialBytes,
+                        streamBufferPool: streamBufferPool,
                         shouldCancel: shouldAbort,
                         onBytesRead: nil
                     )
@@ -1082,6 +1109,7 @@ struct PreCopyDuplicateChecker {
                     let result = try streamFileSHA256(
                         fd: destFD,
                         initialBytes: destInitialBytes,
+                        streamBufferPool: streamBufferPool,
                         shouldCancel: shouldAbort,
                         onBytesRead: onDestBytesRead
                     )
@@ -1126,23 +1154,26 @@ struct PreCopyDuplicateChecker {
     private func streamFileSHA256(
         fd: Int32,
         initialBytes: Data?,
+        streamBufferPool: ReusableIOBufferPool,
         shouldCancel: () -> Bool,
         onBytesRead: ((Int64) -> Void)?
     ) throws -> (hash: String, bytesRead: Int64) {
         do {
             return try withoutActuallyEscaping(shouldCancel) { escapableShouldCancel in
-                try StreamingSHA256Hasher.hashFileDescriptor(
-                    fd,
-                    chunkSize: configuration.streamBufferBytes,
-                    initialBytes: initialBytes,
-                    shouldCancel: escapableShouldCancel,
-                    onCancelled: {
-                        IngestRuntimeError(phase: .plan, message: "Ingest cancelled by user")
-                    },
-                    onChunkRead: { chunkBytes, _ in
-                        onBytesRead?(chunkBytes)
-                    }
-                )
+                try streamBufferPool.withBuffer { buffer in
+                    try StreamingSHA256Hasher.hashFileDescriptor(
+                        fd,
+                        buffer: &buffer,
+                        initialBytes: initialBytes,
+                        shouldCancel: escapableShouldCancel,
+                        onCancelled: {
+                            IngestRuntimeError(phase: .plan, message: "Ingest cancelled by user")
+                        },
+                        onChunkRead: { chunkBytes, _ in
+                            onBytesRead?(chunkBytes)
+                        }
+                    )
+                }
             }
         } catch let ioError as POSIXFileIOError {
             switch ioError {

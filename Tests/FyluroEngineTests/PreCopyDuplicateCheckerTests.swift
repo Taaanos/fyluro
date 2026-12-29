@@ -592,6 +592,60 @@ final class PreCopyDuplicateCheckerTests: XCTestCase {
         try payload.write(to: receiptsDir.appendingPathComponent("\(sessionID).ndjson"))
     }
 
+    func testPreCopyDuplicateCheckerReusesStreamBuffersAcrossFiles() throws {
+        let leaf = destRoot.appendingPathComponent("2024/202402/cam/Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+
+        // Files <= 64 KiB headProbeBytes never check out from the streaming buffer pool.
+        var smallTargets: [DestinationPathPlanner.BasePathTarget] = []
+        for index in 0..<3 {
+            let name = "SMALL_\(index).JPG"
+            let bytes = makePatternData(size: 16 * 1024, seedByte: UInt8(0x10 + index))
+            let src = sourceRoot.appendingPathComponent(name)
+            try bytes.write(to: src)
+            try bytes.write(to: leaf.appendingPathComponent(name))
+            smallTargets.append(makeTarget(sourceURL: src, relativePath: name, bytes: bytes.count))
+        }
+        let smallPool = ReusableIOBufferPool(bufferSize: 16 * 1024)
+        let smallResult = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            configuration: .init(streamBufferBytes: 16 * 1024, physicalDiskRelation: .samePhysicalDisk),
+            streamBufferPool: smallPool
+        ).probe(targets: smallTargets)
+        XCTAssertEqual(smallResult.duplicatesDetected, 3)
+        XCTAssertEqual(smallPool.allocatedBufferCount, 0)
+
+        // Files > 64 KiB reuse 1 stream buffer on .samePhysicalDisk and at most 2 on .separatePhysicalDisks.
+        var largeTargets: [DestinationPathPlanner.BasePathTarget] = []
+        for index in 0..<4 {
+            let name = "LARGE_\(index).JPG"
+            let bytes = makePatternData(size: 96 * 1024, seedByte: UInt8(0x60 + index))
+            let src = sourceRoot.appendingPathComponent(name)
+            try bytes.write(to: src)
+            try bytes.write(to: leaf.appendingPathComponent(name))
+            largeTargets.append(makeTarget(sourceURL: src, relativePath: name, bytes: bytes.count))
+        }
+
+        let sameDiskPool = ReusableIOBufferPool(bufferSize: 16 * 1024)
+        let sameDiskResult = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            configuration: .init(streamBufferBytes: 16 * 1024, physicalDiskRelation: .samePhysicalDisk),
+            streamBufferPool: sameDiskPool
+        ).probe(targets: largeTargets)
+        XCTAssertEqual(sameDiskResult.duplicatesDetected, 4)
+        XCTAssertEqual(sameDiskPool.allocatedBufferCount, 1)
+
+        let separateDiskPool = ReusableIOBufferPool(bufferSize: 16 * 1024)
+        let separateDiskResult = try PreCopyDuplicateChecker(
+            destinationRoot: destRoot,
+            configuration: .init(streamBufferBytes: 16 * 1024, physicalDiskRelation: .separatePhysicalDisks),
+            streamBufferPool: separateDiskPool
+        ).probe(targets: largeTargets)
+        XCTAssertEqual(separateDiskResult.duplicatesDetected, 4)
+        XCTAssertGreaterThanOrEqual(separateDiskPool.allocatedBufferCount, 1)
+        XCTAssertLessThanOrEqual(separateDiskPool.allocatedBufferCount, 2)
+    }
+
     private func makeTarget(
         sourceURL: URL,
         relativePath: String,

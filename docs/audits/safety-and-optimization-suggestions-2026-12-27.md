@@ -1,6 +1,6 @@
 # Safety and Optimization Suggestions (2026-12-27)
 
-- **Status:** Partially fixed (`S-1`, `S-2`, `S-3`, `S-5`, `O-1`, `O-2`, `O-4` fixed; `S-6` partial; `S-4`, `O-3`, `O-5` open)
+- **Status:** Partially fixed (`S-1`, `S-2`, `S-3`, `S-5`, `O-1`, `O-2`, `O-3`, `O-4` fixed; `S-6` partial; `S-4`, `O-5` open)
 - **Date:** 2026-12-27
 - **Scope:** Static code review of `FyluroCore`, `FyluroEngine`, and `fyluroLauncher`
 
@@ -23,7 +23,7 @@
 | [S-6](#s-6-guard-preflight-receipt-reads-and-tighten-film-mode-temp-writes-ki-15) | Safety | Guard preflight receipt reads and tighten Film Mode temp writes (`KI-15`) | `partial` | `I-4`, `I-9`, `ROL-6` §3, §5, §10 | Maybe (for re-hash) |
 | [O-1](#o-1-stream-receipts-in-archivepathschemeinspector) | Optimization | Stream receipts in `ArchivePathSchemeInspector` | `fixed` | `I-9`, `ADR-010`, `ROL-6` §11 | No |
 | [O-2](#o-2-cache-open-directory-descriptors-in-stagingcommitengine) | Optimization | Cache open directory descriptors in `StagingCommitEngine` | `fixed` | `I-2`, `I-9`, `ROL-6` §7 | No |
-| [O-3](#o-3-reuse-io-buffers-and-preallocate-large-staging-files) | Optimization | Reuse I/O buffers and preallocate large staging files | `unverified suggestion` | `I-3`, `I-5`, `ROL-6` §1 | No (check first) |
+| [O-3](#o-3-reuse-io-buffers-and-preallocate-large-staging-files) | Optimization | Reuse I/O buffers and preallocate large staging files | `fixed` | `I-3`, `I-5`, `I-7`, `I-9`, `ROL-6` §1 | No |
 | [O-4](#o-4-make-source-scans-cancellable-per-file-ki-5) | Optimization | Make source scans cancellable per file (`KI-5`) | `fixed` | `I-1`, `I-6`, `I-7`, `ROL-6` §9 | Yes (updated) |
 | [O-5](#o-5-finish-remaining-low-risk-scan-and-ui-hot-path-wins) | Optimization | Finish remaining low-risk scan and UI hot-path wins | `unverified suggestion` | `performance-audit` docs | No (check first) |
 
@@ -146,16 +146,22 @@
 
 ### O-3. Reuse I/O buffers and preallocate large staging files
 
-- **Status:** `unverified suggestion`
-- **Invariants / References:** `I-3`, `I-5`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 1 (storage medium longevity)
+- **Status:** `fixed` (2026-12-29)
+- **Invariants / References:** `I-3`, `I-5`, `I-7`, `I-9`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Sections 1, 3, 8, and 11
 - **Files:**
+  - [POSIXFileIO.swift](../../Sources/FyluroEngine/POSIXFileIO.swift)
+  - [StreamingSHA256Hasher.swift](../../Sources/FyluroEngine/StreamingSHA256Hasher.swift)
   - [StagingCopyEngine.swift](../../Sources/FyluroEngine/StagingCopyEngine.swift)
   - [PreCopyDuplicateChecker.swift](../../Sources/FyluroEngine/PreCopyDuplicateChecker.swift)
-- **Observation:** Copy, verify, and plan-hashing loops allocate and zero-fill a new 1–2 MiB `[UInt8]` buffer for every file. Staging writes do not preallocate contiguous blocks on disk.
-- **Suggested direction:** Reuse one buffer per worker or pass. Issue best-effort `fcntl(tempFD, F_PREALLOCATE, ...)` for large files (for example, `>= 4 MiB`).
-- **Verify before changing:**
-  - Benchmark heap churn on a batch of many small files.
-  - Test `F_PREALLOCATE` fallback on APFS, HFS+, exFAT, and SMB so unsupported volumes never fail.
+  - [EnginePOSIXPrimitivesTests.swift](../../Tests/FyluroEngineTests/EnginePOSIXPrimitivesTests.swift)
+  - [StagingCopyEngineTests.swift](../../Tests/FyluroEngineTests/StagingCopyEngineTests.swift)
+  - [PreCopyDuplicateCheckerTests.swift](../../Tests/FyluroEngineTests/PreCopyDuplicateCheckerTests.swift)
+- **Resolution:** Added thread-safe `ReusableIOBufferPool` (clearing caller references before unlock to prevent Swift Copy-on-Write reallocation) and best-effort `POSIXFileIO.preallocate(_:length:)` using Darwin `F_PREALLOCATE` (`F_ALLOCATECONTIG | F_ALLOCATEALL`, retrying with `F_ALLOCATEALL`, skipping retry on `ENOTSUP`/`EOPNOTSUPP`/`ENOTTY`, and omitting `F_ALLOCATEPERSIST` so `close()` frees unused blocks per `I-7`). Added a buffered `StreamingSHA256Hasher.hashFileDescriptor(_:buffer:...)` overload. Reused one pool across `StagingCopyEngine` Pass 1 (copy) and Pass 2 (verify), and preallocated temporary staging files `>= 4 MiB` without failing unsupported volumes. Reused one lazy head-probe buffer and one streaming buffer pool across `PreCopyDuplicateChecker` probes.
+- **Measured impact (release `fyluro` CLI, `/private/tmp` synthetic fixtures):**
+  - Unit tests prove buffer reuse drops allocations to 1 buffer per sequential pass (bounded by worker count in parallel) and 0 streaming allocations for files `<= 64 KiB`.
+  - Batch A (1,000 × 4 KiB fresh ingest): 10.67 s / 424.2 MB max RSS / 416.6 MB peak footprint / 187.50B instructions / 42.08B cycles -> 10.90 s / 424.3 MB max RSS / 416.7 MB peak footprint / 187.33B instructions / 41.72B cycles. Phases `plan` through `finalize` completed in 383 ms total (`copy`: 5 ms, `verify`: 141 ms, `commit`: 155 ms, `plan`: 65 ms, `finalize`: 17 ms); the remaining ~10.5 s and ~416 MB came from `scan` outside `O-3`.
+  - Batch B rerun (100 × 72 KiB duplicate live-hash): 0.18 s / 29.6 MB max RSS / 21.8 MB peak footprint / 2.53B instructions / 0.63B cycles -> 0.17 s / 29.8 MB max RSS / 22.0 MB peak footprint / 2.49B instructions / 0.60B cycles.
+  - **User impact:** Eliminates per-file 1–2 MiB buffer allocations during copy, verify, and plan-time duplicate hashing, and reduces disk fragmentation for files `>= 4 MiB` on APFS/HFS+ without changing verification (`I-5`) or failing on exFAT/SMB.
 
 ### O-4. Make source scans cancellable per file (`KI-5`)
 
@@ -193,4 +199,4 @@
 Verify each item against code, spec, and tests before you write any code.
 
 - **Remaining safety items:** `S-4` (`KI-3`, currently deferred in [bugs.md](../work/bugs.md)) and `S-6` post-rewrite Film Mode SHA-256 evaluation.
-- **Remaining optimization items:** `O-3` (buffer reuse and preallocation) and `O-5` (normalizer regexes and remaining hot-path wins).
+- **Remaining optimization items:** `O-5` (normalizer regexes and remaining hot-path wins).

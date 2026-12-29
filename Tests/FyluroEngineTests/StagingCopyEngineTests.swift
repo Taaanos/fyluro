@@ -823,6 +823,136 @@ final class StagingCopyEngineTests: XCTestCase {
         }
     }
 
+    func testPreallocationRespectsThresholdAndIgnoresUnsupportedOrFailedOutcomes() throws {
+        let stagingDir = tempRoot
+            .appendingPathComponent("_ingest_staging", isDirectory: true)
+            .appendingPathComponent("session-prealloc-threshold", isDirectory: true)
+        let smallBytes = Data((0..<1_024).map { UInt8($0 % 211) })
+        let exactBytes = Data((0..<4_096).map { UInt8($0 % 223) })
+        let largeBytes = Data((0..<6_144).map { UInt8($0 % 229) })
+        let jobs: [StagingCopyEngine.FileJob] = [
+            .init(
+                relativePath: "DCIM/SMALL.JPG",
+                sourcePath: try writeSourceFile(named: "SMALL.JPG", bytes: smallBytes),
+                stagingPath: stagingDir.appendingPathComponent("SMALL.JPG").path,
+                finalPath: "/unused/final/SMALL.JPG",
+                expectedBytes: Int64(smallBytes.count)
+            ),
+            .init(
+                relativePath: "DCIM/EXACT.JPG",
+                sourcePath: try writeSourceFile(named: "EXACT.JPG", bytes: exactBytes),
+                stagingPath: stagingDir.appendingPathComponent("EXACT.JPG").path,
+                finalPath: "/unused/final/EXACT.JPG",
+                expectedBytes: Int64(exactBytes.count)
+            ),
+            .init(
+                relativePath: "DCIM/LARGE.JPG",
+                sourcePath: try writeSourceFile(named: "LARGE.JPG", bytes: largeBytes),
+                stagingPath: stagingDir.appendingPathComponent("LARGE.JPG").path,
+                finalPath: "/unused/final/LARGE.JPG",
+                expectedBytes: Int64(largeBytes.count)
+            ),
+        ]
+
+        var preallocateLengths: [Int64] = []
+        let hooks = StagingCopyEngine.FileDescriptorHooks(
+            disableStagingWriteCache: { _ in .applied },
+            syncStagingVolume: { _ in .fullSyncApplied },
+            syncStagedFile: { _ in .applied },
+            disableReadBackCache: { _ in .applied },
+            preallocateStagingFile: { _, length in
+                preallocateLengths.append(length)
+                return preallocateLengths.count == 1 ? .unsupported : .failed(errno: ENOSPC)
+            }
+        )
+
+        let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(
+                verifyAfterCopy: true,
+                hardwareVerification: true,
+                maxParallelCopies: 1,
+                chunkSize: 512,
+                preallocateThresholdBytes: 4_096
+            ),
+            fileDescriptorHooks: hooks
+        )
+        let output = try engine.copyToStaging(files: jobs)
+
+        XCTAssertEqual(preallocateLengths, [4_096, 6_144])
+        XCTAssertEqual(output.hardwareVerificationStatus, .full)
+        XCTAssertEqual(output.results.count, 3)
+        for result in output.results {
+            XCTAssertFalse(result.verificationSkipped)
+            XCTAssertEqual(result.sourceHashSHA256, result.verifiedHashSHA256)
+        }
+    }
+
+    func testRealAPFSPreallocationAtThresholdCopiesAndVerifiesCleanly() throws {
+        let bytes = Data((0..<(128 * 1_024)).map { UInt8(($0 * 29 + 11) % 251) })
+        let sourcePath = try writeSourceFile(named: "RAW_LARGE.DNG", bytes: bytes)
+        let stagingPath = tempRoot
+            .appendingPathComponent("_ingest_staging", isDirectory: true)
+            .appendingPathComponent("session-real-prealloc", isDirectory: true)
+            .appendingPathComponent("RAW_LARGE.DNG", isDirectory: false)
+            .path
+
+        let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(
+                verifyAfterCopy: true,
+                hardwareVerification: true,
+                maxParallelCopies: 1,
+                chunkSize: 32 * 1_024,
+                preallocateThresholdBytes: 65_536
+            )
+        )
+        let output = try engine.copyToStaging(files: [
+            .init(
+                relativePath: "DCIM/RAW_LARGE.DNG",
+                sourcePath: sourcePath,
+                stagingPath: stagingPath,
+                finalPath: "/unused/final/RAW_LARGE.DNG",
+                expectedBytes: Int64(bytes.count)
+            ),
+        ])
+        let result = try XCTUnwrap(output.results.first)
+        XCTAssertEqual(result.bytesCopied, Int64(bytes.count))
+        XCTAssertEqual(result.sourceHashSHA256, result.verifiedHashSHA256)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: stagingPath)), bytes)
+    }
+
+    func testCopyAndVerifyPassesReuseSingleBufferSequentialAndBoundedBuffersParallel() throws {
+        let sequentialJobs = try makeJobs(prefix: "IMG_SEQ_POOL", count: 6, sessionName: "session-seq-pool")
+        let sequentialPool = ReusableIOBufferPool(bufferSize: 512)
+        let sequentialEngine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 1, chunkSize: 512),
+            bufferPool: sequentialPool
+        )
+        let sequentialOutput = try sequentialEngine.copyToStaging(files: sequentialJobs)
+        XCTAssertEqual(sequentialOutput.results.count, 6)
+        XCTAssertEqual(sequentialPool.allocatedBufferCount, 1)
+        for result in sequentialOutput.results {
+            XCTAssertEqual(result.sourceHashSHA256, result.verifiedHashSHA256)
+        }
+
+        let parallelJobs = try makeJobs(prefix: "IMG_PAR_POOL", count: 8, sessionName: "session-par-pool")
+        let parallelPool = ReusableIOBufferPool(bufferSize: 512)
+        let parallelEngine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(verifyAfterCopy: true, hardwareVerification: true, maxParallelCopies: 3, chunkSize: 512),
+            bufferPool: parallelPool
+        )
+        let parallelOutput = try parallelEngine.copyToStaging(files: parallelJobs)
+        XCTAssertEqual(parallelOutput.results.count, 8)
+        XCTAssertGreaterThanOrEqual(parallelPool.allocatedBufferCount, 1)
+        XCTAssertLessThanOrEqual(parallelPool.allocatedBufferCount, 3)
+        for result in parallelOutput.results {
+            XCTAssertEqual(result.sourceHashSHA256, result.verifiedHashSHA256)
+        }
+    }
+
     private func makeJobs(prefix: String, count: Int, sessionName: String) throws -> [StagingCopyEngine.FileJob] {
         let stagingDir = tempRoot
             .appendingPathComponent("_ingest_staging", isDirectory: true)

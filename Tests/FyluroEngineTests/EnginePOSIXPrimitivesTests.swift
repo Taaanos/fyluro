@@ -315,6 +315,149 @@ final class EnginePOSIXPrimitivesTests: XCTestCase {
         }
     }
 
+    func testReusableIOBufferPoolReusesSameStorageWithoutCoWAndBoundsConcurrentAllocations() {
+        let pool = ReusableIOBufferPool(bufferSize: 4_096)
+        XCTAssertEqual(pool.allocatedBufferCount, 0)
+
+        var firstAddress: UInt?
+        pool.withBuffer { buffer in
+            XCTAssertEqual(buffer.count, 4_096)
+            buffer[0] = 0xAB
+            firstAddress = buffer.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
+        }
+        XCTAssertEqual(pool.allocatedBufferCount, 1)
+
+        var secondAddress: UInt?
+        pool.withBuffer { buffer in
+            XCTAssertEqual(buffer.count, 4_096)
+            buffer[0] = 0xCD
+            secondAddress = buffer.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
+        }
+        XCTAssertEqual(pool.allocatedBufferCount, 1)
+        XCTAssertNotNil(firstAddress)
+        XCTAssertEqual(firstAddress, secondAddress)
+
+        // Check concurrent borrows stay bounded by max concurrent workers.
+        let maxWorkers = 3
+        let concurrentPool = ReusableIOBufferPool(bufferSize: 1_024)
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = maxWorkers
+        for _ in 0..<24 {
+            queue.addOperation {
+                concurrentPool.withBuffer { buffer in
+                    buffer[0] = 0x7F
+                    usleep(2_000)
+                }
+            }
+        }
+        queue.waitUntilAllOperationsAreFinished()
+        XCTAssertGreaterThanOrEqual(concurrentPool.allocatedBufferCount, 1)
+        XCTAssertLessThanOrEqual(concurrentPool.allocatedBufferCount, maxWorkers)
+    }
+
+    func testPOSIXFileIOPreallocateHandlesContiguousFallbackUnsupportedAndRealAPFS() throws {
+        XCTAssertEqual(POSIXFileIO.preallocate(10, length: 0), .skipped)
+        XCTAssertEqual(POSIXFileIO.preallocate(10, length: -128), .skipped)
+
+        #if canImport(Darwin)
+        var seenFlags: [UInt32] = []
+        let contiguous = POSIXFileIO.preallocate(10, length: 8_192) { _, store in
+            seenFlags.append(store.pointee.fst_flags)
+            XCTAssertEqual(store.pointee.fst_flags & UInt32(F_ALLOCATEPERSIST), 0)
+            XCTAssertEqual(store.pointee.fst_posmode, F_PEOFPOSMODE)
+            XCTAssertEqual(store.pointee.fst_offset, 0)
+            XCTAssertEqual(store.pointee.fst_length, 8_192)
+            return 0
+        }
+        XCTAssertEqual(contiguous, .contiguousApplied)
+        XCTAssertEqual(seenFlags, [UInt32(F_ALLOCATECONTIG | F_ALLOCATEALL)])
+
+        var fallbackFlags: [UInt32] = []
+        let nonContiguous = POSIXFileIO.preallocate(10, length: 8_192) { _, store in
+            fallbackFlags.append(store.pointee.fst_flags)
+            if fallbackFlags.count == 1 {
+                errno = ENOSPC
+                return -1
+            }
+            return 0
+        }
+        XCTAssertEqual(nonContiguous, .nonContiguousApplied)
+        XCTAssertEqual(fallbackFlags, [UInt32(F_ALLOCATECONTIG | F_ALLOCATEALL), UInt32(F_ALLOCATEALL)])
+
+        for unsupportedCode in [ENOTSUP, EOPNOTSUPP, ENOTTY] {
+            var calls = 0
+            let outcome = POSIXFileIO.preallocate(10, length: 8_192) { _, _ in
+                calls += 1
+                errno = unsupportedCode
+                return -1
+            }
+            XCTAssertEqual(outcome, .unsupported)
+            XCTAssertEqual(calls, 1)
+        }
+
+        var hardErrorCalls = 0
+        let hardError = POSIXFileIO.preallocate(10, length: 8_192) { _, _ in
+            hardErrorCalls += 1
+            errno = EIO
+            return -1
+        }
+        XCTAssertEqual(hardError, .failed(errno: EIO))
+        XCTAssertEqual(hardErrorCalls, 2)
+
+        // Real APFS check: F_PREALLOCATE must not change logical st_size before writes.
+        let fileURL = tempRoot.appendingPathComponent("prealloc.bin")
+        let fd = open(fileURL.path, O_CREAT | O_EXCL | O_RDWR, 0o600)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+
+        let payload = Data((0..<16_384).map { UInt8(($0 * 17 + 3) % 251) })
+        let outcome = POSIXFileIO.preallocate(fd, length: Int64(payload.count))
+        XCTAssertTrue(
+            outcome == .contiguousApplied || outcome == .nonContiguousApplied || outcome == .unsupported,
+            "unexpected preallocate outcome: \(outcome)"
+        )
+        var statBeforeWrite = stat()
+        XCTAssertEqual(fstat(fd, &statBeforeWrite), 0)
+        XCTAssertEqual(statBeforeWrite.st_size, 0)
+
+        try POSIXFileIO.writeAll(to: fd, data: payload)
+        XCTAssertEqual(lseek(fd, 0, SEEK_SET), 0)
+        let readBack = try Data(contentsOf: fileURL)
+        XCTAssertEqual(readBack, payload)
+        #endif
+    }
+
+    func testStreamingSHA256HasherReusesCallerBufferAcrossFiles() throws {
+        let payloadA = Data((0..<3_000).map { UInt8(($0 * 7 + 1) % 241) })
+        let payloadB = Data((0..<5_000).map { UInt8(($0 * 19 + 5) % 239) })
+        let urlA = tempRoot.appendingPathComponent("a.bin")
+        let urlB = tempRoot.appendingPathComponent("b.bin")
+        try payloadA.write(to: urlA)
+        try payloadB.write(to: urlB)
+
+        var buffer = [UInt8](repeating: 0, count: 1_024)
+        let addressBefore = buffer.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
+
+        let fdA = open(urlA.path, O_RDONLY)
+        XCTAssertGreaterThanOrEqual(fdA, 0)
+        defer { close(fdA) }
+        let resultA = try StreamingSHA256Hasher.hashFileDescriptor(fdA, buffer: &buffer)
+        let addressAfterA = buffer.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
+
+        let fdB = open(urlB.path, O_RDONLY)
+        XCTAssertGreaterThanOrEqual(fdB, 0)
+        defer { close(fdB) }
+        let resultB = try StreamingSHA256Hasher.hashFileDescriptor(fdB, buffer: &buffer)
+        let addressAfterB = buffer.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
+
+        XCTAssertEqual(resultA.hash, sha256Hex(payloadA))
+        XCTAssertEqual(resultA.bytesRead, Int64(payloadA.count))
+        XCTAssertEqual(resultB.hash, sha256Hex(payloadB))
+        XCTAssertEqual(resultB.bytesRead, Int64(payloadB.count))
+        XCTAssertEqual(addressBefore, addressAfterA)
+        XCTAssertEqual(addressBefore, addressAfterB)
+    }
+
     private func sha256Hex(_ data: Data) -> String {
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
         data.withUnsafeBytes { rawBuffer in

@@ -11,29 +11,50 @@ struct StagingCopyEngine {
         let hardwareVerification: Bool
         let maxParallelCopies: Int
         let chunkSize: Int
+        let preallocateThresholdBytes: Int64
 
         init(
             verifyAfterCopy: Bool = true,
             hardwareVerification: Bool = true,
             maxParallelCopies: Int = 1,
-            chunkSize: Int = 1_048_576
+            chunkSize: Int = 1_048_576,
+            preallocateThresholdBytes: Int64 = 4 * 1_048_576
         ) {
             self.verifyAfterCopy = verifyAfterCopy
             self.hardwareVerification = hardwareVerification
             self.maxParallelCopies = maxParallelCopies
             self.chunkSize = chunkSize
+            self.preallocateThresholdBytes = preallocateThresholdBytes
         }
     }
 
     typealias CacheControlOutcome = POSIXCacheControl.Outcome
     typealias VolumeSyncOutcome = POSIXFileSync.FullSyncOutcome
     typealias FileSyncOutcome = POSIXFileSync.FileSyncOutcome
+    typealias PreallocateOutcome = POSIXFileIO.PreallocateOutcome
 
     struct FileDescriptorHooks {
         var disableStagingWriteCache: (Int32) -> CacheControlOutcome
         var syncStagingVolume: (Int32) -> VolumeSyncOutcome
         var syncStagedFile: (Int32) -> FileSyncOutcome
         var disableReadBackCache: (Int32) -> CacheControlOutcome
+        var preallocateStagingFile: (Int32, Int64) -> PreallocateOutcome
+
+        init(
+            disableStagingWriteCache: @escaping (Int32) -> CacheControlOutcome,
+            syncStagingVolume: @escaping (Int32) -> VolumeSyncOutcome,
+            syncStagedFile: @escaping (Int32) -> FileSyncOutcome,
+            disableReadBackCache: @escaping (Int32) -> CacheControlOutcome,
+            preallocateStagingFile: @escaping (Int32, Int64) -> PreallocateOutcome = { fd, length in
+                POSIXFileIO.preallocate(fd, length: length)
+            }
+        ) {
+            self.disableStagingWriteCache = disableStagingWriteCache
+            self.syncStagingVolume = syncStagingVolume
+            self.syncStagedFile = syncStagedFile
+            self.disableReadBackCache = disableReadBackCache
+            self.preallocateStagingFile = preallocateStagingFile
+        }
 
         static let system = FileDescriptorHooks(
             disableStagingWriteCache: { fd in
@@ -47,6 +68,9 @@ struct StagingCopyEngine {
             },
             disableReadBackCache: { fd in
                 POSIXCacheControl.disableOSCache(fd)
+            },
+            preallocateStagingFile: { fd, length in
+                POSIXFileIO.preallocate(fd, length: length)
             }
         )
     }
@@ -168,6 +192,7 @@ struct StagingCopyEngine {
     private let fileManager: FileManager
     private let fileOpener: SafeDestinationFileOpener
     private let fileDescriptorHooks: FileDescriptorHooks
+    private let bufferPool: ReusableIOBufferPool?
     private let onEvent: ((Event) -> Void)?
     private let onBeforeCopy: ((FileJob) throws -> Void)?
     private let onPreVerify: ((FileJob) -> Void)?
@@ -183,6 +208,7 @@ struct StagingCopyEngine {
         fileManager: FileManager = .default,
         fileOpenerHooks: SafeDestinationFileOpener.Hooks = .system,
         fileDescriptorHooks: FileDescriptorHooks = .system,
+        bufferPool: ReusableIOBufferPool? = nil,
         onEvent: ((Event) -> Void)? = nil,
         onBeforeCopy: ((FileJob) throws -> Void)? = nil,
         onPreVerify: ((FileJob) -> Void)? = nil,
@@ -200,6 +226,7 @@ struct StagingCopyEngine {
             hooks: fileOpenerHooks
         )
         self.fileDescriptorHooks = fileDescriptorHooks
+        self.bufferPool = bufferPool
         self.onEvent = onEvent
         self.onBeforeCopy = onBeforeCopy
         self.onPreVerify = onPreVerify
@@ -223,7 +250,12 @@ struct StagingCopyEngine {
             return CopyRunOutput(results: [], hardwareVerificationStatus: hardwareTracker.status())
         }
 
-        let stagedRecords = try runCopyPass(files: files, hardwareTracker: hardwareTracker)
+        let activeBufferPool = bufferPool ?? ReusableIOBufferPool(bufferSize: configuration.chunkSize)
+        let stagedRecords = try runCopyPass(
+            files: files,
+            hardwareTracker: hardwareTracker,
+            bufferPool: activeBufferPool
+        )
 
         // Single hardware barrier when F_NOCACHE and F_FULLFSYNC succeed.
         // Fall back to per-file fsync on every staged file when either is unsupported (I-5).
@@ -238,7 +270,11 @@ struct StagingCopyEngine {
             )
         }
 
-        let verifiedResults = try runVerifyPass(stagedRecords: stagedRecords, hardwareTracker: hardwareTracker)
+        let verifiedResults = try runVerifyPass(
+            stagedRecords: stagedRecords,
+            hardwareTracker: hardwareTracker,
+            bufferPool: activeBufferPool
+        )
         return CopyRunOutput(
             results: verifiedResults,
             hardwareVerificationStatus: hardwareTracker.status()
@@ -247,7 +283,8 @@ struct StagingCopyEngine {
 
     private func runCopyPass(
         files: [FileJob],
-        hardwareTracker: HardwareVerificationTracker
+        hardwareTracker: HardwareVerificationTracker,
+        bufferPool: ReusableIOBufferPool
     ) throws -> [StagedCopyRecord] {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = configuration.maxParallelCopies
@@ -269,7 +306,11 @@ struct StagingCopyEngine {
                 onEvent?(.started(file))
 
                 do {
-                    let record = try copySingleFileToStaging(file, hardwareTracker: hardwareTracker)
+                    let record = try copySingleFileToStaging(
+                        file,
+                        hardwareTracker: hardwareTracker,
+                        bufferPool: bufferPool
+                    )
                     lock.lock()
                     stagedByIndex[index] = record
                     lock.unlock()
@@ -499,7 +540,8 @@ struct StagingCopyEngine {
 
     private func runVerifyPass(
         stagedRecords: [StagedCopyRecord],
-        hardwareTracker: HardwareVerificationTracker
+        hardwareTracker: HardwareVerificationTracker,
+        bufferPool: ReusableIOBufferPool
     ) throws -> [FileResult] {
         onVerifyPhaseStarted?()
 
@@ -522,7 +564,11 @@ struct StagingCopyEngine {
                 }
 
                 do {
-                    let result = try verifySingleStagedFile(record, hardwareTracker: hardwareTracker)
+                    let result = try verifySingleStagedFile(
+                        record,
+                        hardwareTracker: hardwareTracker,
+                        bufferPool: bufferPool
+                    )
                     lock.lock()
                     let recordVerified = firstFailure == nil
                     if recordVerified {
@@ -586,7 +632,8 @@ struct StagingCopyEngine {
 
     private func copySingleFileToStaging(
         _ job: FileJob,
-        hardwareTracker: HardwareVerificationTracker
+        hardwareTracker: HardwareVerificationTracker,
+        bufferPool: ReusableIOBufferPool
     ) throws -> StagedCopyRecord {
         func elapsedMilliseconds(since start: Date) -> Int {
             Int((Date().timeIntervalSince(start) * 1_000).rounded())
@@ -690,33 +737,39 @@ struct StagingCopyEngine {
             }
         }
 
+        if configuration.preallocateThresholdBytes > 0 && job.expectedBytes >= configuration.preallocateThresholdBytes {
+            // Best-effort preallocation reduces fragmentation on large files without failing unsupported volumes.
+            _ = fileDescriptorHooks.preallocateStagingFile(tempFD, job.expectedBytes)
+        }
+
         var hasher = StreamingSHA256Hasher()
         var bytesCopied: Int64 = 0
-        var buffer = [UInt8](repeating: 0, count: configuration.chunkSize)
 
-        while true {
-            if shouldCancel?() == true {
-                throw SingleFileError(failure: makeFailure(
-                    phase: .copy,
-                    message: "Ingest cancelled during copy"
-                ))
+        try bufferPool.withBuffer { buffer in
+            while true {
+                if shouldCancel?() == true {
+                    throw SingleFileError(failure: makeFailure(
+                        phase: .copy,
+                        message: "Ingest cancelled during copy"
+                    ))
+                }
+
+                let bytesRead = try readFromSourceFileDescriptor(sourceFD, into: &buffer, makeFailure: makeFailure)
+                if bytesRead == 0 {
+                    break
+                }
+
+                try writeToStagingFileDescriptor(
+                    tempFD,
+                    from: buffer,
+                    count: bytesRead,
+                    makeFailure: makeFailure
+                )
+
+                hasher.update(bytes: buffer, count: bytesRead)
+                bytesCopied += Int64(bytesRead)
+                onProgress?(job, bytesCopied)
             }
-
-            let bytesRead = try readFromSourceFileDescriptor(sourceFD, into: &buffer, makeFailure: makeFailure)
-            if bytesRead == 0 {
-                break
-            }
-
-            try writeToStagingFileDescriptor(
-                tempFD,
-                from: buffer,
-                count: bytesRead,
-                makeFailure: makeFailure
-            )
-
-            hasher.update(bytes: buffer, count: bytesRead)
-            bytesCopied += Int64(bytesRead)
-            onProgress?(job, bytesCopied)
         }
 
         if bytesCopied != job.expectedBytes {
@@ -769,7 +822,8 @@ struct StagingCopyEngine {
 
     private func verifySingleStagedFile(
         _ record: StagedCopyRecord,
-        hardwareTracker: HardwareVerificationTracker
+        hardwareTracker: HardwareVerificationTracker,
+        bufferPool: ReusableIOBufferPool
     ) throws -> FileResult {
         func elapsedMilliseconds(since start: Date) -> Int {
             Int((Date().timeIntervalSince(start) * 1_000).rounded())
@@ -808,7 +862,12 @@ struct StagingCopyEngine {
 
         let verification: (hash: String, bytes: Int64)
         do {
-            verification = try hashFileSHA256(path: job.stagingPath, job: job, hardwareTracker: hardwareTracker)
+            verification = try hashFileSHA256(
+                path: job.stagingPath,
+                job: job,
+                hardwareTracker: hardwareTracker,
+                bufferPool: bufferPool
+            )
         } catch let verificationError as SingleFileError {
             let failure = verificationError.failure
             throw SingleFileError(failure: makeVerifyFailure(
@@ -997,7 +1056,8 @@ struct StagingCopyEngine {
     private func hashFileSHA256(
         path: String,
         job: FileJob,
-        hardwareTracker: HardwareVerificationTracker
+        hardwareTracker: HardwareVerificationTracker,
+        bufferPool: ReusableIOBufferPool
     ) throws -> (hash: String, bytes: Int64) {
         let openResult: ExistingFileOpenResult
         do {
@@ -1088,30 +1148,32 @@ struct StagingCopyEngine {
         }
 
         do {
-            let hashed = try StreamingSHA256Hasher.hashFileDescriptor(
-                fd,
-                chunkSize: configuration.chunkSize,
-                shouldCancel: shouldCancel,
-                onCancelled: {
-                    SingleFileError(failure: FileFailure(
-                        relativePath: job.relativePath,
-                        sourcePath: job.sourcePath,
-                        stagingPath: job.stagingPath,
-                        finalPath: job.finalPath,
-                        phase: .verify,
-                        message: "Ingest cancelled during verify",
-                        expectedBytes: nil,
-                        actualBytes: nil,
-                        expectedHashSHA256: nil,
-                        actualHashSHA256: nil,
-                        copyDurationMS: 0,
-                        verifyDurationMS: 0
-                    ))
-                },
-                onChunkRead: { _, totalBytes in
-                    onVerifyProgress?(job, totalBytes)
-                }
-            )
+            let hashed = try bufferPool.withBuffer { buffer in
+                try StreamingSHA256Hasher.hashFileDescriptor(
+                    fd,
+                    buffer: &buffer,
+                    shouldCancel: shouldCancel,
+                    onCancelled: {
+                        SingleFileError(failure: FileFailure(
+                            relativePath: job.relativePath,
+                            sourcePath: job.sourcePath,
+                            stagingPath: job.stagingPath,
+                            finalPath: job.finalPath,
+                            phase: .verify,
+                            message: "Ingest cancelled during verify",
+                            expectedBytes: nil,
+                            actualBytes: nil,
+                            expectedHashSHA256: nil,
+                            actualHashSHA256: nil,
+                            copyDurationMS: 0,
+                            verifyDurationMS: 0
+                        ))
+                    },
+                    onChunkRead: { _, totalBytes in
+                        onVerifyProgress?(job, totalBytes)
+                    }
+                )
+            }
             return (hashed.hash, hashed.bytesRead)
         } catch let singleError as SingleFileError {
             throw singleError
