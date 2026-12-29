@@ -1,6 +1,6 @@
 # Safety and Optimization Suggestions (2026-12-27)
 
-- **Status:** Unverified suggestions
+- **Status:** Partially fixed (`S-1`, `S-2`, `S-3`, `S-5`, `O-1`, `O-4` fixed; `S-6` partial; `S-4`, `O-2`, `O-3`, `O-5` open)
 - **Date:** 2026-12-27
 - **Scope:** Static code review of `FyluroCore`, `FyluroEngine`, and `fyluroLauncher`
 
@@ -15,12 +15,12 @@
 
 | ID | Category | Suggestion | Status | Invariants / Spec | Spec update needed? |
 | --- | --- | --- | --- | --- | --- |
-| [S-1](#s-1-extend-o_nofollow-containment-to-staging-receipts-pdf-export-and-cleanup) | Safety | Extend `O_NOFOLLOW` containment to staging, receipts, PDF export, and cleanup | `unverified suggestion` | `I-9` | No (check first) |
-| [S-2](#s-2-harden-the-cross-volume-commit-fallback) | Safety | Harden the cross-volume commit fallback | `unverified suggestion` | `I-2`, `I-5`, `I-7`, `ROL-6` §11 | Maybe |
-| [S-3](#s-3-close-the-f_nocache-and-f_fullfsync-fallback-gap-in-hardware-verification) | Safety | Close the `F_NOCACHE` and `F_FULLFSYNC` fallback gap in hardware verification | `unverified suggestion` | `I-5`, `ADR-005`, `ROL-6` §8 | Maybe |
+| [S-1](#s-1-extend-o_nofollow-containment-to-staging-receipts-pdf-export-and-cleanup) | Safety | Extend `O_NOFOLLOW` containment to staging, receipts, PDF export, and cleanup | `fixed` | `I-9` | No |
+| [S-2](#s-2-harden-the-cross-volume-commit-fallback) | Safety | Harden the cross-volume commit fallback | `fixed` | `I-2`, `I-5`, `I-7`, `ROL-6` §11 | Yes (updated) |
+| [S-3](#s-3-close-the-f_nocache-and-f_fullfsync-fallback-gap-in-hardware-verification) | Safety | Close the `F_NOCACHE` and `F_FULLFSYNC` fallback gap in hardware verification | `fixed` | `I-5`, `ADR-005`, `ROL-6` §8 | Yes (updated) |
 | [S-4](#s-4-apply-source-dates-before-the-atomic-rename-ki-3) | Safety | Apply source dates before the atomic rename (`KI-3`) | `unverified suggestion` | `I-2`, `I-7`, `I-8` | No (check first) |
-| [S-5](#s-5-guard-app-termination-during-active-runs-and-prevent-concurrent-ingests) | Safety | Guard app termination during active runs and prevent concurrent ingests | `unverified suggestion` | `I-6`, `I-7`, `I-9` | No (check first) |
-| [S-6](#s-6-guard-preflight-receipt-reads-and-tighten-film-mode-temp-writes-ki-15) | Safety | Guard preflight receipt reads and tighten Film Mode temp writes (`KI-15`) | `unverified suggestion` | `I-4`, `I-9`, `ROL-6` §3, §5, §10 | Maybe (for re-hash) |
+| [S-5](#s-5-guard-app-termination-during-active-runs-and-prevent-concurrent-ingests) | Safety | Guard app termination during active runs and prevent concurrent ingests | `fixed` | `I-6`, `I-7`, `I-9` | Yes (updated) |
+| [S-6](#s-6-guard-preflight-receipt-reads-and-tighten-film-mode-temp-writes-ki-15) | Safety | Guard preflight receipt reads and tighten Film Mode temp writes (`KI-15`) | `partial` | `I-4`, `I-9`, `ROL-6` §3, §5, §10 | Maybe (for re-hash) |
 | [O-1](#o-1-stream-receipts-in-archivepathschemeinspector) | Optimization | Stream receipts in `ArchivePathSchemeInspector` | `fixed` | `I-9`, `ADR-010`, `ROL-6` §11 | No |
 | [O-2](#o-2-cache-open-directory-descriptors-in-stagingcommitengine) | Optimization | Cache open directory descriptors in `StagingCommitEngine` | `unverified suggestion` | `I-2`, `I-9`, `ROL-6` §7 | No (check first) |
 | [O-3](#o-3-reuse-io-buffers-and-preallocate-large-staging-files) | Optimization | Reuse I/O buffers and preallocate large staging files | `unverified suggestion` | `I-3`, `I-5`, `ROL-6` §1 | No (check first) |
@@ -33,7 +33,7 @@
 
 ### S-1. Extend `O_NOFOLLOW` containment to staging, receipts, PDF export, and cleanup
 
-- **Status:** `unverified suggestion`
+- **Status:** `fixed` (2026-12-28, commit `eb0071d`)
 - **Invariants / References:** `I-9`
 - **Files:**
   - [SafeDestinationFileOpener.swift](../../Sources/FyluroEngine/SafeDestinationFileOpener.swift)
@@ -50,7 +50,7 @@
 
 ### S-2. Harden the cross-volume commit fallback
 
-- **Status:** `unverified suggestion`
+- **Status:** `fixed` (2026-12-28, commit `3f139ee`)
 - **Invariants / References:** `I-2`, `I-5`, `I-7`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 11
 - **Files:**
   - [StagingCommitEngine.swift](../../Sources/FyluroEngine/StagingCommitEngine.swift) (`copyAcrossVolumesNoFollow`)
@@ -63,7 +63,7 @@
 
 ### S-3. Close the `F_NOCACHE` and `F_FULLFSYNC` fallback gap in hardware verification
 
-- **Status:** `unverified suggestion`
+- **Status:** `fixed` (2026-12-28, commit `38c4cfb`)
 - **Invariants / References:** `I-5`, [ADR-005](../decisions/005-hardware-verification-cache-bypass.md), [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 8
 - **Files:**
   - [StagingCopyEngine.swift](../../Sources/FyluroEngine/StagingCopyEngine.swift) (`FileDescriptorHooks`, `flushStagingVolume`)
@@ -88,7 +88,7 @@
 
 ### S-5. Guard app termination during active runs and prevent concurrent ingests
 
-- **Status:** `unverified suggestion`
+- **Status:** `fixed` (2026-12-28, commit `117c058`)
 - **Invariants / References:** `I-6`, `I-7`, `I-9`
 - **Files:**
   - [LauncherWindowCoordinator.swift](../../Sources/fyluroLauncher/LauncherWindowCoordinator.swift) (`FyluroAppDelegate`)
@@ -102,7 +102,7 @@
 
 ### S-6. Guard preflight receipt reads and tighten Film Mode temp writes (`KI-15`)
 
-- **Status:** `unverified suggestion`
+- **Status:** `partial` (2026-12-29: safe receipt reads in `aeccea0`; fixed-length Film Mode temp name `KI-15` in `b63d370`; post-rewrite SHA-256 evaluation remains open)
 - **Invariants / References:** `I-4`, `I-9`, `KI-15` in [bugs.md](../work/bugs.md), [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Sections 3, 5, and 10
 - **Files:**
   - [ArchivePathSchemeInspector.swift](../../Sources/FyluroEngine/ArchivePathSchemeInspector.swift)
@@ -194,6 +194,5 @@
 
 Verify each item against code, spec, and tests before you write any code.
 
-- **Highest safety impact:** `S-1` (`O_NOFOLLOW` containment), `S-2` (cross-volume fallback hardening), and `S-3` (`F_FULLFSYNC` and `F_NOCACHE` fallback handling).
-- **Highest user-safety impact:** `S-5` (quit confirmation and destination lock) and `O-4` (per-file scan cancellation, `KI-5`).
-- **Highest performance-per-effort wins:** `O-1` (streaming receipt preflight), `O-2` (commit directory FD cache), `O-3` (buffer reuse and preallocation), and `O-5` (normalizer regexes and remaining hot-path wins).
+- **Remaining safety items:** `S-4` (`KI-3`, currently deferred in [bugs.md](../work/bugs.md)) and `S-6` post-rewrite Film Mode SHA-256 evaluation.
+- **Remaining optimization items:** `O-2` (commit directory FD cache), `O-3` (buffer reuse and preallocation), and `O-5` (normalizer regexes and remaining hot-path wins).
