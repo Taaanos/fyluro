@@ -1,6 +1,6 @@
 # Safety and Optimization Suggestions (2026-12-27)
 
-- **Status:** Partially fixed (`S-1`, `S-2`, `S-3`, `S-5`, `O-1`, `O-4` fixed; `S-6` partial; `S-4`, `O-2`, `O-3`, `O-5` open)
+- **Status:** Partially fixed (`S-1`, `S-2`, `S-3`, `S-5`, `O-1`, `O-2`, `O-4` fixed; `S-6` partial; `S-4`, `O-3`, `O-5` open)
 - **Date:** 2026-12-27
 - **Scope:** Static code review of `FyluroCore`, `FyluroEngine`, and `fyluroLauncher`
 
@@ -22,7 +22,7 @@
 | [S-5](#s-5-guard-app-termination-during-active-runs-and-prevent-concurrent-ingests) | Safety | Guard app termination during active runs and prevent concurrent ingests | `fixed` | `I-6`, `I-7`, `I-9` | Yes (updated) |
 | [S-6](#s-6-guard-preflight-receipt-reads-and-tighten-film-mode-temp-writes-ki-15) | Safety | Guard preflight receipt reads and tighten Film Mode temp writes (`KI-15`) | `partial` | `I-4`, `I-9`, `ROL-6` §3, §5, §10 | Maybe (for re-hash) |
 | [O-1](#o-1-stream-receipts-in-archivepathschemeinspector) | Optimization | Stream receipts in `ArchivePathSchemeInspector` | `fixed` | `I-9`, `ADR-010`, `ROL-6` §11 | No |
-| [O-2](#o-2-cache-open-directory-descriptors-in-stagingcommitengine) | Optimization | Cache open directory descriptors in `StagingCommitEngine` | `unverified suggestion` | `I-2`, `I-9`, `ROL-6` §7 | No (check first) |
+| [O-2](#o-2-cache-open-directory-descriptors-in-stagingcommitengine) | Optimization | Cache open directory descriptors in `StagingCommitEngine` | `fixed` | `I-2`, `I-9`, `ROL-6` §7 | No |
 | [O-3](#o-3-reuse-io-buffers-and-preallocate-large-staging-files) | Optimization | Reuse I/O buffers and preallocate large staging files | `unverified suggestion` | `I-3`, `I-5`, `ROL-6` §1 | No (check first) |
 | [O-4](#o-4-make-source-scans-cancellable-per-file-ki-5) | Optimization | Make source scans cancellable per file (`KI-5`) | `fixed` | `I-1`, `I-6`, `I-7`, `ROL-6` §9 | Yes (updated) |
 | [O-5](#o-5-finish-remaining-low-risk-scan-and-ui-hot-path-wins) | Optimization | Finish remaining low-risk scan and UI hot-path wins | `unverified suggestion` | `performance-audit` docs | No (check first) |
@@ -135,16 +135,14 @@
 
 ### O-2. Cache open directory descriptors in `StagingCommitEngine`
 
-- **Status:** `unverified suggestion`
+- **Status:** `fixed` (2026-12-29)
 - **Invariants / References:** `I-2`, `I-9`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) Section 7
 - **Files:**
-  - [StagingCommitEngine.swift](../../Sources/FyluroEngine/StagingCommitEngine.swift) (`resolveCommitPath`)
-  - [PreCopyDuplicateChecker.swift](../../Sources/FyluroEngine/PreCopyDuplicateChecker.swift) (`DirectoryFDLRUCache`)
-- **Observation:** `resolveCommitPath` walks path components from `destinationRoot` multiple times per file. It mixes `validateExistingDestinationPath` with `FileManager.fileExists`.
-- **Suggested direction:** Reuse a bounded `DirectoryFDLRUCache` during commit. Share one verified directory descriptor across existence checks, duplicate opens, and `renameatx_np`.
-- **Verify before changing:**
-  - Confirm that open descriptor counts stay bounded under App Sandbox limits.
-  - Confirm that symlink rejection and collision-suffix retry behavior stay identical in `StagingCommitEngineTests`.
+  - [StagingCommitEngine.swift](../../Sources/FyluroEngine/StagingCommitEngine.swift)
+  - [PreCopyDuplicateChecker.swift](../../Sources/FyluroEngine/PreCopyDuplicateChecker.swift)
+  - [StagingCommitEngineTests.swift](../../Tests/FyluroEngineTests/StagingCommitEngineTests.swift)
+  - [PreCopyDuplicateCheckerTests.swift](../../Tests/FyluroEngineTests/PreCopyDuplicateCheckerTests.swift)
+- **Resolution:** Added `openOrCreateDirectory` to `DirectoryFDLRUCache` (clearing stale `.missing` entries on directory creation) and wired separate bounded destination and staging caches into `StagingCommitEngine`. Reused cached directory descriptors across staging checks, symlink validation, collision probing, duplicate hashing, directory creation, and atomic moves. Added unit tests for FD bounds, cleanup on success and failure, and same-batch directory creation.
 
 ### O-3. Reuse I/O buffers and preallocate large staging files
 
@@ -195,4 +193,4 @@
 Verify each item against code, spec, and tests before you write any code.
 
 - **Remaining safety items:** `S-4` (`KI-3`, currently deferred in [bugs.md](../work/bugs.md)) and `S-6` post-rewrite Film Mode SHA-256 evaluation.
-- **Remaining optimization items:** `O-2` (commit directory FD cache), `O-3` (buffer reuse and preallocation), and `O-5` (normalizer regexes and remaining hot-path wins).
+- **Remaining optimization items:** `O-3` (buffer reuse and preallocation) and `O-5` (normalizer regexes and remaining hot-path wins).

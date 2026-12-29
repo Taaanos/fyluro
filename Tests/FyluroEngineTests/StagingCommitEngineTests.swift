@@ -1125,6 +1125,181 @@ final class StagingCommitEngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: plannedFinal))
     }
 
+    func testCommitDirectoryCacheBoundsOpenDescriptorsAndClosesOnSuccessAndFailure() throws {
+        let baselineFDs = countOpenFileDescriptors()
+        var jobs: [StagingCommitEngine.FileJob] = []
+        for index in 0..<20 {
+            let filename = String(format: "IMG_%04d.JPG", index)
+            let bytes = Data("payload-\(index)".utf8)
+            let stagingPath = try writeFile(
+                path: "_ingest_staging/session-fd-cache/d\(index)/\(filename)",
+                bytes: bytes
+            )
+            let plannedFinalPath = tempRoot
+                .appendingPathComponent("Photos/2026/202603/cam-\(index)/\(filename)", isDirectory: false)
+                .path
+            jobs.append(StagingCommitEngine.FileJob(
+                relativePath: "DCIM/100/\(filename)",
+                sourcePath: "/source/DCIM/100/\(filename)",
+                stagingPath: stagingPath,
+                plannedFinalPath: plannedFinalPath,
+                bytesCopied: Int64(bytes.count),
+                sourceHashSHA256: sha256Hex(bytes)
+            ))
+        }
+
+        var maxDeltaFDs = 0
+        let results = try StagingCommitEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(directoryCacheCapacity: 4),
+            onCommitted: { _ in
+                let delta = self.countOpenFileDescriptors() - baselineFDs
+                maxDeltaFDs = max(maxDeltaFDs, delta)
+                XCTAssertLessThanOrEqual(delta, 12)
+            }
+        ).commit(files: jobs)
+
+        XCTAssertEqual(results.count, jobs.count)
+        XCTAssertLessThanOrEqual(maxDeltaFDs, 12)
+        XCTAssertEqual(countOpenFileDescriptors(), baselineFDs)
+
+        let okBytes = Data("ok-before-failure".utf8)
+        let okStaging = try writeFile(path: "_ingest_staging/session-fd-fail/OK.JPG", bytes: okBytes)
+        let okFinal = tempRoot.appendingPathComponent("Photos/2026/202604/cam-ok/OK.JPG", isDirectory: false).path
+        let missingStaging = tempRoot.appendingPathComponent("_ingest_staging/session-fd-fail/MISSING.JPG").path
+        let missingFinal = tempRoot.appendingPathComponent("Photos/2026/202604/cam-missing/MISSING.JPG", isDirectory: false).path
+
+        let failingJobs = [
+            StagingCommitEngine.FileJob(
+                relativePath: "DCIM/100/OK.JPG",
+                sourcePath: "/source/DCIM/100/OK.JPG",
+                stagingPath: okStaging,
+                plannedFinalPath: okFinal,
+                bytesCopied: Int64(okBytes.count),
+                sourceHashSHA256: sha256Hex(okBytes)
+            ),
+            StagingCommitEngine.FileJob(
+                relativePath: "DCIM/100/MISSING.JPG",
+                sourcePath: "/source/DCIM/100/MISSING.JPG",
+                stagingPath: missingStaging,
+                plannedFinalPath: missingFinal,
+                bytesCopied: 10,
+                sourceHashSHA256: sha256Hex(Data("0123456789".utf8))
+            )
+        ]
+
+        XCTAssertThrowsError(
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(directoryCacheCapacity: 4)
+            ).commit(files: failingJobs)
+        ) { error in
+            guard case StagingCommitEngine.EngineError.runFailed(let partialResults, _, let failure) = error else {
+                return XCTFail("Expected runFailed, got \(error)")
+            }
+            XCTAssertEqual(partialResults.count, 1)
+            XCTAssertEqual(failure.phase, .commit)
+        }
+        XCTAssertEqual(countOpenFileDescriptors(), baselineFDs)
+    }
+
+    func testCommitNewlyCreatedDirectoryUpdatesCacheForSameBatchCollisionAndDuplicate() throws {
+        let firstBytes = Data("same-batch-original".utf8)
+        let differentBytes = Data("same-batch-different-content".utf8)
+        let targetDir = tempRoot.appendingPathComponent("Photos/2026/202605/newcam", isDirectory: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: targetDir.path))
+        let targetPath = targetDir.appendingPathComponent("IMG_0001.JPG", isDirectory: false).path
+        let suffixedPath = targetDir.appendingPathComponent("IMG_0001-1.JPG", isDirectory: false).path
+
+        let staging1 = try writeFile(path: "_ingest_staging/session-newdir/1.JPG", bytes: firstBytes)
+        let staging2 = try writeFile(path: "_ingest_staging/session-newdir/2.JPG", bytes: firstBytes)
+        let staging3 = try writeFile(path: "_ingest_staging/session-newdir/3.JPG", bytes: differentBytes)
+
+        let jobs = [
+            StagingCommitEngine.FileJob(
+                relativePath: "DCIM/100/IMG_0001.JPG",
+                sourcePath: "/source/DCIM/100/IMG_0001.JPG",
+                stagingPath: staging1,
+                plannedFinalPath: targetPath,
+                bytesCopied: Int64(firstBytes.count),
+                sourceHashSHA256: sha256Hex(firstBytes)
+            ),
+            StagingCommitEngine.FileJob(
+                relativePath: "DCIM/101/IMG_0001.JPG",
+                sourcePath: "/source/DCIM/101/IMG_0001.JPG",
+                stagingPath: staging2,
+                plannedFinalPath: targetPath,
+                bytesCopied: Int64(firstBytes.count),
+                sourceHashSHA256: sha256Hex(firstBytes)
+            ),
+            StagingCommitEngine.FileJob(
+                relativePath: "DCIM/102/IMG_0001.JPG",
+                sourcePath: "/source/DCIM/102/IMG_0001.JPG",
+                stagingPath: staging3,
+                plannedFinalPath: targetPath,
+                bytesCopied: Int64(differentBytes.count),
+                sourceHashSHA256: sha256Hex(differentBytes)
+            )
+        ]
+
+        let results = try StagingCommitEngine(destinationRoot: tempRoot).commit(files: jobs)
+        XCTAssertEqual(results.count, 3)
+
+        XCTAssertEqual(results[0].disposition, .committed)
+        XCTAssertEqual(results[0].finalPath, targetPath)
+        XCTAssertFalse(results[0].collisionResolved)
+
+        XCTAssertEqual(results[1].disposition, .duplicateNotCopied)
+        XCTAssertEqual(results[1].finalPath, targetPath)
+        XCTAssertFalse(results[1].collisionResolved)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staging2))
+
+        XCTAssertEqual(results[2].disposition, .committed)
+        XCTAssertEqual(results[2].finalPath, suffixedPath)
+        XCTAssertTrue(results[2].collisionResolved)
+        XCTAssertEqual(results[2].collisionSuffix, 1)
+
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: targetPath)), firstBytes)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: suffixedPath)), differentBytes)
+    }
+
+    func testCommitRejectsNonPositiveDirectoryCacheCapacity() throws {
+        let bytes = Data("payload".utf8)
+        let stagingPath = try writeFile(path: "_ingest_staging/session-cap/IMG_0001.JPG", bytes: bytes)
+        let finalPath = tempRoot.appendingPathComponent("Photos/2026/202603/cam/IMG_0001.JPG", isDirectory: false).path
+
+        let job = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/IMG_0001.JPG",
+            sourcePath: "/source/DCIM/100/IMG_0001.JPG",
+            stagingPath: stagingPath,
+            plannedFinalPath: finalPath,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        XCTAssertThrowsError(
+            try StagingCommitEngine(
+                destinationRoot: tempRoot,
+                configuration: .init(directoryCacheCapacity: 0)
+            ).commit(files: [job])
+        ) { error in
+            guard case StagingCommitEngine.EngineError.invalidConfiguration(let message) = error else {
+                return XCTFail("Expected invalidConfiguration, got \(error)")
+            }
+            XCTAssertTrue(message.contains("directoryCacheCapacity"))
+        }
+    }
+
+    private func countOpenFileDescriptors() -> Int {
+        var count = 0
+        for fd in Int32(0)..<Int32(1024) {
+            if fcntl(fd, F_GETFD) != -1 {
+                count += 1
+            }
+        }
+        return count
+    }
+
     @discardableResult
     private func writeFile(path: String, bytes: Data) throws -> String {
         let fileURL = tempRoot.appendingPathComponent(path, isDirectory: false)

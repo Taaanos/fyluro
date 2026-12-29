@@ -69,19 +69,32 @@ final class DirectoryFDLRUCache {
             return openedFD
         }
 
-        while recencyOrder.count >= capacity {
-            let evictedKey = recencyOrder.removeFirst()
-            if case let .open(evictedFD) = entries.removeValue(forKey: evictedKey) {
-                close(evictedFD)
-            }
+        if let fd = openedFD {
+            store(.open(fd), for: components)
+        } else {
+            store(.missing, for: components)
+        }
+        return openedFD
+    }
+
+    func openOrCreateDirectory(
+        at components: [String],
+        using fileOpener: SafeDestinationFileOpener
+    ) throws -> Int32 {
+        if case let .open(fd) = entries[components] {
+            markMostRecentlyUsed(components)
+            return fd
         }
 
-        if let fd = openedFD {
-            entries[components] = .open(fd)
-        } else {
-            entries[components] = .missing
+        let openedFD = try fileOpener.openOrCreateDirectory(atRelativeComponents: components)
+        // Drop all cached misses so newly created paths, ancestors, and case/Unicode aliases are rechecked.
+        clearMissingEntries()
+
+        if capacity == 0 {
+            return openedFD
         }
-        recencyOrder.append(components)
+
+        store(.open(openedFD), for: components)
         return openedFD
     }
 
@@ -96,6 +109,33 @@ final class DirectoryFDLRUCache {
         }
         entries.removeAll()
         recencyOrder.removeAll()
+    }
+
+    private func store(_ entry: Entry, for components: [String]) {
+        while recencyOrder.count >= capacity {
+            let evictedKey = recencyOrder.removeFirst()
+            if case let .open(evictedFD) = entries.removeValue(forKey: evictedKey) {
+                close(evictedFD)
+            }
+        }
+
+        entries[components] = entry
+        recencyOrder.append(components)
+    }
+
+    private func clearMissingEntries() {
+        recencyOrder.removeAll { key in
+            guard let entry = entries[key] else {
+                return true
+            }
+            switch entry {
+            case .open:
+                return false
+            case .missing:
+                entries.removeValue(forKey: key)
+                return true
+            }
+        }
     }
 
     private func markMostRecentlyUsed(_ components: [String]) {

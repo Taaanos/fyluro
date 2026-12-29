@@ -10,17 +10,20 @@ struct StagingCommitEngine {
     struct Configuration {
         let chunkSize: Int
         let maxCollisionSuffix: Int
+        let directoryCacheCapacity: Int
         let resolveStandaloneMediaTypeDirectory: Bool
         let hardwareVerification: Bool
 
         init(
             chunkSize: Int = 1_048_576,
             maxCollisionSuffix: Int = 100_000,
+            directoryCacheCapacity: Int = 24,
             resolveStandaloneMediaTypeDirectory: Bool = true,
             hardwareVerification: Bool = true
         ) {
             self.chunkSize = chunkSize
             self.maxCollisionSuffix = maxCollisionSuffix
+            self.directoryCacheCapacity = directoryCacheCapacity
             self.resolveStandaloneMediaTypeDirectory = resolveStandaloneMediaTypeDirectory
             self.hardwareVerification = hardwareVerification
         }
@@ -171,8 +174,20 @@ struct StagingCommitEngine {
         guard configuration.maxCollisionSuffix > 0 else {
             throw EngineError.invalidConfiguration("maxCollisionSuffix must be greater than 0")
         }
+        guard configuration.directoryCacheCapacity > 0 else {
+            throw EngineError.invalidConfiguration("directoryCacheCapacity must be greater than 0")
+        }
         guard !files.isEmpty else {
             return []
+        }
+
+        // Keep staging and destination directory caches separate so staging lookups
+        // can never evict an active destination directory descriptor.
+        let destinationDirCache = DirectoryFDLRUCache(capacity: configuration.directoryCacheCapacity)
+        let stagingDirCache = DirectoryFDLRUCache(capacity: min(configuration.directoryCacheCapacity, 8))
+        defer {
+            destinationDirCache.closeAll()
+            stagingDirCache.closeAll()
         }
 
         var results: [FileResult] = []
@@ -186,7 +201,12 @@ struct StagingCommitEngine {
 
         for (index, file) in files.enumerated() {
             do {
-                let result = try commitSingle(file, resolvedParentDirectoryCache: &resolvedParentDirectoryCache)
+                let result = try commitSingle(
+                    file,
+                    resolvedParentDirectoryCache: &resolvedParentDirectoryCache,
+                    destinationDirCache: destinationDirCache,
+                    stagingDirCache: stagingDirCache
+                )
                 results.append(result)
                 onCommitted?(result)
             } catch let singleError as SingleFileError {
@@ -203,13 +223,15 @@ struct StagingCommitEngine {
     }
 
     private enum CommitResolution {
-        case commit(finalPath: String, collisionSuffix: Int?)
+        case commit(finalPath: String, directoryComponents: [String], filename: String, collisionSuffix: Int?)
         case duplicate(finalPath: String, collisionSuffix: Int?)
     }
 
     private func commitSingle(
         _ job: FileJob,
-        resolvedParentDirectoryCache: inout [String: String]
+        resolvedParentDirectoryCache: inout [String: String],
+        destinationDirCache: DirectoryFDLRUCache,
+        stagingDirCache: DirectoryFDLRUCache
     ) throws -> FileResult {
         func makeFailure(message: String, attemptedFinalPath: String? = nil) -> FileFailure {
             FileFailure(
@@ -223,8 +245,14 @@ struct StagingCommitEngine {
             )
         }
 
+        let stagingDirectoryComponents: [String]
+        let stagingFilename: String
         do {
-            switch try fileOpener.inspectExistingEntry(atPath: job.stagingPath) {
+            (stagingDirectoryComponents, stagingFilename) = try fileOpener.relativePathComponents(for: job.stagingPath)
+            guard let stagingDirFD = try stagingDirCache.openDirectory(at: stagingDirectoryComponents, using: fileOpener) else {
+                throw SingleFileError(failure: makeFailure(message: "Staging file does not exist"))
+            }
+            switch try fileOpener.inspectEntry(named: stagingFilename, in: stagingDirFD) {
             case .missing:
                 throw SingleFileError(failure: makeFailure(message: "Staging file does not exist"))
             case .nonRegular:
@@ -244,7 +272,8 @@ struct StagingCommitEngine {
             do {
                 resolution = try resolveCommitPath(
                     for: job,
-                    resolvedParentDirectoryCache: &resolvedParentDirectoryCache
+                    resolvedParentDirectoryCache: &resolvedParentDirectoryCache,
+                    destinationDirCache: destinationDirCache
                 )
             } catch {
                 throw SingleFileError(failure: makeFailure(
@@ -267,17 +296,22 @@ struct StagingCommitEngine {
                     collisionSuffix: collisionSuffix,
                     moveStrategy: .none
                 )
-            case .commit(let finalPath, let collisionSuffix):
+            case .commit(let finalPath, let directoryComponents, let filename, let collisionSuffix):
                 do {
-                    let parentDir = try fileOpener.openOrCreateDestinationDirectory(for: finalPath)
-                    defer { close(parentDir.directoryFD) }
+                    let destDirFD = try destinationDirCache.openOrCreateDirectory(
+                        at: directoryComponents,
+                        using: fileOpener
+                    )
+                    try fileOpener.checkDestinationEntryAbsentOrFail(in: destDirFD, filename: filename)
 
                     try onBeforeMove?(job, finalPath)
                     let moveStrategy = try moveStagingToFinal(
                         job: job,
-                        finalPath: finalPath,
-                        destinationDirFD: parentDir.directoryFD,
-                        destinationFilename: parentDir.filename
+                        stagingDirectoryComponents: stagingDirectoryComponents,
+                        stagingFilename: stagingFilename,
+                        destinationDirFD: destDirFD,
+                        destinationFilename: filename,
+                        stagingDirCache: stagingDirCache
                     )
                     try applySourceDates(
                         finalPath: finalPath,
@@ -334,58 +368,151 @@ struct StagingCommitEngine {
 
     private func resolveCommitPath(
         for job: FileJob,
-        resolvedParentDirectoryCache: inout [String: String]
+        resolvedParentDirectoryCache: inout [String: String],
+        destinationDirCache: DirectoryFDLRUCache
     ) throws -> CommitResolution {
-        try fileOpener.validateExistingDestinationPath(job.plannedFinalPath)
+        let (plannedDirectoryComponents, plannedFilename) = try fileOpener.relativePathComponents(for: job.plannedFinalPath)
+        if let plannedDirFD = try destinationDirCache.openDirectory(at: plannedDirectoryComponents, using: fileOpener),
+           fileOpener.isSymbolicLink(plannedFilename, in: plannedDirFD) {
+            throw SafeDestinationFileOpenerError.symlinkNotAllowed(
+                "Destination path is a symbolic link: \(plannedFilename)"
+            )
+        }
 
         let untruncatedBasePath = resolveUntruncatedBasePath(
             for: job,
             resolvedParentDirectoryCache: &resolvedParentDirectoryCache
         )
 
+        let untruncatedComponents: (directoryComponents: [String], filename: String)?
         if job.plannedCollisionSuffix != nil {
-            switch try fileOpener.inspectExistingEntry(atPath: untruncatedBasePath) {
-            case .missing, .nonRegular:
-                break
-            case .regularFile(let identity):
-                if !job.skipDuplicateCheck,
-                   identity.sizeBytes == job.bytesCopied,
-                   try isDuplicate(existingPath: untruncatedBasePath, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
-                    return .duplicate(finalPath: untruncatedBasePath, collisionSuffix: nil)
+            let parsed = try fileOpener.relativePathComponents(for: untruncatedBasePath)
+            untruncatedComponents = parsed
+            if let untruncatedDirFD = try destinationDirCache.openDirectory(at: parsed.directoryComponents, using: fileOpener) {
+                switch try fileOpener.inspectEntry(named: parsed.filename, in: untruncatedDirFD) {
+                case .missing, .nonRegular:
+                    break
+                case .regularFile(let identity):
+                    if !job.skipDuplicateCheck,
+                       identity.sizeBytes == job.bytesCopied,
+                       try isDuplicate(
+                           named: parsed.filename,
+                           in: untruncatedDirFD,
+                           expectedBytes: job.bytesCopied,
+                           sourceHash: job.sourceHashSHA256
+                       ) {
+                        return .duplicate(finalPath: untruncatedBasePath, collisionSuffix: nil)
+                    }
                 }
             }
+        } else {
+            untruncatedComponents = nil
         }
 
         let basePath = resolveMediaTypeBasePath(
             for: job.plannedFinalPath,
             cache: &resolvedParentDirectoryCache
         )
-        switch try fileOpener.inspectExistingEntry(atPath: basePath) {
+        let (baseDirectoryComponents, baseFilename) = try fileOpener.relativePathComponents(for: basePath)
+        guard let baseDirFD = try destinationDirCache.openDirectory(at: baseDirectoryComponents, using: fileOpener) else {
+            return .commit(
+                finalPath: basePath,
+                directoryComponents: baseDirectoryComponents,
+                filename: baseFilename,
+                collisionSuffix: job.plannedCollisionSuffix
+            )
+        }
+
+        switch try fileOpener.inspectEntry(named: baseFilename, in: baseDirFD) {
         case .missing:
-            return .commit(finalPath: basePath, collisionSuffix: job.plannedCollisionSuffix)
+            return .commit(
+                finalPath: basePath,
+                directoryComponents: baseDirectoryComponents,
+                filename: baseFilename,
+                collisionSuffix: job.plannedCollisionSuffix
+            )
         case .nonRegular:
             break
         case .regularFile(let identity):
             if !job.skipDuplicateCheck,
                identity.sizeBytes == job.bytesCopied,
-               try isDuplicate(existingPath: basePath, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
+               try isDuplicate(
+                   named: baseFilename,
+                   in: baseDirFD,
+                   expectedBytes: job.bytesCopied,
+                   sourceHash: job.sourceHashSHA256
+               ) {
                 return .duplicate(finalPath: basePath, collisionSuffix: job.plannedCollisionSuffix)
             }
         }
 
-        let suffixBasePath = job.plannedCollisionSuffix != nil ? untruncatedBasePath : basePath
+        let suffixBasePath: String
+        let suffixDirectoryComponents: [String]
+        let suffixBaseFilename: String
+        let suffixDirFD: Int32?
+        if let untruncatedComponents {
+            suffixBasePath = untruncatedBasePath
+            suffixDirectoryComponents = untruncatedComponents.directoryComponents
+            suffixBaseFilename = untruncatedComponents.filename
+            if suffixDirectoryComponents == baseDirectoryComponents {
+                suffixDirFD = baseDirFD
+            } else {
+                suffixDirFD = try destinationDirCache.openDirectory(at: suffixDirectoryComponents, using: fileOpener)
+            }
+        } else {
+            suffixBasePath = basePath
+            suffixDirectoryComponents = baseDirectoryComponents
+            suffixBaseFilename = baseFilename
+            suffixDirFD = baseDirFD
+        }
+
         var suffix = (job.plannedCollisionSuffix ?? 0) + 1
+        guard let resolvedSuffixDirFD = suffixDirFD else {
+            let candidateFilename = CollisionFilenameBuilder.filenameByAppendingCollisionSuffix(
+                to: suffixBaseFilename,
+                suffix: suffix
+            )
+            let candidate = LibraryPathNormalizer.standardizedPath(
+                pathByAppendingCollisionSuffix(basePath: suffixBasePath, suffix: suffix)
+            )
+            return .commit(
+                finalPath: candidate,
+                directoryComponents: suffixDirectoryComponents,
+                filename: candidateFilename,
+                collisionSuffix: suffix
+            )
+        }
+
         while suffix <= configuration.maxCollisionSuffix {
-            let candidate = LibraryPathNormalizer.standardizedPath(pathByAppendingCollisionSuffix(basePath: suffixBasePath, suffix: suffix))
-            switch try fileOpener.inspectExistingEntry(atPath: candidate) {
+            let candidateFilename = CollisionFilenameBuilder.filenameByAppendingCollisionSuffix(
+                to: suffixBaseFilename,
+                suffix: suffix
+            )
+            switch try fileOpener.inspectEntry(named: candidateFilename, in: resolvedSuffixDirFD) {
             case .missing:
-                return .commit(finalPath: candidate, collisionSuffix: suffix)
+                let candidate = LibraryPathNormalizer.standardizedPath(
+                    pathByAppendingCollisionSuffix(basePath: suffixBasePath, suffix: suffix)
+                )
+                return .commit(
+                    finalPath: candidate,
+                    directoryComponents: suffixDirectoryComponents,
+                    filename: candidateFilename,
+                    collisionSuffix: suffix
+                )
             case .nonRegular:
                 break
             case .regularFile(let identity):
                 if !job.skipDuplicateCheck,
                    identity.sizeBytes == job.bytesCopied,
-                   try isDuplicate(existingPath: candidate, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
+                   try isDuplicate(
+                       named: candidateFilename,
+                       in: resolvedSuffixDirFD,
+                       expectedBytes: job.bytesCopied,
+                       sourceHash: job.sourceHashSHA256
+                   ) {
+                    let candidate = LibraryPathNormalizer.standardizedPath(
+                        pathByAppendingCollisionSuffix(basePath: suffixBasePath, suffix: suffix)
+                    )
                     return .duplicate(finalPath: candidate, collisionSuffix: suffix)
                 }
             }
@@ -449,16 +576,17 @@ struct StagingCommitEngine {
 
     private func moveStagingToFinal(
         job: FileJob,
-        finalPath: String,
+        stagingDirectoryComponents: [String],
+        stagingFilename: String,
         destinationDirFD: Int32,
-        destinationFilename: String
+        destinationFilename: String,
+        stagingDirCache: DirectoryFDLRUCache
     ) throws -> MoveStrategy {
-        guard let stagingParent = try fileOpener.openExistingParentDirectory(for: job.stagingPath) else {
+        guard let stagingDirFD = try stagingDirCache.openDirectory(at: stagingDirectoryComponents, using: fileOpener) else {
             throw CommitEngineError.moveFailed("Staging file does not exist")
         }
-        defer { close(stagingParent.directoryFD) }
 
-        switch try fileOpener.inspectEntry(named: stagingParent.filename, in: stagingParent.directoryFD) {
+        switch try fileOpener.inspectEntry(named: stagingFilename, in: stagingDirFD) {
         case .missing:
             throw CommitEngineError.moveFailed("Staging file does not exist")
         case .nonRegular:
@@ -470,8 +598,8 @@ struct StagingCommitEngine {
         if simulateCrossVolumeRename {
             try copyAcrossVolumesNoFollow(
                 job: job,
-                stagingDirFD: stagingParent.directoryFD,
-                stagingFilename: stagingParent.filename,
+                stagingDirFD: stagingDirFD,
+                stagingFilename: stagingFilename,
                 destinationDirFD: destinationDirFD,
                 destinationFilename: destinationFilename
             )
@@ -479,8 +607,8 @@ struct StagingCommitEngine {
         }
 
         switch try fileOpener.renameFileExclusiveAllowingCrossVolume(
-            from: stagingParent.filename,
-            in: stagingParent.directoryFD,
+            from: stagingFilename,
+            in: stagingDirFD,
             to: destinationFilename,
             in: destinationDirFD
         ) {
@@ -489,8 +617,8 @@ struct StagingCommitEngine {
         case .crossVolume:
             try copyAcrossVolumesNoFollow(
                 job: job,
-                stagingDirFD: stagingParent.directoryFD,
-                stagingFilename: stagingParent.filename,
+                stagingDirFD: stagingDirFD,
+                stagingFilename: stagingFilename,
                 destinationDirFD: destinationDirFD,
                 destinationFilename: destinationFilename
             )
@@ -684,9 +812,15 @@ struct StagingCommitEngine {
         }
     }
 
-    private func isDuplicate(existingPath: String, expectedBytes: Int64, sourceHash: String) throws -> Bool {
-        let openResult = try fileOpener.openExistingFileForRead(
-            atPath: existingPath,
+    private func isDuplicate(
+        named filename: String,
+        in directoryFD: Int32,
+        expectedBytes: Int64,
+        sourceHash: String
+    ) throws -> Bool {
+        let openResult = try fileOpener.openFileForRead(
+            named: filename,
+            in: directoryFD,
             disableOSCache: configuration.hardwareVerification
         )
         let opened: OpenedDestinationFile
