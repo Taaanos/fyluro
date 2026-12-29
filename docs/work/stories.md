@@ -11,8 +11,8 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 
 | ID | Story | Status | Needs decision | Where |
 | --- | --- | --- | --- | --- |
-| UI-S6 | UI Overhaul: Accessibility and finish | `in-progress` | No | [story-6-accessibility-finish.md](../ui-overhaul/story-6-accessibility-finish.md) |
-| UI-S3 | UI Overhaul: 2 deferred visual checks | `deferred` | No | [story-3-import-states.md](../ui-overhaul/story-3-import-states.md#result-and-open-checks-2026-10-05) |
+| UI-S6 | UI Overhaul: Accessibility and finish | `done` | No | [Below](#completed-stories) |
+| UI-S3 | UI Overhaul: 2 deferred visual checks | `accepted` | No | [Below](#completed-stories) |
 | ST-1 | Film Mode metadata strategy (RAW and XMP/EXIF options) | `blocked` | Yes (Q1 to Q8 in file) | [film-mode-metadata-strategy.md](stories/film-mode-metadata-strategy.md) |
 | ST-8 | Hardware-verified storage writes (fsync and cache bypass) | `done` | No | [hardware-verification-cache-bypass.md](stories/hardware-verification-cache-bypass.md) |
 | ST-18 | User-facing UI toggle for hardware verification depth | `parked` | Yes (UX and Settings placement) | [Below](#st-18-user-facing-ui-toggle-for-hardware-verification-depth) |
@@ -46,34 +46,6 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 ---
 
 ## Active and blocked stories
-
-### UI-S6. UI Overhaul: Accessibility and finish
-
-- **Status:** `in-progress` (Finding 4 complete; remaining visual, keyboard, and VoiceOver checks open)
-- **Depends on:** S0–S5 merged
-- **Spec / Invariants:** ROL-6 Sections 2 and 10 (presentation only)
-- **Detail file:** [story-6-accessibility-finish.md](../ui-overhaul/story-6-accessibility-finish.md)
-
-**Goal:**
-Add VoiceOver labels, Full Keyboard Access checks, contrast checks, and Reduce Motion / Increase Contrast verification across the app.
-
-**Next step:**
-Run the live System Events check from a permitted terminal and finish the remaining `UI-S6` checks when scheduled.
-
----
-
-### UI-S3. UI Overhaul: 2 deferred visual checks
-
-- **Status:** `deferred` (code is done and committed)
-- **Detail file:** [story-3-import-states.md](../ui-overhaul/story-3-import-states.md#result-and-open-checks-2026-10-05)
-
-**Goal:**
-Capture and review two missing screenshots in the dev app:
-1. Reduce Motion turned on (static route arrow while importing).
-2. Light appearance on the importing screen.
-
-**Next step:**
-Run `scripts/run-dev-app.sh`, capture the two states, and save them in `docs/ui-overhaul/after/`.
 
 ---
 
@@ -371,3 +343,5 @@ Revisit only if needed; then approve `ADR-013` and answer Q1 to Q6 in [013-capab
 - **ST-23 (2026-12-20):** Interactive app UI automation and gated dev hooks. Added `#if FYLURO_DEV_HOOKS` `LauncherDevHooks` with isolated `UserDefaults` and `--dev-hooks` / `--build-only` flags on `scripts/run-dev-app.sh` (Slice 1), stable `LauncherAccessibilityID` identifiers with headless AX tests (Slice 2), and `scripts/ui-walk.sh` driving setup, Film Mode sheet, Import, Complete, and Settings with on-disk `I-1`/`I-4`/`I-5`/`I-6`/`I-9` checks (Slice 3). Verified on macOS 27.3 from Terminal. See [app-ui-automation-and-dev-hooks.md](stories/app-ui-automation-and-dev-hooks.md).
 - **ST-28 (2026-12-29):** Duplicate logic audit follow-ups. Completed Slices 1–7 (`080052b`, `aeccea0`, `08a1dc3`, `a1149c4`, `5519a95`, `eeefeba`, `2aa655d`, `7a3f446`, `466f1a9`, `b745451`) and removed unused `ImportPathScheme` methods (`5519a95`). Resolved the date-range rule via `MediaCandidate.summaryDateRange(for:)` so Setup preview and receipt summaries both fall back to `mtime` for undated files. Moved `"Camera First (Day)"` (`{camera_model}/{YYYY}/{YYYY}-{MM}-{DD}/{media_type}`) into `FolderTemplate.builtInPresets` as named static presets (`dayWithCameraPreset`, `dayOnlyPreset`, `cameraFirstDayPreset`). Updated `BuiltInPathPreset.all` to read directly from `FolderTemplate.builtInPresets` without re-parsing canonical strings. See [duplicate-logic-audit-2026-12-29.md](../audits/duplicate-logic-audit-2026-12-29.md).
 - **ST-2 (2026-12-29):** Safe, configurable source volume eject after verified zero-error imports. Added pure fail-closed `SourceEjectEligibilityEvaluator` in `FyluroCore`, non-forced `SystemVolumeEjector` (Disk Arbitration) in `FyluroEngine`, and `LauncherWorkspaceVolumeEjector` (`NSWorkspace.unmountAndEjectDevice(at:)`) in `fyluroLauncher`. Added a **General** Settings tab with an opt-in auto-eject toggle (off by default), Complete screen **Eject Card** action, **Retry Eject** failure banner, and `"Card ejected. Safe to remove."` notice. Added CLI `--eject` with exit code `0` on verified ingest when eject fails. Updated `ROL-6` Section 2 and Section 12. Align sibling `fyluro-site` (`content/docs/`) docs when ready.
+- **UI-S6 (2026-12-29):** Closed as `done` (owner confirmed app is live and remaining accessibility/finish checks are satisfied). See [story-6-accessibility-finish.md](../ui-overhaul/story-6-accessibility-finish.md).
+- **UI-S3 (2026-12-29):** Closed as `accepted` (owner confirmed the 2 deferred visual checks are no longer relevant). See [story-3-import-states.md](../ui-overhaul/story-3-import-states.md#result-and-open-checks-2026-10-05).

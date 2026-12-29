@@ -38,8 +38,8 @@ See [stories.md](stories.md) for parked ideas, backlog links, and closed stories
 
 | ID | Story | Status | Needs decision |
 | --- | --- | --- | --- |
-| UI-S6 | UI Overhaul: Accessibility and finish | `in-progress` | No (decisions confirmed; Finding 4 complete) |
-| UI-S3 | UI Overhaul: 2 deferred visual checks | `deferred` | No |
+| UI-S6 | UI Overhaul: Accessibility and finish | `done` | No |
+| UI-S3 | UI Overhaul: 2 deferred visual checks | `accepted` | No |
 | ST-1 | Film Mode metadata strategy | `blocked` | Yes (Q1 to Q8 in [film-mode-metadata-strategy.md](stories/film-mode-metadata-strategy.md)) |
 | ST-8 | Hardware-verified storage writes (fsync and cache bypass) | `done` | No |
 | ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after `ADR-003` in [stories.md](stories.md#st-14-receipt-write-batching-for-post-phase-bursts)) |
