@@ -1,4 +1,3 @@
-import CommonCrypto
 import Foundation
 import FyluroCore
 #if canImport(Darwin)
@@ -352,7 +351,7 @@ struct PreCopyDuplicateChecker {
             let candidate = target.sourceFile.candidate
             let destResult: (hash: String, bytesRead: Int64)
             if destHead.count < configuration.headProbeBytes {
-                destResult = (hash: Self.sha256Hex(destHead), bytesRead: Int64(destHead.count))
+                destResult = (hash: StreamingSHA256Hasher.hashHex(destHead), bytesRead: Int64(destHead.count))
             } else {
                 destResult = try streamFileSHA256(
                     fd: destFD,
@@ -592,7 +591,7 @@ struct PreCopyDuplicateChecker {
 
                             let destResult: (hash: String, bytesRead: Int64)
                             if destHead.count < configuration.headProbeBytes {
-                                destResult = (hash: Self.sha256Hex(destHead), bytesRead: Int64(destHead.count))
+                                destResult = (hash: StreamingSHA256Hasher.hashHex(destHead), bytesRead: Int64(destHead.count))
                             } else {
                                 destResult = try streamFileSHA256(
                                     fd: openedDest.fileDescriptor,
@@ -733,14 +732,14 @@ struct PreCopyDuplicateChecker {
                                 expected: expectedBytes,
                                 path: candidate.relativePath
                             )
-                            let sourceHash = Self.sha256Hex(sourceHead)
+                            let sourceHash = StreamingSHA256Hasher.hashHex(sourceHead)
                             sourceHashesByPath[sourcePath] = sourceHash
 
                             guard Int64(destHead.count) == expectedBytes else {
                                 suffix += 1
                                 continue
                             }
-                            let destHash = Self.sha256Hex(destHead)
+                            let destHash = StreamingSHA256Hasher.hashHex(destHead)
                             libraryHashCache[destKey] = CachedLibraryHash(identity: destIdentity, hash: destHash)
                             recordOccupied(path: candidatePath, hash: destHash)
 
@@ -906,41 +905,35 @@ struct PreCopyDuplicateChecker {
     }
 
     private func openValidatedSourceFD(path: String, expectedBytes: Int64) throws -> Int32 {
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else {
-            let openErr = errno
-            if openErr == ELOOP {
+        do {
+            let opened = try SafeSourceFileOpener().openRegularFileForRead(
+                atPath: path,
+                expectedBytes: expectedBytes
+            )
+            return opened.fileDescriptor
+        } catch let openerError as SafeSourceFileOpenerError {
+            switch openerError {
+            case .symlinkNotAllowed:
                 throw IngestRuntimeError(phase: .plan, message: "symlink_not_allowed: source path is a symbolic link: \(path)")
+            case .openFailed(_, let code):
+                throw IngestRuntimeError(
+                    phase: .plan,
+                    message: "Failed to open source file during plan: \(path) (\(POSIXFileIO.errnoMessage(code)))"
+                )
+            case .statFailed(_, let code):
+                throw IngestRuntimeError(
+                    phase: .plan,
+                    message: "Failed to stat source file during plan: \(path) (\(POSIXFileIO.errnoMessage(code)))"
+                )
+            case .nonRegularFile:
+                throw IngestRuntimeError(phase: .plan, message: "Source path is not a regular file during plan: \(path)")
+            case .sizeMismatch(_, let expected, let actual):
+                throw IngestRuntimeError(
+                    phase: .plan,
+                    message: "Source file size changed since scan for \(path): expected \(expected), found \(actual)"
+                )
             }
-            throw IngestRuntimeError(
-                phase: .plan,
-                message: "Failed to open source file during plan: \(path) (\(String(cString: strerror(openErr))))"
-            )
         }
-
-        var st = stat()
-        guard fstat(fd, &st) == 0 else {
-            let errMsg = String(cString: strerror(errno))
-            close(fd)
-            throw IngestRuntimeError(phase: .plan, message: "Failed to stat source file during plan: \(path) (\(errMsg))")
-        }
-
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            close(fd)
-            throw IngestRuntimeError(phase: .plan, message: "Source path is not a regular file during plan: \(path)")
-        }
-
-        let actualSize = Int64(st.st_size)
-        guard actualSize == expectedBytes else {
-            close(fd)
-            throw IngestRuntimeError(
-                phase: .plan,
-                message: "Source file size changed since scan for \(path): expected \(expectedBytes), found \(actualSize)"
-            )
-        }
-
-        SafeDestinationFileOpener.clearNonBlockingFlag(on: fd)
-        return fd
     }
 
     private func readPrefix(
@@ -957,18 +950,22 @@ struct PreCopyDuplicateChecker {
             try throwIfCancelled()
             let remaining = maxBytes - result.count
             let bytesToRead = min(remaining, buffer.count)
-            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
-                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-                return read(fd, baseAddress, bytesToRead)
-            }
-            if bytesRead < 0 {
-                if errno == EINTR {
-                    continue
+            let bytesRead: Int
+            do {
+                bytesRead = try POSIXFileIO.readChunk(from: fd, into: &buffer, maxBytes: bytesToRead)
+            } catch let ioError as POSIXFileIOError {
+                switch ioError {
+                case .readFailed(let code), .writeFailed(let code):
+                    throw IngestRuntimeError(
+                        phase: .plan,
+                        message: "Read error during plan for \(label): \(POSIXFileIO.errnoMessage(code))"
+                    )
+                case .zeroBytesWritten:
+                    throw IngestRuntimeError(
+                        phase: .plan,
+                        message: "Read error during plan for \(label): zero bytes written"
+                    )
                 }
-                throw IngestRuntimeError(
-                    phase: .plan,
-                    message: "Read error during plan for \(label): \(String(cString: strerror(errno)))"
-                )
             }
             if bytesRead == 0 {
                 break
@@ -1096,52 +1093,35 @@ struct PreCopyDuplicateChecker {
         shouldCancel: () -> Bool,
         onBytesRead: ((Int64) -> Void)?
     ) throws -> (hash: String, bytesRead: Int64) {
-        var context = CC_SHA256_CTX()
-        CC_SHA256_Init(&context)
-
-        var totalBytesRead: Int64 = 0
-        if let initialBytes, !initialBytes.isEmpty {
-            initialBytes.withUnsafeBytes { rawBuffer in
-                guard let baseAddress = rawBuffer.baseAddress else { return }
-                CC_SHA256_Update(&context, baseAddress, CC_LONG(rawBuffer.count))
-            }
-            totalBytesRead += Int64(initialBytes.count)
-        }
-
-        var buffer = [UInt8](repeating: 0, count: configuration.streamBufferBytes)
-        while true {
-            if shouldCancel() {
-                throw IngestRuntimeError(phase: .plan, message: "Ingest cancelled by user")
-            }
-            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
-                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-                return read(fd, baseAddress, rawBuffer.count)
-            }
-            if bytesRead < 0 {
-                if errno == EINTR {
-                    continue
-                }
-                throw IngestRuntimeError(
-                    phase: .plan,
-                    message: "Read error during plan hashing: \(String(cString: strerror(errno)))"
+        do {
+            return try withoutActuallyEscaping(shouldCancel) { escapableShouldCancel in
+                try StreamingSHA256Hasher.hashFileDescriptor(
+                    fd,
+                    chunkSize: configuration.streamBufferBytes,
+                    initialBytes: initialBytes,
+                    shouldCancel: escapableShouldCancel,
+                    onCancelled: {
+                        IngestRuntimeError(phase: .plan, message: "Ingest cancelled by user")
+                    },
+                    onChunkRead: { chunkBytes, _ in
+                        onBytesRead?(chunkBytes)
+                    }
                 )
             }
-            if bytesRead == 0 {
-                break
+        } catch let ioError as POSIXFileIOError {
+            switch ioError {
+            case .readFailed(let code), .writeFailed(let code):
+                throw IngestRuntimeError(
+                    phase: .plan,
+                    message: "Read error during plan hashing: \(POSIXFileIO.errnoMessage(code))"
+                )
+            case .zeroBytesWritten:
+                throw IngestRuntimeError(
+                    phase: .plan,
+                    message: "Read error during plan hashing: zero bytes written"
+                )
             }
-
-            buffer.withUnsafeBufferPointer { pointer in
-                guard let baseAddress = pointer.baseAddress else { return }
-                CC_SHA256_Update(&context, baseAddress, CC_LONG(bytesRead))
-            }
-            totalBytesRead += Int64(bytesRead)
-            onBytesRead?(Int64(bytesRead))
         }
-
-        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        CC_SHA256_Final(&digest, &context)
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return (hash: hex, bytesRead: totalBytesRead)
     }
 
     private func verifySourceByteCount(actual: Int64, expected: Int64, path: String) throws {
@@ -1157,13 +1137,5 @@ struct PreCopyDuplicateChecker {
         if shouldCancel() {
             throw IngestRuntimeError(phase: .plan, message: "Ingest cancelled by user")
         }
-    }
-
-    private static func sha256Hex(_ data: Data) -> String {
-        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        data.withUnsafeBytes { rawBuffer in
-            _ = CC_SHA256(rawBuffer.baseAddress, CC_LONG(rawBuffer.count), &digest)
-        }
-        return digest.map { String(format: "%02x", $0) }.joined()
     }
 }

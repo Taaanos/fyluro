@@ -412,50 +412,31 @@ private final class AppendOnlyLineAppender: ReceiptAppending {
 
     deinit {
         if hasUnflushedWrites {
-            _ = fsync(fd)
+            _ = POSIXFileSync.syncFile(fd)
         }
         _ = close(fd)
     }
 
     func append(_ lineData: Data) throws {
-        try lineData.withUnsafeBytes { rawBuffer in
-            guard var pointer = rawBuffer.baseAddress else {
-                return
-            }
-
-            var remainingBytes = rawBuffer.count
-            while remainingBytes > 0 {
-                let bytesWritten = write(fd, pointer, remainingBytes)
-                if bytesWritten < 0 {
-                    if errno == EINTR {
-                        continue
-                    }
-                    throw ReceiptWriterError.appendFailed(path: path, errnoCode: errno)
-                }
-
-                remainingBytes -= bytesWritten
-                pointer = pointer.advanced(by: bytesWritten)
+        do {
+            try POSIXFileIO.writeAll(to: fd, data: lineData)
+        } catch let ioError as POSIXFileIOError {
+            switch ioError {
+            case .writeFailed(let code), .readFailed(let code):
+                throw ReceiptWriterError.appendFailed(path: path, errnoCode: code)
+            case .zeroBytesWritten:
+                throw ReceiptWriterError.appendFailed(path: path, errnoCode: EIO)
             }
         }
         hasUnflushedWrites = true
     }
 
     func flush(fullSync: Bool) throws {
-        #if canImport(Darwin)
-        if fullSync {
-            if fcntl(fd, F_FULLFSYNC) == 0 {
-                hasUnflushedWrites = false
-                return
-            }
-            if errno != ENOTSUP && errno != EINVAL && errno != ENOTTY {
-                throw ReceiptWriterError.appendFailed(path: path, errnoCode: errno)
-            }
+        switch POSIXFileSync.sync(fd, fullSync: fullSync) {
+        case .applied:
+            hasUnflushedWrites = false
+        case .failed(let code):
+            throw ReceiptWriterError.appendFailed(path: path, errnoCode: code)
         }
-        #endif
-
-        if fsync(fd) != 0 {
-            throw ReceiptWriterError.appendFailed(path: path, errnoCode: errno)
-        }
-        hasUnflushedWrites = false
     }
 }

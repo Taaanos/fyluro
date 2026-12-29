@@ -165,34 +165,18 @@ struct PDFReceiptExporter {
     }
 
     private func writeAllBytes(_ data: Data, to fd: Int32) throws {
-        try data.withUnsafeBytes { rawBuffer in
-            guard var pointer = rawBuffer.baseAddress else {
-                return
-            }
-
-            var remainingBytes = rawBuffer.count
-            while remainingBytes > 0 {
-                #if canImport(Darwin)
-                let bytesWritten = Darwin.write(fd, pointer, remainingBytes)
-                #else
-                let bytesWritten = Glibc.write(fd, pointer, remainingBytes)
-                #endif
-                if bytesWritten < 0 {
-                    if errno == EINTR {
-                        continue
-                    }
-                    throw SafeDestinationFileOpenerError.ioFailed(
-                        "Failed to write temporary PDF receipt file: \(String(cString: strerror(errno)))"
-                    )
-                }
-                if bytesWritten == 0 {
-                    throw SafeDestinationFileOpenerError.ioFailed(
-                        "Failed to write temporary PDF receipt file: zero bytes written"
-                    )
-                }
-
-                remainingBytes -= bytesWritten
-                pointer = pointer.advanced(by: bytesWritten)
+        do {
+            try POSIXFileIO.writeAll(to: fd, data: data)
+        } catch let ioError as POSIXFileIOError {
+            switch ioError {
+            case .writeFailed(let code), .readFailed(let code):
+                throw SafeDestinationFileOpenerError.ioFailed(
+                    "Failed to write temporary PDF receipt file: \(POSIXFileIO.errnoMessage(code))"
+                )
+            case .zeroBytesWritten:
+                throw SafeDestinationFileOpenerError.ioFailed(
+                    "Failed to write temporary PDF receipt file: zero bytes written"
+                )
             }
         }
     }

@@ -80,6 +80,18 @@ enum ExistingFileOpenResult {
     case regularFile(OpenedDestinationFile)
 }
 
+enum SafeDirectoryEntryKind: Equatable, Sendable {
+    case missing
+    case symlink
+    case directory
+    case other
+}
+
+enum ExclusiveRenameOutcome: Equatable, Sendable {
+    case renamed
+    case crossVolume
+}
+
 struct SafeDestinationFileOpener {
     struct Hooks {
         var isDataless: (stat) -> Bool
@@ -94,17 +106,7 @@ struct SafeDestinationFileOpener {
                 #endif
             },
             disableOSCache: { fd in
-                #if canImport(Darwin)
-                if fcntl(fd, F_NOCACHE, 1) == 0 {
-                    return 0
-                }
-                if errno == ENOTSUP || errno == EINVAL || errno == ENOTTY {
-                    return 0
-                }
-                return -1
-                #else
-                return 0
-                #endif
+                POSIXCacheControl.disableOSCacheAllowingUnsupported(fd)
             }
         )
     }
@@ -326,11 +328,35 @@ struct SafeDestinationFileOpener {
         to destinationFilename: String,
         in destinationDirFD: Int32
     ) throws {
+        switch try renameFileExclusiveAllowingCrossVolume(
+            from: sourceFilename,
+            in: sourceDirFD,
+            to: destinationFilename,
+            in: destinationDirFD
+        ) {
+        case .renamed:
+            return
+        case .crossVolume:
+            throw SafeDestinationFileOpenerError.ioFailed(
+                "Failed to rename \(sourceFilename) to \(destinationFilename): \(POSIXFileIO.errnoMessage(EXDEV))"
+            )
+        }
+    }
+
+    func renameFileExclusiveAllowingCrossVolume(
+        from sourceFilename: String,
+        in sourceDirFD: Int32,
+        to destinationFilename: String,
+        in destinationDirFD: Int32
+    ) throws -> ExclusiveRenameOutcome {
         #if canImport(Darwin)
         if renameatx_np(sourceDirFD, sourceFilename, destinationDirFD, destinationFilename, UInt32(RENAME_EXCL)) == 0 {
-            return
+            return .renamed
         }
         let renameErr = errno
+        if renameErr == EXDEV {
+            return .crossVolume
+        }
         if renameErr == EEXIST {
             if isSymbolicLink(destinationFilename, in: destinationDirFD) {
                 throw SafeDestinationFileOpenerError.symlinkNotAllowed(
@@ -341,16 +367,19 @@ struct SafeDestinationFileOpener {
         }
         if renameErr != ENOTSUP && renameErr != EINVAL {
             throw SafeDestinationFileOpenerError.ioFailed(
-                "Failed to rename \(sourceFilename) to \(destinationFilename): \(String(cString: strerror(renameErr)))"
+                "Failed to rename \(sourceFilename) to \(destinationFilename): \(POSIXFileIO.errnoMessage(renameErr))"
             )
         }
         #endif
 
         try checkDestinationEntryAbsentOrFail(in: destinationDirFD, filename: destinationFilename)
         if renameat(sourceDirFD, sourceFilename, destinationDirFD, destinationFilename) == 0 {
-            return
+            return .renamed
         }
         let fallbackErr = errno
+        if fallbackErr == EXDEV {
+            return .crossVolume
+        }
         if fallbackErr == EEXIST {
             if isSymbolicLink(destinationFilename, in: destinationDirFD) {
                 throw SafeDestinationFileOpenerError.symlinkNotAllowed(
@@ -360,8 +389,116 @@ struct SafeDestinationFileOpener {
             throw SafeDestinationFileOpenerError.destinationNowExists
         }
         throw SafeDestinationFileOpenerError.ioFailed(
-            "Failed to rename \(sourceFilename) to \(destinationFilename): \(String(cString: strerror(fallbackErr)))"
+            "Failed to rename \(sourceFilename) to \(destinationFilename): \(POSIXFileIO.errnoMessage(fallbackErr))"
         )
+    }
+
+    func inspectDirectoryEntryKind(named name: String, in directoryFD: Int32) throws -> SafeDirectoryEntryKind {
+        var attributes = stat()
+        guard fstatat(directoryFD, name, &attributes, AT_SYMLINK_NOFOLLOW) == 0 else {
+            let statErr = errno
+            if statErr == ENOENT {
+                return .missing
+            }
+            throw SafeDestinationFileOpenerError.ioFailed(
+                "Failed to inspect destination entry \(name): \(POSIXFileIO.errnoMessage(statErr))"
+            )
+        }
+
+        let entryType = attributes.st_mode & S_IFMT
+        if entryType == S_IFLNK {
+            return .symlink
+        }
+        if entryType == S_IFDIR {
+            return .directory
+        }
+        return .other
+    }
+
+    func listDirectoryEntryNames(in directoryFD: Int32) throws -> [String] {
+        // Duplicate the descriptor so closedir never closes the caller's open directory FD.
+        let duplicatedFD = dup(directoryFD)
+        guard duplicatedFD >= 0 else {
+            throw SafeDestinationFileOpenerError.ioFailed(
+                "Failed to duplicate directory descriptor: \(Self.lastErrnoMessage())"
+            )
+        }
+
+        guard let dirStream = fdopendir(duplicatedFD) else {
+            let openErr = errno
+            close(duplicatedFD)
+            throw SafeDestinationFileOpenerError.ioFailed(
+                "Failed to open directory stream: \(POSIXFileIO.errnoMessage(openErr))"
+            )
+        }
+        defer { closedir(dirStream) }
+
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(dirStream) else {
+                let readErr = errno
+                if readErr != 0 {
+                    throw SafeDestinationFileOpenerError.ioFailed(
+                        "Failed to read directory entries: \(POSIXFileIO.errnoMessage(readErr))"
+                    )
+                }
+                break
+            }
+
+            let name = withUnsafePointer(to: &entry.pointee.d_name) { pointer in
+                pointer.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) { cString in
+                    String(cString: cString)
+                }
+            }
+            if name == "." || name == ".." {
+                continue
+            }
+            names.append(name)
+        }
+
+        return names
+    }
+
+    func removeDirectoryNoFollow(
+        named name: String,
+        in parentFD: Int32,
+        ignoreNotEmpty: Bool = false
+    ) throws {
+        if isSymbolicLink(name, in: parentFD) {
+            throw SafeDestinationFileOpenerError.symlinkNotAllowed(
+                "Destination path contains symbolic link: \(name)"
+            )
+        }
+
+        if unlinkat(parentFD, name, AT_REMOVEDIR) == 0 {
+            return
+        }
+
+        let unlinkErr = errno
+        if unlinkErr == ENOENT {
+            return
+        }
+        if ignoreNotEmpty && (unlinkErr == ENOTEMPTY || unlinkErr == EEXIST) {
+            return
+        }
+        throw SafeDestinationFileOpenerError.ioFailed(
+            "Failed to remove directory \(name): \(POSIXFileIO.errnoMessage(unlinkErr))"
+        )
+    }
+
+    func descriptorModificationTimeInterval(for fd: Int32) -> TimeInterval? {
+        var attributes = stat()
+        guard fstat(fd, &attributes) == 0 else {
+            return nil
+        }
+        #if canImport(Darwin)
+        return TimeInterval(attributes.st_mtimespec.tv_sec)
+            + TimeInterval(attributes.st_mtimespec.tv_nsec) / 1_000_000_000
+        #else
+        return TimeInterval(attributes.st_mtim.tv_sec)
+            + TimeInterval(attributes.st_mtim.tv_nsec) / 1_000_000_000
+        #endif
     }
 
     func unlinkFileNoFollow(named filename: String, in directoryFD: Int32) throws {
@@ -543,10 +680,7 @@ struct SafeDestinationFileOpener {
     }
 
     static func clearNonBlockingFlag(on fd: Int32) {
-        let currentFlags = fcntl(fd, F_GETFL)
-        if currentFlags >= 0, (currentFlags & O_NONBLOCK) != 0 {
-            _ = fcntl(fd, F_SETFL, currentFlags & ~O_NONBLOCK)
-        }
+        POSIXFileIO.clearNonBlockingFlag(on: fd)
     }
 
     private func canonicalRelativeComponents(
@@ -608,6 +742,6 @@ struct SafeDestinationFileOpener {
     }
 
     private static func lastErrnoMessage() -> String {
-        String(cString: strerror(errno))
+        POSIXFileIO.lastErrnoMessage()
     }
 }

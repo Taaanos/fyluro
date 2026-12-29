@@ -16,14 +16,11 @@ final class ArchiveReceiptHashLookup {
         case loaded([String: LibraryReceiptFileHash])
     }
 
-    private static let receiptsDirectoryName = "_ingest_receipts"
     private static let readBufferBytes = 65_536
     private static let maxLineBytes = 128 * 1_024
 
-    private let destinationRoot: URL
     private let excludedSessionID: String?
-    private let fileManager: FileManager
-    private let fileOpener: SafeDestinationFileOpener
+    private let receiptReader: SafeReceiptDirectoryReader
     private let shouldCancel: () -> Bool
     private var loadState: LoadState = .unloaded
 
@@ -34,13 +31,11 @@ final class ArchiveReceiptHashLookup {
         fileOpenerHooks: SafeDestinationFileOpener.Hooks = .system,
         shouldCancel: @escaping () -> Bool = { false }
     ) {
-        self.destinationRoot = destinationRoot
         self.excludedSessionID = excludedSessionID
-        self.fileManager = fileManager
-        self.fileOpener = SafeDestinationFileOpener(
+        self.receiptReader = SafeReceiptDirectoryReader(
             destinationRoot: destinationRoot,
             fileManager: fileManager,
-            hooks: fileOpenerHooks
+            fileOpenerHooks: fileOpenerHooks
         )
         self.shouldCancel = shouldCancel
     }
@@ -70,71 +65,68 @@ final class ArchiveReceiptHashLookup {
     }
 
     private func buildIndex() throws -> [String: LibraryReceiptFileHash] {
-        let receiptsDirFD: Int32?
         do {
-            receiptsDirFD = try fileOpener.openExistingDirectory(
-                atRelativeComponents: [Self.receiptsDirectoryName]
-            )
+            return try receiptReader.withReceiptsDirectory { openedDir in
+                guard let openedDir else {
+                    return [:]
+                }
+
+                let excludedFileName = excludedSessionID.map { "\($0).ndjson" }
+                let rawEntries: [SafeReceiptDirectoryReader.ReceiptEntry]
+                do {
+                    rawEntries = try openedDir.listReceiptEntries(excludedFileName: excludedFileName)
+                } catch {
+                    // Advisory warning lookup must never abort an ingest over unreadable receipt folders.
+                    return [:]
+                }
+
+                let fileNames = rawEntries
+                    .compactMap { entry -> String? in
+                        switch entry {
+                        case .regular(let fileName, _):
+                            return fileName
+                        case .unreadable:
+                            return nil
+                        }
+                    }
+                    .sorted()
+
+                var index: [String: LibraryReceiptFileHash] = [:]
+                for fileName in fileNames {
+                    if shouldCancel() {
+                        throw IngestRuntimeError(phase: .plan, message: "Ingest cancelled by user")
+                    }
+
+                    let openResult: ExistingFileOpenResult
+                    do {
+                        openResult = try openedDir.openReceiptForRead(
+                            named: fileName,
+                            disableOSCache: false
+                        )
+                    } catch {
+                        continue
+                    }
+
+                    let opened: OpenedDestinationFile
+                    switch openResult {
+                    case .missing, .nonRegular:
+                        continue
+                    case .regularFile(let file):
+                        opened = file
+                    }
+                    defer { close(opened.fileDescriptor) }
+
+                    try scanReceiptFile(fd: opened.fileDescriptor, into: &index)
+                }
+
+                return index
+            }
+        } catch let runtimeError as IngestRuntimeError {
+            throw runtimeError
         } catch {
             // Advisory warning lookup must never abort an ingest over unreadable receipt folders.
             return [:]
         }
-
-        guard let receiptsDirFD else {
-            return [:]
-        }
-        defer { close(receiptsDirFD) }
-
-        let receiptsURL = destinationRoot.appendingPathComponent(Self.receiptsDirectoryName, isDirectory: true)
-        guard let rawEntries = try? fileManager.contentsOfDirectory(atPath: receiptsURL.path) else {
-            return [:]
-        }
-
-        let excludedFileName = excludedSessionID.map { "\($0).ndjson" }
-        let fileNames = rawEntries
-            .filter { name in
-                // Skip hidden files including macOS AppleDouble metadata (._*.ndjson).
-                guard !name.hasPrefix("."),
-                      (name as NSString).pathExtension.lowercased() == "ndjson" else {
-                    return false
-                }
-                if let excludedFileName, name == excludedFileName {
-                    return false
-                }
-                return true
-            }
-            .sorted()
-
-        var index: [String: LibraryReceiptFileHash] = [:]
-        for fileName in fileNames {
-            if shouldCancel() {
-                throw IngestRuntimeError(phase: .plan, message: "Ingest cancelled by user")
-            }
-
-            let openResult: ExistingFileOpenResult
-            do {
-                openResult = try fileOpener.openFileForRead(
-                    named: fileName,
-                    in: receiptsDirFD,
-                    disableOSCache: false
-                )
-            } catch {
-                continue
-            }
-
-            let opened: OpenedDestinationFile
-            switch openResult {
-            case .missing, .nonRegular:
-                continue
-            case .regularFile(let file):
-                opened = file
-            }
-            defer { close(opened.fileDescriptor) }
-
-            try scanReceiptFile(fd: opened.fileDescriptor, into: &index)
-        }
-
-        return index
     }
 
     private func scanReceiptFile(
@@ -178,14 +170,10 @@ final class ArchiveReceiptHashLookup {
                 throw IngestRuntimeError(phase: .plan, message: "Ingest cancelled by user")
             }
 
-            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
-                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-                return read(fd, baseAddress, rawBuffer.count)
-            }
-            if bytesRead < 0 {
-                if errno == EINTR {
-                    continue
-                }
+            let bytesRead: Int
+            do {
+                bytesRead = try POSIXFileIO.readChunk(from: fd, into: &buffer)
+            } catch {
                 return
             }
             if bytesRead == 0 {

@@ -1060,6 +1060,71 @@ final class StagingCommitEngineTests: XCTestCase {
         XCTAssertEqual(cacheCalls, 1)
     }
 
+    func testCommitRejectsSymlinkedAndEscapedStagingPathsForSameAndCrossVolume() throws {
+        let externalRoot = tempRoot.deletingLastPathComponent()
+            .appendingPathComponent("fyluro-staging-escape-\(UUID().uuidString.lowercased())", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: externalRoot) }
+
+        let libraryRoot = tempRoot.appendingPathComponent("library", isDirectory: true)
+        let stagingDir = libraryRoot.appendingPathComponent("_ingest_staging/session-sec", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+        let bytes = Data("secret-staging-payload".utf8)
+        let outsideFile = externalRoot.appendingPathComponent("outside.jpg")
+        try bytes.write(to: outsideFile)
+
+        let symlinkStaging = stagingDir.appendingPathComponent("sym.jpg")
+        try FileManager.default.createSymbolicLink(atPath: symlinkStaging.path, withDestinationPath: outsideFile.path)
+
+        let plannedFinal = libraryRoot.appendingPathComponent("2026/202603/cam/Photos/sym.jpg").path
+        let symlinkJob = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/sym.jpg",
+            sourcePath: "/source/DCIM/100/sym.jpg",
+            stagingPath: symlinkStaging.path,
+            plannedFinalPath: plannedFinal,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+        let escapedJob = StagingCommitEngine.FileJob(
+            relativePath: "DCIM/100/outside.jpg",
+            sourcePath: "/source/DCIM/100/outside.jpg",
+            stagingPath: outsideFile.path,
+            plannedFinalPath: libraryRoot.appendingPathComponent("2026/202603/cam/Photos/outside.jpg").path,
+            bytesCopied: Int64(bytes.count),
+            sourceHashSHA256: sha256Hex(bytes)
+        )
+
+        for simulateXDev in [false, true] {
+            XCTAssertThrowsError(
+                try StagingCommitEngine(
+                    destinationRoot: libraryRoot,
+                    simulateCrossVolumeRename: simulateXDev
+                ).commit(files: [symlinkJob])
+            ) { error in
+                guard case StagingCommitEngine.EngineError.runFailed(_, _, let failure) = error else {
+                    return XCTFail("Expected runFailed, got \(error)")
+                }
+                XCTAssertTrue(failure.message.contains("symbolic link"), "Got: \(failure.message)")
+            }
+
+            XCTAssertThrowsError(
+                try StagingCommitEngine(
+                    destinationRoot: libraryRoot,
+                    simulateCrossVolumeRename: simulateXDev
+                ).commit(files: [escapedJob])
+            ) { error in
+                guard case StagingCommitEngine.EngineError.runFailed(_, _, let failure) = error else {
+                    return XCTFail("Expected runFailed, got \(error)")
+                }
+                XCTAssertTrue(failure.message.contains("outside library root"), "Got: \(failure.message)")
+            }
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plannedFinal))
+    }
+
     @discardableResult
     private func writeFile(path: String, bytes: Data) throws -> String {
         let fileURL = tempRoot.appendingPathComponent(path, isDirectory: false)

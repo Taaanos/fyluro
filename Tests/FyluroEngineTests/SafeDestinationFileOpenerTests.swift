@@ -263,4 +263,67 @@ final class SafeDestinationFileOpenerTests: XCTestCase {
         // Missing file unlink succeeds idempotently.
         XCTAssertNoThrow(try opener.unlinkFileNoFollow(named: "does-not-exist.tmp", in: dirFD))
     }
+
+    func testListDirectoryEntryNamesInspectKindAndRemoveDirectoryNoFollow() throws {
+        let opener = SafeDestinationFileOpener(destinationRoot: libraryRoot)
+        let dirFD = try opener.openOrCreateDirectory(atRelativeComponents: ["listing"])
+        defer { close(dirFD) }
+
+        let fileFD = try opener.createNewFileExclusive(named: "file.txt", in: dirFD)
+        close(fileFD)
+        let subFD = try opener.openOrCreateDirectory(atRelativeComponents: ["listing", "sub"])
+        close(subFD)
+        try FileManager.default.createSymbolicLink(
+            atPath: libraryRoot.appendingPathComponent("listing/link").path,
+            withDestinationPath: outsideRoot.path
+        )
+
+        let names = try opener.listDirectoryEntryNames(in: dirFD)
+        XCTAssertEqual(Set(names), Set(["file.txt", "sub", "link"]))
+        // Caller's directory descriptor must remain open after listing.
+        XCTAssertEqual(try opener.inspectDirectoryEntryKind(named: "file.txt", in: dirFD), .other)
+        XCTAssertEqual(try opener.inspectDirectoryEntryKind(named: "sub", in: dirFD), .directory)
+        XCTAssertEqual(try opener.inspectDirectoryEntryKind(named: "link", in: dirFD), .symlink)
+        XCTAssertEqual(try opener.inspectDirectoryEntryKind(named: "missing", in: dirFD), .missing)
+        XCTAssertNotNil(opener.descriptorModificationTimeInterval(for: dirFD))
+
+        // ignoreNotEmpty leaves non-empty directory in place; symlink directory is rejected.
+        let rootFD = try XCTUnwrap(opener.openDestinationRootDirectory(createIfMissing: false))
+        defer { close(rootFD) }
+        XCTAssertNoThrow(try opener.removeDirectoryNoFollow(named: "listing", in: rootFD, ignoreNotEmpty: true))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: libraryRoot.appendingPathComponent("listing").path))
+
+        XCTAssertThrowsError(try opener.removeDirectoryNoFollow(named: "link", in: dirFD)) { error in
+            guard case SafeDestinationFileOpenerError.symlinkNotAllowed = error else {
+                return XCTFail("Expected symlinkNotAllowed, got \(error)")
+            }
+        }
+        XCTAssertNoThrow(try opener.removeDirectoryNoFollow(named: "sub", in: dirFD))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: libraryRoot.appendingPathComponent("listing/sub").path))
+        XCTAssertNoThrow(try opener.removeDirectoryNoFollow(named: "sub", in: dirFD))
+    }
+
+    func testRenameFileExclusiveAllowingCrossVolumeRenamesAtomically() throws {
+        let opener = SafeDestinationFileOpener(destinationRoot: libraryRoot)
+        let srcDirFD = try opener.openOrCreateDirectory(atRelativeComponents: ["src"])
+        let dstDirFD = try opener.openOrCreateDirectory(atRelativeComponents: ["dst"])
+        defer {
+            close(srcDirFD)
+            close(dstDirFD)
+        }
+
+        let createdFD = try opener.createNewFileExclusive(named: "item.tmp", in: srcDirFD)
+        XCTAssertEqual(write(createdFD, "abc", 3), 3)
+        XCTAssertEqual(close(createdFD), 0)
+
+        let outcome = try opener.renameFileExclusiveAllowingCrossVolume(
+            from: "item.tmp",
+            in: srcDirFD,
+            to: "item.jpg",
+            in: dstDirFD
+        )
+        XCTAssertEqual(outcome, .renamed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: libraryRoot.appendingPathComponent("src/item.tmp").path))
+        XCTAssertEqual(try Data(contentsOf: libraryRoot.appendingPathComponent("dst/item.jpg")), Data("abc".utf8))
+    }
 }

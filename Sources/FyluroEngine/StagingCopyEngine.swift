@@ -1,4 +1,3 @@
-import CommonCrypto
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -26,22 +25,9 @@ struct StagingCopyEngine {
         }
     }
 
-    enum CacheControlOutcome: Equatable, Sendable {
-        case applied
-        case unsupported
-        case failed(errno: Int32)
-    }
-
-    enum VolumeSyncOutcome: Equatable, Sendable {
-        case fullSyncApplied
-        case fallbackFsyncApplied
-        case failed(errno: Int32)
-    }
-
-    enum FileSyncOutcome: Equatable, Sendable {
-        case applied
-        case failed(errno: Int32)
-    }
+    typealias CacheControlOutcome = POSIXCacheControl.Outcome
+    typealias VolumeSyncOutcome = POSIXFileSync.FullSyncOutcome
+    typealias FileSyncOutcome = POSIXFileSync.FileSyncOutcome
 
     struct FileDescriptorHooks {
         var disableStagingWriteCache: (Int32) -> CacheControlOutcome
@@ -51,67 +37,18 @@ struct StagingCopyEngine {
 
         static let system = FileDescriptorHooks(
             disableStagingWriteCache: { fd in
-                disableOSCache(fd)
+                POSIXCacheControl.disableOSCache(fd)
             },
             syncStagingVolume: { fd in
-                #if canImport(Darwin)
-                while true {
-                    if fcntl(fd, F_FULLFSYNC) == 0 {
-                        return .fullSyncApplied
-                    }
-                    let code = errno
-                    if code == EINTR {
-                        continue
-                    }
-                    if code != ENOTSUP && code != EINVAL && code != ENOTTY {
-                        return .failed(errno: code)
-                    }
-                    break
-                }
-                #endif
-                if let code = fsyncWithRetry(fd) {
-                    return .failed(errno: code)
-                }
-                return .fallbackFsyncApplied
+                POSIXFileSync.syncVolumeWithFullSyncFallback(fd)
             },
             syncStagedFile: { fd in
-                if let code = fsyncWithRetry(fd) {
-                    return .failed(errno: code)
-                }
-                return .applied
+                POSIXFileSync.syncFile(fd)
             },
             disableReadBackCache: { fd in
-                disableOSCache(fd)
+                POSIXCacheControl.disableOSCache(fd)
             }
         )
-
-        private static func disableOSCache(_ fd: Int32) -> CacheControlOutcome {
-            #if canImport(Darwin)
-            if fcntl(fd, F_NOCACHE, 1) == 0 {
-                return .applied
-            }
-            let code = errno
-            if code == ENOTSUP || code == EINVAL || code == ENOTTY {
-                return .unsupported
-            }
-            return .failed(errno: code)
-            #else
-            return .unsupported
-            #endif
-        }
-
-        private static func fsyncWithRetry(_ fd: Int32) -> Int32? {
-            while true {
-                if fsync(fd) == 0 {
-                    return nil
-                }
-                let code = errno
-                if code == EINTR {
-                    continue
-                }
-                return code
-            }
-        }
     }
 
     struct FileJob {
@@ -432,7 +369,7 @@ struct StagingCopyEngine {
                 try syncEarlierStagedFiles(stagedRecords: stagedRecords, hardwareTracker: hardwareTracker)
             }
         case .failed(let code):
-            let message = "Failed to flush staging volume to disk: \(errnoMessage(code))"
+            let message = "Failed to flush staging volume to disk: \(POSIXFileIO.errnoMessage(code))"
             throw makeFlushFailure(
                 record: lastRecord,
                 failedIndex: lastIndex,
@@ -472,7 +409,7 @@ struct StagingCopyEngine {
             case .applied:
                 continue
             case .failed(let code):
-                let message = "Failed to flush staged file to disk: \(errnoMessage(code))"
+                let message = "Failed to flush staged file to disk: \(POSIXFileIO.errnoMessage(code))"
                 throw makeFlushFailure(
                     record: record,
                     failedIndex: index,
@@ -748,12 +685,12 @@ struct StagingCopyEngine {
             case .failed(let code):
                 throw SingleFileError(failure: makeFailure(
                     phase: .copy,
-                    message: "Failed to disable staging write cache: \(errnoMessage(code))"
+                    message: "Failed to disable staging write cache: \(POSIXFileIO.errnoMessage(code))"
                 ))
             }
         }
 
-        var hasher = SHA256Hasher()
+        var hasher = StreamingSHA256Hasher()
         var bytesCopied: Int64 = 0
         var buffer = [UInt8](repeating: 0, count: configuration.chunkSize)
 
@@ -795,7 +732,7 @@ struct StagingCopyEngine {
             tempFD = -1
             throw SingleFileError(failure: makeFailure(
                 phase: .copy,
-                message: "Failed to close temporary staging file: \(lastErrnoMessage())"
+                message: "Failed to close temporary staging file: \(POSIXFileIO.lastErrnoMessage())"
             ))
         }
         tempFD = -1
@@ -919,10 +856,15 @@ struct StagingCopyEngine {
         job: FileJob,
         makeFailure: (IngestPhase, String, Int64?, Int64?, String?, String?, Int?, Int) -> FileFailure
     ) throws -> Int32 {
-        let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK
-        let fd = open(job.sourcePath, flags)
-        guard fd >= 0 else {
-            if errno == ELOOP {
+        do {
+            let opened = try SafeSourceFileOpener().openRegularFileForRead(
+                atPath: job.sourcePath,
+                expectedBytes: job.expectedBytes
+            )
+            return opened.fileDescriptor
+        } catch let openerError as SafeSourceFileOpenerError {
+            switch openerError {
+            case .symlinkNotAllowed:
                 throw SingleFileError(failure: makeFailure(
                     .copy,
                     "symlink_not_allowed: source path is a symbolic link",
@@ -933,71 +875,52 @@ struct StagingCopyEngine {
                     nil,
                     0
                 ))
+            case .openFailed(_, let code):
+                throw SingleFileError(failure: makeFailure(
+                    .copy,
+                    "Failed to open source file descriptor: \(POSIXFileIO.errnoMessage(code))",
+                    nil,
+                    nil,
+                    nil,
+                    nil,
+                    nil,
+                    0
+                ))
+            case .statFailed(_, let code):
+                throw SingleFileError(failure: makeFailure(
+                    .copy,
+                    "Failed to stat source file descriptor: \(POSIXFileIO.errnoMessage(code))",
+                    nil,
+                    nil,
+                    nil,
+                    nil,
+                    nil,
+                    0
+                ))
+            case .nonRegularFile:
+                throw SingleFileError(failure: makeFailure(
+                    .copy,
+                    "non_regular_source: source path is not a regular file",
+                    nil,
+                    nil,
+                    nil,
+                    nil,
+                    nil,
+                    0
+                ))
+            case .sizeMismatch(_, let expectedBytes, let actualBytes):
+                throw SingleFileError(failure: makeFailure(
+                    .copy,
+                    "Source bytes (\(actualBytes)) do not match expected bytes (\(expectedBytes))",
+                    expectedBytes,
+                    actualBytes,
+                    nil,
+                    nil,
+                    nil,
+                    0
+                ))
             }
-            throw SingleFileError(failure: makeFailure(
-                .copy,
-                "Failed to open source file descriptor: \(lastErrnoMessage())",
-                nil,
-                nil,
-                nil,
-                nil,
-                nil,
-                0
-            ))
         }
-
-        var attributes = stat()
-        guard fstat(fd, &attributes) == 0 else {
-            let message = lastErrnoMessage()
-            close(fd)
-            throw SingleFileError(failure: makeFailure(
-                .copy,
-                "Failed to stat source file descriptor: \(message)",
-                nil,
-                nil,
-                nil,
-                nil,
-                nil,
-                0
-            ))
-        }
-
-        guard (attributes.st_mode & S_IFMT) == S_IFREG else {
-            close(fd)
-            throw SingleFileError(failure: makeFailure(
-                .copy,
-                "non_regular_source: source path is not a regular file",
-                nil,
-                nil,
-                nil,
-                nil,
-                nil,
-                0
-            ))
-        }
-
-        // Clear O_NONBLOCK after verifying S_IFREG so subsequent reads block normally.
-        let currentFlags = fcntl(fd, F_GETFL)
-        if currentFlags >= 0, (currentFlags & O_NONBLOCK) != 0 {
-            _ = fcntl(fd, F_SETFL, currentFlags & ~O_NONBLOCK)
-        }
-
-        let sourceBytes = Int64(attributes.st_size)
-        guard sourceBytes == job.expectedBytes else {
-            close(fd)
-            throw SingleFileError(failure: makeFailure(
-                .copy,
-                "Source bytes (\(sourceBytes)) do not match expected bytes (\(job.expectedBytes))",
-                job.expectedBytes,
-                sourceBytes,
-                nil,
-                nil,
-                nil,
-                0
-            ))
-        }
-
-        return fd
     }
 
     private func readFromSourceFileDescriptor(
@@ -1005,22 +928,25 @@ struct StagingCopyEngine {
         into buffer: inout [UInt8],
         makeFailure: (IngestPhase, String, Int64?, Int64?, String?, String?, Int?, Int) -> FileFailure
     ) throws -> Int {
-        let bufferCount = buffer.count
-        while true {
-            let bytesRead: Int = buffer.withUnsafeMutableBytes { mutableBytes in
-                guard let baseAddress = mutableBytes.baseAddress else {
-                    return -1
-                }
-                return read(fd, baseAddress, bufferCount)
-            }
-
-            if bytesRead < 0 {
-                if errno == EINTR {
-                    continue
-                }
+        do {
+            return try POSIXFileIO.readChunk(from: fd, into: &buffer)
+        } catch let ioError as POSIXFileIOError {
+            switch ioError {
+            case .readFailed(let code), .writeFailed(let code):
                 throw SingleFileError(failure: makeFailure(
                     .copy,
-                    "Read failed: \(lastErrnoMessage())",
+                    "Read failed: \(POSIXFileIO.errnoMessage(code))",
+                    nil,
+                    nil,
+                    nil,
+                    nil,
+                    nil,
+                    0
+                ))
+            case .zeroBytesWritten:
+                throw SingleFileError(failure: makeFailure(
+                    .copy,
+                    "Read failed: zero bytes written",
                     nil,
                     nil,
                     nil,
@@ -1029,8 +955,6 @@ struct StagingCopyEngine {
                     0
                 ))
             }
-
-            return bytesRead
         }
     }
 
@@ -1040,21 +964,14 @@ struct StagingCopyEngine {
         count: Int,
         makeFailure: (IngestPhase, String, Int64?, Int64?, String?, String?, Int?, Int) -> FileFailure
     ) throws {
-        var written = 0
-        while written < count {
-            let writeCount = buffer.withUnsafeBytes { rawBytes in
-                guard let baseAddress = rawBytes.baseAddress else {
-                    return -1
-                }
-                return write(fd, baseAddress.advanced(by: written), count - written)
-            }
-            if writeCount < 0 {
-                if errno == EINTR {
-                    continue
-                }
+        do {
+            try POSIXFileIO.writeAll(to: fd, from: buffer, count: count)
+        } catch let ioError as POSIXFileIOError {
+            switch ioError {
+            case .writeFailed(let code), .readFailed(let code):
                 throw SingleFileError(failure: makeFailure(
                     .copy,
-                    "Write failed: \(lastErrnoMessage())",
+                    "Write failed: \(POSIXFileIO.errnoMessage(code))",
                     nil,
                     nil,
                     nil,
@@ -1062,8 +979,7 @@ struct StagingCopyEngine {
                     nil,
                     0
                 ))
-            }
-            if writeCount == 0 {
+            case .zeroBytesWritten:
                 throw SingleFileError(failure: makeFailure(
                     .copy,
                     "Write failed: zero bytes written",
@@ -1075,7 +991,6 @@ struct StagingCopyEngine {
                     0
                 ))
             }
-            written += writeCount
         }
     }
 
@@ -1161,7 +1076,7 @@ struct StagingCopyEngine {
                     stagingPath: job.stagingPath,
                     finalPath: job.finalPath,
                     phase: .verify,
-                    message: "Failed to disable read-back cache: \(errnoMessage(code))",
+                    message: "Failed to disable read-back cache: \(POSIXFileIO.errnoMessage(code))",
                     expectedBytes: nil,
                     actualBytes: nil,
                     expectedHashSHA256: nil,
@@ -1172,98 +1087,60 @@ struct StagingCopyEngine {
             }
         }
 
-        var hasher = SHA256Hasher()
-        var totalBytes: Int64 = 0
-        var buffer = [UInt8](repeating: 0, count: configuration.chunkSize)
-
-        while true {
-            if shouldCancel?() == true {
-                throw SingleFileError(failure: FileFailure(
-                    relativePath: job.relativePath,
-                    sourcePath: job.sourcePath,
-                    stagingPath: job.stagingPath,
-                    finalPath: job.finalPath,
-                    phase: .verify,
-                    message: "Ingest cancelled during verify",
-                    expectedBytes: nil,
-                    actualBytes: nil,
-                    expectedHashSHA256: nil,
-                    actualHashSHA256: nil,
-                    copyDurationMS: 0,
-                    verifyDurationMS: 0
-                ))
-            }
-
-            let bufferCount = buffer.count
-            let bytesRead: Int = buffer.withUnsafeMutableBytes { mutableBytes in
-                guard let baseAddress = mutableBytes.baseAddress else {
-                    return -1
+        do {
+            let hashed = try StreamingSHA256Hasher.hashFileDescriptor(
+                fd,
+                chunkSize: configuration.chunkSize,
+                shouldCancel: shouldCancel,
+                onCancelled: {
+                    SingleFileError(failure: FileFailure(
+                        relativePath: job.relativePath,
+                        sourcePath: job.sourcePath,
+                        stagingPath: job.stagingPath,
+                        finalPath: job.finalPath,
+                        phase: .verify,
+                        message: "Ingest cancelled during verify",
+                        expectedBytes: nil,
+                        actualBytes: nil,
+                        expectedHashSHA256: nil,
+                        actualHashSHA256: nil,
+                        copyDurationMS: 0,
+                        verifyDurationMS: 0
+                    ))
+                },
+                onChunkRead: { _, totalBytes in
+                    onVerifyProgress?(job, totalBytes)
                 }
-                return read(fd, baseAddress, bufferCount)
+            )
+            return (hashed.hash, hashed.bytesRead)
+        } catch let singleError as SingleFileError {
+            throw singleError
+        } catch let ioError as POSIXFileIOError {
+            let message: String
+            switch ioError {
+            case .readFailed(let code), .writeFailed(let code):
+                message = "Read-back read failed: \(POSIXFileIO.errnoMessage(code))"
+            case .zeroBytesWritten:
+                message = "Read-back read failed: zero bytes written"
             }
-            if bytesRead < 0 {
-                if errno == EINTR {
-                    continue
-                }
-                throw SingleFileError(failure: FileFailure(
-                    relativePath: job.relativePath,
-                    sourcePath: job.sourcePath,
-                    stagingPath: job.stagingPath,
-                    finalPath: job.finalPath,
-                    phase: .verify,
-                    message: "Read-back read failed: \(lastErrnoMessage())",
-                    expectedBytes: nil,
-                    actualBytes: nil,
-                    expectedHashSHA256: nil,
-                    actualHashSHA256: nil,
-                    copyDurationMS: 0,
-                    verifyDurationMS: 0
-                ))
-            }
-            if bytesRead == 0 {
-                break
-            }
-
-            hasher.update(bytes: buffer, count: bytesRead)
-            totalBytes += Int64(bytesRead)
-            onVerifyProgress?(job, totalBytes)
+            throw SingleFileError(failure: FileFailure(
+                relativePath: job.relativePath,
+                sourcePath: job.sourcePath,
+                stagingPath: job.stagingPath,
+                finalPath: job.finalPath,
+                phase: .verify,
+                message: message,
+                expectedBytes: nil,
+                actualBytes: nil,
+                expectedHashSHA256: nil,
+                actualHashSHA256: nil,
+                copyDurationMS: 0,
+                verifyDurationMS: 0
+            ))
         }
-
-        return (hasher.finalizeHex(), totalBytes)
     }
 }
 
 private struct SingleFileError: Error {
     let failure: StagingCopyEngine.FileFailure
-}
-
-private struct SHA256Hasher {
-    private var context = CC_SHA256_CTX()
-
-    init() {
-        CC_SHA256_Init(&context)
-    }
-
-    mutating func update(bytes: [UInt8], count: Int) {
-        bytes.withUnsafeBufferPointer { buffer in
-            guard let baseAddress = buffer.baseAddress else {
-                return
-            }
-            CC_SHA256_Update(&context, baseAddress, CC_LONG(count))
-        }
-    }
-
-    mutating func finalizeHex() -> String {
-        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        CC_SHA256_Final(&digest, &context)
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
-}
-
-private func lastErrnoMessage() -> String {
-    errnoMessage(errno)
-}
-
-private func errnoMessage(_ code: Int32) -> String {
-    String(cString: strerror(code))
 }

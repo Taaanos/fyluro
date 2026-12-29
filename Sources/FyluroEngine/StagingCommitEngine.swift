@@ -1,4 +1,3 @@
-import CommonCrypto
 import Foundation
 import FyluroCore
 #if canImport(Darwin)
@@ -113,38 +112,16 @@ struct StagingCommitEngine {
 
         static let system = CrossVolumeCopyHooks(
             disableWriteCache: { fd in
-                #if canImport(Darwin)
-                if fcntl(fd, F_NOCACHE, 1) == 0 {
-                    return 0
-                }
-                if errno == ENOTSUP || errno == EINVAL || errno == ENOTTY {
-                    return 0
-                }
-                return -1
-                #else
-                return 0
-                #endif
+                POSIXCacheControl.disableOSCacheAllowingUnsupported(fd)
             },
             readBytes: { fd, buffer, count in
-                read(fd, buffer, count)
+                POSIXFileIO.systemRead(fd, buffer, count)
             },
             writeBytes: { fd, buffer, count in
-                write(fd, buffer, count)
+                POSIXFileIO.systemWrite(fd, buffer, count)
             },
             syncFile: { fd, hardwareVerification in
-                #if canImport(Darwin)
-                if hardwareVerification {
-                    if fcntl(fd, F_FULLFSYNC) == 0 {
-                        return 0
-                    }
-                    if errno != ENOTSUP && errno != EINVAL && errno != ENOTTY {
-                        return -1
-                    }
-                }
-                #else
-                _ = hardwareVerification
-                #endif
-                return fsync(fd)
+                POSIXFileSync.syncAllowingFullSyncFallback(fd, fullSync: hardwareVerification)
             },
             closeFile: { fd in
                 close(fd)
@@ -246,8 +223,19 @@ struct StagingCommitEngine {
             )
         }
 
-        guard fileManager.fileExists(atPath: job.stagingPath) else {
-            throw SingleFileError(failure: makeFailure(message: "Staging file does not exist"))
+        do {
+            switch try fileOpener.inspectExistingEntry(atPath: job.stagingPath) {
+            case .missing:
+                throw SingleFileError(failure: makeFailure(message: "Staging file does not exist"))
+            case .nonRegular:
+                throw SingleFileError(failure: makeFailure(message: "Staging path is not a regular file"))
+            case .regularFile:
+                break
+            }
+        } catch let singleError as SingleFileError {
+            throw singleError
+        } catch {
+            throw SingleFileError(failure: makeFailure(message: error.localizedDescription))
         }
 
         var collisionAttempts = 0
@@ -356,11 +344,15 @@ struct StagingCommitEngine {
         )
 
         if job.plannedCollisionSuffix != nil {
-            try fileOpener.validateExistingDestinationPath(untruncatedBasePath)
-            if !job.skipDuplicateCheck,
-               fileManager.fileExists(atPath: untruncatedBasePath),
-               try isDuplicate(existingPath: untruncatedBasePath, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
-                return .duplicate(finalPath: untruncatedBasePath, collisionSuffix: nil)
+            switch try fileOpener.inspectExistingEntry(atPath: untruncatedBasePath) {
+            case .missing, .nonRegular:
+                break
+            case .regularFile(let identity):
+                if !job.skipDuplicateCheck,
+                   identity.sizeBytes == job.bytesCopied,
+                   try isDuplicate(existingPath: untruncatedBasePath, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
+                    return .duplicate(finalPath: untruncatedBasePath, collisionSuffix: nil)
+                }
             }
         }
 
@@ -368,28 +360,34 @@ struct StagingCommitEngine {
             for: job.plannedFinalPath,
             cache: &resolvedParentDirectoryCache
         )
-        try fileOpener.validateExistingDestinationPath(basePath)
-        if !fileManager.fileExists(atPath: basePath) {
+        switch try fileOpener.inspectExistingEntry(atPath: basePath) {
+        case .missing:
             return .commit(finalPath: basePath, collisionSuffix: job.plannedCollisionSuffix)
-        }
-
-        if !job.skipDuplicateCheck,
-           try isDuplicate(existingPath: basePath, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
-            return .duplicate(finalPath: basePath, collisionSuffix: job.plannedCollisionSuffix)
+        case .nonRegular:
+            break
+        case .regularFile(let identity):
+            if !job.skipDuplicateCheck,
+               identity.sizeBytes == job.bytesCopied,
+               try isDuplicate(existingPath: basePath, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
+                return .duplicate(finalPath: basePath, collisionSuffix: job.plannedCollisionSuffix)
+            }
         }
 
         let suffixBasePath = job.plannedCollisionSuffix != nil ? untruncatedBasePath : basePath
         var suffix = (job.plannedCollisionSuffix ?? 0) + 1
         while suffix <= configuration.maxCollisionSuffix {
             let candidate = normalizePath(pathByAppendingCollisionSuffix(basePath: suffixBasePath, suffix: suffix))
-            try fileOpener.validateExistingDestinationPath(candidate)
-            if !fileManager.fileExists(atPath: candidate) {
+            switch try fileOpener.inspectExistingEntry(atPath: candidate) {
+            case .missing:
                 return .commit(finalPath: candidate, collisionSuffix: suffix)
-            }
-
-            if !job.skipDuplicateCheck,
-               try isDuplicate(existingPath: candidate, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
-                return .duplicate(finalPath: candidate, collisionSuffix: suffix)
+            case .nonRegular:
+                break
+            case .regularFile(let identity):
+                if !job.skipDuplicateCheck,
+                   identity.sizeBytes == job.bytesCopied,
+                   try isDuplicate(existingPath: candidate, expectedBytes: job.bytesCopied, sourceHash: job.sourceHashSHA256) {
+                    return .duplicate(finalPath: candidate, collisionSuffix: suffix)
+                }
             }
 
             suffix += 1
@@ -455,138 +453,96 @@ struct StagingCommitEngine {
         destinationDirFD: Int32,
         destinationFilename: String
     ) throws -> MoveStrategy {
-        let stagingPath = job.stagingPath
-        if type(of: fileManager) != FileManager.self {
-            do {
-                try fileManager.moveItem(atPath: stagingPath, toPath: finalPath)
-                return .rename
-            } catch {
-                if isDestinationExistsError(error) {
-                    throw SafeDestinationFileOpenerError.destinationNowExists
-                }
-                if isCrossVolumeMoveError(error) {
-                    do {
-                        try fileManager.copyItem(atPath: stagingPath, toPath: finalPath)
-                        try fileManager.removeItem(atPath: stagingPath)
-                        return .copyThenRemove
-                    } catch {
-                        throw CommitEngineError.crossVolumeFallbackFailed(
-                            "Cross-volume copy/remove fallback failed: \(error.localizedDescription)"
-                        )
-                    }
-                }
+        guard let stagingParent = try fileOpener.openExistingParentDirectory(for: job.stagingPath) else {
+            throw CommitEngineError.moveFailed("Staging file does not exist")
+        }
+        defer { close(stagingParent.directoryFD) }
 
-                throw CommitEngineError.moveFailed("Failed to move staged file to final path: \(error.localizedDescription)")
-            }
+        switch try fileOpener.inspectEntry(named: stagingParent.filename, in: stagingParent.directoryFD) {
+        case .missing:
+            throw CommitEngineError.moveFailed("Staging file does not exist")
+        case .nonRegular:
+            throw CommitEngineError.moveFailed("Staging path is not a regular file")
+        case .regularFile:
+            break
         }
 
-        #if canImport(Darwin)
-        if !simulateCrossVolumeRename,
-           renameatx_np(AT_FDCWD, stagingPath, destinationDirFD, destinationFilename, UInt32(RENAME_EXCL)) == 0 {
-            return .rename
-        }
-        let renameErr = simulateCrossVolumeRename ? EXDEV : errno
-        if renameErr == EEXIST {
-            throw SafeDestinationFileOpenerError.destinationNowExists
-        }
-        if renameErr == EXDEV {
+        if simulateCrossVolumeRename {
             try copyAcrossVolumesNoFollow(
                 job: job,
+                stagingDirFD: stagingParent.directoryFD,
+                stagingFilename: stagingParent.filename,
                 destinationDirFD: destinationDirFD,
                 destinationFilename: destinationFilename
             )
             return .copyThenRemove
         }
-        if renameErr == ENOTSUP || renameErr == EINVAL {
-            try fileOpener.checkDestinationEntryAbsentOrFail(in: destinationDirFD, filename: destinationFilename)
-            if renameat(AT_FDCWD, stagingPath, destinationDirFD, destinationFilename) == 0 {
-                return .rename
-            }
-            let fallbackErr = errno
-            if fallbackErr == EEXIST {
-                throw SafeDestinationFileOpenerError.destinationNowExists
-            }
-            if fallbackErr == EXDEV {
-                try copyAcrossVolumesNoFollow(
-                    job: job,
-                    destinationDirFD: destinationDirFD,
-                    destinationFilename: destinationFilename
-                )
-                return .copyThenRemove
-            }
-            throw CommitEngineError.moveFailed(
-                "Failed to move staged file to final path: \(String(cString: strerror(fallbackErr)))"
-            )
-        }
-        throw CommitEngineError.moveFailed(
-            "Failed to move staged file to final path: \(String(cString: strerror(renameErr)))"
-        )
-        #else
-        try fileOpener.checkDestinationEntryAbsentOrFail(in: destinationDirFD, filename: destinationFilename)
-        if !simulateCrossVolumeRename,
-           renameat(AT_FDCWD, stagingPath, destinationDirFD, destinationFilename) == 0 {
+
+        switch try fileOpener.renameFileExclusiveAllowingCrossVolume(
+            from: stagingParent.filename,
+            in: stagingParent.directoryFD,
+            to: destinationFilename,
+            in: destinationDirFD
+        ) {
+        case .renamed:
             return .rename
-        }
-        let renameErr = simulateCrossVolumeRename ? EXDEV : errno
-        if renameErr == EEXIST {
-            throw SafeDestinationFileOpenerError.destinationNowExists
-        }
-        if renameErr == EXDEV {
+        case .crossVolume:
             try copyAcrossVolumesNoFollow(
                 job: job,
+                stagingDirFD: stagingParent.directoryFD,
+                stagingFilename: stagingParent.filename,
                 destinationDirFD: destinationDirFD,
                 destinationFilename: destinationFilename
             )
             return .copyThenRemove
         }
-        throw CommitEngineError.moveFailed(
-            "Failed to move staged file to final path: \(String(cString: strerror(renameErr)))"
-        )
-        #endif
     }
 
     private func copyAcrossVolumesNoFollow(
         job: FileJob,
+        stagingDirFD: Int32,
+        stagingFilename: String,
         destinationDirFD: Int32,
         destinationFilename: String
     ) throws {
-        let stagingPath = job.stagingPath
-        let sourceFD = open(stagingPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard sourceFD >= 0 else {
+        let stagingOpenResult = try fileOpener.openFileForRead(
+            named: stagingFilename,
+            in: stagingDirFD,
+            disableOSCache: false
+        )
+        let openedStaging: OpenedDestinationFile
+        switch stagingOpenResult {
+        case .missing:
             throw CommitEngineError.crossVolumeFallbackFailed(
-                "Cross-volume copy/remove fallback failed opening staging file: \(lastErrnoMessage())"
+                "Cross-volume copy/remove fallback failed opening staging file: missing file"
             )
-        }
-        defer { close(sourceFD) }
-
-        var sourceStat = stat()
-        guard fstat(sourceFD, &sourceStat) == 0, (sourceStat.st_mode & S_IFMT) == S_IFREG else {
+        case .nonRegular:
             throw CommitEngineError.crossVolumeFallbackFailed(
                 "Cross-volume copy/remove fallback failed: staging path is not a regular file"
             )
+        case .regularFile(let openedFile):
+            openedStaging = openedFile
         }
-        let expectedStagingBytes = Int64(sourceStat.st_size)
-        SafeDestinationFileOpener.clearNonBlockingFlag(on: sourceFD)
+        let sourceFD = openedStaging.fileDescriptor
+        defer { close(sourceFD) }
 
-        var destFD = openat(
-            destinationDirFD,
-            destinationFilename,
-            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
-            0o644
-        )
-        guard destFD >= 0 else {
-            let openErr = errno
-            if fileOpener.isSymbolicLink(destinationFilename, in: destinationDirFD) || openErr == ELOOP {
-                throw SafeDestinationFileOpenerError.symlinkNotAllowed(
-                    "Destination path is a symbolic link: \(destinationFilename)"
+        let expectedStagingBytes = openedStaging.identity.sizeBytes
+
+        var destFD: Int32
+        do {
+            destFD = try fileOpener.createNewFileExclusive(
+                named: destinationFilename,
+                in: destinationDirFD
+            )
+        } catch let openerError as SafeDestinationFileOpenerError {
+            switch openerError {
+            case .destinationNowExists, .symlinkNotAllowed:
+                throw openerError
+            case .outsideDestinationRoot(let message), .datalessFileNotAllowed(let message), .ioFailed(let message):
+                throw CommitEngineError.crossVolumeFallbackFailed(
+                    "Cross-volume copy/remove fallback failed creating destination file: \(message)"
                 )
             }
-            if openErr == EEXIST {
-                throw SafeDestinationFileOpenerError.destinationNowExists
-            }
-            throw CommitEngineError.crossVolumeFallbackFailed(
-                "Cross-volume copy/remove fallback failed creating destination file: \(String(cString: strerror(openErr)))"
-            )
         }
 
         // Remove the final file on any error before flush, close, and read-back verification pass (I-5, I-7).
@@ -596,62 +552,63 @@ struct StagingCommitEngine {
                 _ = crossVolumeCopyHooks.closeFile(destFD)
             }
             if !verifiedFinalFile {
-                _ = unlinkat(destinationDirFD, destinationFilename, 0)
+                try? fileOpener.unlinkFileNoFollow(named: destinationFilename, in: destinationDirFD)
             }
         }
 
         if configuration.hardwareVerification {
             if crossVolumeCopyHooks.disableWriteCache(destFD) != 0 {
                 throw CommitEngineError.crossVolumeFallbackFailed(
-                    "Cross-volume copy/remove fallback failed disabling write cache: \(lastErrnoMessage())"
+                    "Cross-volume copy/remove fallback failed disabling write cache: \(POSIXFileIO.lastErrnoMessage())"
                 )
             }
         }
 
-        var hasher = CommitSHA256Hasher()
+        var hasher = StreamingSHA256Hasher()
         var bytesCopied: Int64 = 0
         var buffer = [UInt8](repeating: 0, count: configuration.chunkSize)
         while true {
-            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
-                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-                return crossVolumeCopyHooks.readBytes(sourceFD, baseAddress, rawBuffer.count)
-            }
-            if bytesRead < 0 {
-                if errno == EINTR {
-                    continue
-                }
-                throw CommitEngineError.crossVolumeFallbackFailed(
-                    "Cross-volume copy/remove fallback read failed: \(lastErrnoMessage())"
+            let bytesRead: Int
+            do {
+                bytesRead = try POSIXFileIO.readChunk(
+                    from: sourceFD,
+                    into: &buffer,
+                    readFn: crossVolumeCopyHooks.readBytes
                 )
+            } catch let ioError as POSIXFileIOError {
+                switch ioError {
+                case .readFailed(let code), .writeFailed(let code):
+                    throw CommitEngineError.crossVolumeFallbackFailed(
+                        "Cross-volume copy/remove fallback read failed: \(POSIXFileIO.errnoMessage(code))"
+                    )
+                case .zeroBytesWritten:
+                    throw CommitEngineError.crossVolumeFallbackFailed(
+                        "Cross-volume copy/remove fallback read failed: zero bytes written"
+                    )
+                }
             }
             if bytesRead == 0 {
                 break
             }
 
-            var written = 0
-            while written < bytesRead {
-                let writeCount = buffer.withUnsafeBufferPointer { pointer -> Int in
-                    guard let baseAddress = pointer.baseAddress else { return -1 }
-                    return crossVolumeCopyHooks.writeBytes(
-                        destFD,
-                        UnsafeRawPointer(baseAddress.advanced(by: written)),
-                        bytesRead - written
-                    )
-                }
-                if writeCount < 0 {
-                    if errno == EINTR {
-                        continue
-                    }
+            do {
+                try POSIXFileIO.writeAll(
+                    to: destFD,
+                    from: buffer,
+                    count: bytesRead,
+                    writeFn: crossVolumeCopyHooks.writeBytes
+                )
+            } catch let ioError as POSIXFileIOError {
+                switch ioError {
+                case .writeFailed(let code), .readFailed(let code):
                     throw CommitEngineError.crossVolumeFallbackFailed(
-                        "Cross-volume copy/remove fallback write failed: \(lastErrnoMessage())"
+                        "Cross-volume copy/remove fallback write failed: \(POSIXFileIO.errnoMessage(code))"
                     )
-                }
-                if writeCount == 0 {
+                case .zeroBytesWritten:
                     throw CommitEngineError.crossVolumeFallbackFailed(
                         "Cross-volume copy/remove fallback write failed: zero bytes written"
                     )
                 }
-                written += writeCount
             }
 
             hasher.update(bytes: buffer, count: bytesRead)
@@ -677,7 +634,7 @@ struct StagingCommitEngine {
 
         if crossVolumeCopyHooks.syncFile(destFD, configuration.hardwareVerification) != 0 {
             throw CommitEngineError.crossVolumeFallbackFailed(
-                "Cross-volume copy/remove fallback flush failed: \(lastErrnoMessage())"
+                "Cross-volume copy/remove fallback flush failed: \(POSIXFileIO.lastErrnoMessage())"
             )
         }
 
@@ -686,7 +643,7 @@ struct StagingCommitEngine {
         destFD = -1
         if crossVolumeCopyHooks.closeFile(fdToClose) != 0 {
             throw CommitEngineError.crossVolumeFallbackFailed(
-                "Cross-volume copy/remove fallback close failed: \(lastErrnoMessage())"
+                "Cross-volume copy/remove fallback close failed: \(POSIXFileIO.lastErrnoMessage())"
             )
         }
 
@@ -718,9 +675,11 @@ struct StagingCommitEngine {
         }
 
         verifiedFinalFile = true
-        guard unlink(stagingPath) == 0 else {
+        do {
+            try fileOpener.unlinkFileNoFollow(named: stagingFilename, in: stagingDirFD)
+        } catch {
             throw CommitEngineError.crossVolumeFallbackFailed(
-                "Cross-volume copy/remove fallback failed removing staging file: \(lastErrnoMessage())"
+                "Cross-volume copy/remove fallback failed removing staging file: \(error.localizedDescription)"
             )
         }
     }
@@ -748,34 +707,16 @@ struct StagingCommitEngine {
     }
 
     private func hashFileSHA256(fd: Int32) throws -> (hash: String, bytesRead: Int64) {
-        var hasher = CommitSHA256Hasher()
-        var buffer = [UInt8](repeating: 0, count: configuration.chunkSize)
-        var totalBytesRead: Int64 = 0
-
-        while true {
-            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
-                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-                return read(fd, baseAddress, rawBuffer.count)
+        do {
+            return try StreamingSHA256Hasher.hashFileDescriptor(fd, chunkSize: configuration.chunkSize)
+        } catch let ioError as POSIXFileIOError {
+            switch ioError {
+            case .readFailed(let code), .writeFailed(let code):
+                throw CommitEngineError.hashFailed("Read failed while hashing: \(POSIXFileIO.errnoMessage(code))")
+            case .zeroBytesWritten:
+                throw CommitEngineError.hashFailed("Read failed while hashing: zero bytes written")
             }
-            if bytesRead < 0 {
-                if errno == EINTR {
-                    continue
-                }
-                throw CommitEngineError.hashFailed("Read failed while hashing: \(lastErrnoMessage())")
-            }
-            if bytesRead == 0 {
-                break
-            }
-
-            hasher.update(bytes: buffer, count: bytesRead)
-            totalBytesRead += Int64(bytesRead)
         }
-
-        return (hasher.finalizeHex(), totalBytesRead)
-    }
-
-    private func lastErrnoMessage() -> String {
-        String(cString: strerror(errno))
     }
 
     private func pathByAppendingCollisionSuffix(basePath: String, suffix: Int) -> String {
@@ -785,55 +726,10 @@ struct StagingCommitEngine {
     private func normalizePath(_ path: String) -> String {
         URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.path
     }
-
-    private func isCrossVolumeMoveError(_ error: Error) -> Bool {
-        containsErrorCode(error, domain: NSPOSIXErrorDomain, code: Int(EXDEV))
-    }
-
-    private func isDestinationExistsError(_ error: Error) -> Bool {
-        containsErrorCode(error, domain: NSCocoaErrorDomain, code: NSFileWriteFileExistsError)
-            || containsErrorCode(error, domain: NSPOSIXErrorDomain, code: Int(EEXIST))
-    }
-
-    private func containsErrorCode(_ error: Error, domain: String, code: Int) -> Bool {
-        let nsError = error as NSError
-        if nsError.domain == domain, nsError.code == code {
-            return true
-        }
-
-        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
-            return containsErrorCode(underlying, domain: domain, code: code)
-        }
-
-        return false
-    }
 }
 
 private struct SingleFileError: Error {
     let failure: StagingCommitEngine.FileFailure
-}
-
-private struct CommitSHA256Hasher {
-    private var context = CC_SHA256_CTX()
-
-    init() {
-        CC_SHA256_Init(&context)
-    }
-
-    mutating func update(bytes: [UInt8], count: Int) {
-        bytes.withUnsafeBufferPointer { buffer in
-            guard let baseAddress = buffer.baseAddress else {
-                return
-            }
-            CC_SHA256_Update(&context, baseAddress, CC_LONG(count))
-        }
-    }
-
-    mutating func finalizeHex() -> String {
-        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        CC_SHA256_Final(&digest, &context)
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
 }
 
 private enum CommitEngineError: LocalizedError {
