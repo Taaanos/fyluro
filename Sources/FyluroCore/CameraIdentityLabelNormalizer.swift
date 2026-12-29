@@ -64,41 +64,67 @@ public struct MapKnownModelCodeToProductNameRule: CameraModelLabelNormalizationR
 public struct StripIPhoneLensVariantSuffixRule: CameraModelLabelNormalizationRule {
     public let id: String = "strip-iphone-lens-variant-suffix"
 
+    private static let applePrefixRegex = try? NSRegularExpression(
+        pattern: #"^\s*apple\s+"#,
+        options: [.caseInsensitive]
+    )
+    private static let iphonePrefixRegex = try? NSRegularExpression(
+        pattern: #"^iphone\s"#,
+        options: [.caseInsensitive]
+    )
+    private static let lensSuffixRegex = try? NSRegularExpression(
+        pattern: #"\s+\d{2,3}mm$"#,
+        options: [.caseInsensitive]
+    )
+
     public init() {}
 
     public func apply(to model: String) -> String {
-        let withoutApplePrefix = model.replacingOccurrences(
-            of: #"^\s*apple\s+"#,
-            with: "",
-            options: [.regularExpression, .caseInsensitive]
-        )
+        let modelRange = NSRange(model.startIndex..., in: model)
+        let withoutApplePrefix = Self.applePrefixRegex?.stringByReplacingMatches(
+            in: model,
+            options: [],
+            range: modelRange,
+            withTemplate: ""
+        ) ?? model
 
-        guard withoutApplePrefix.range(
-            of: #"^iphone\s"#,
-            options: [.regularExpression, .caseInsensitive]
+        let strippedRange = NSRange(withoutApplePrefix.startIndex..., in: withoutApplePrefix)
+        guard Self.iphonePrefixRegex?.firstMatch(
+            in: withoutApplePrefix,
+            options: [],
+            range: strippedRange
         ) != nil else {
             return model
         }
 
-        return withoutApplePrefix.replacingOccurrences(
-            of: #"\s+\d{2,3}mm$"#,
-            with: "",
-            options: [.regularExpression, .caseInsensitive]
-        )
+        return Self.lensSuffixRegex?.stringByReplacingMatches(
+            in: withoutApplePrefix,
+            options: [],
+            range: strippedRange,
+            withTemplate: ""
+        ) ?? withoutApplePrefix
     }
 }
 
 public struct StripDJIManufacturerPrefixRule: CameraModelLabelNormalizationRule {
     public let id: String = "strip-dji-manufacturer-prefix"
 
+    private static let djiPrefixRegex = try? NSRegularExpression(
+        pattern: #"^\s*dji[\s_-]+(.+?)\s*$"#,
+        options: [.caseInsensitive]
+    )
+
     public init() {}
 
     public func apply(to model: String) -> String {
-        let stripped = model.replacingOccurrences(
-            of: #"^\s*dji[\s_-]+(.+?)\s*$"#,
-            with: "$1",
-            options: [.regularExpression, .caseInsensitive]
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelRange = NSRange(model.startIndex..., in: model)
+        let replaced = Self.djiPrefixRegex?.stringByReplacingMatches(
+            in: model,
+            options: [],
+            range: modelRange,
+            withTemplate: "$1"
+        ) ?? model
+        let stripped = replaced.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return stripped.isEmpty ? model : stripped
     }

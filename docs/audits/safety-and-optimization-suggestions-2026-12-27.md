@@ -1,6 +1,6 @@
 # Safety and Optimization Suggestions (2026-12-27)
 
-- **Status:** Partially fixed (`S-1`, `S-2`, `S-3`, `S-5`, `O-1`, `O-2`, `O-3`, `O-4` fixed; `S-6` partial; `S-4`, `O-5` open)
+- **Status:** Partially fixed (`S-1`, `S-2`, `S-3`, `S-5`, `O-1`, `O-2`, `O-3`, `O-4`, `O-5` fixed; `S-6` partial; `S-4` open)
 - **Date:** 2026-12-27
 - **Scope:** Static code review of `FyluroCore`, `FyluroEngine`, and `fyluroLauncher`
 
@@ -25,7 +25,7 @@
 | [O-2](#o-2-cache-open-directory-descriptors-in-stagingcommitengine) | Optimization | Cache open directory descriptors in `StagingCommitEngine` | `fixed` | `I-2`, `I-9`, `ROL-6` §7 | No |
 | [O-3](#o-3-reuse-io-buffers-and-preallocate-large-staging-files) | Optimization | Reuse I/O buffers and preallocate large staging files | `fixed` | `I-3`, `I-5`, `I-7`, `I-9`, `ROL-6` §1 | No |
 | [O-4](#o-4-make-source-scans-cancellable-per-file-ki-5) | Optimization | Make source scans cancellable per file (`KI-5`) | `fixed` | `I-1`, `I-6`, `I-7`, `ROL-6` §9 | Yes (updated) |
-| [O-5](#o-5-finish-remaining-low-risk-scan-and-ui-hot-path-wins) | Optimization | Finish remaining low-risk scan and UI hot-path wins | `unverified suggestion` | `performance-audit` docs | No (check first) |
+| [O-5](#o-5-finish-remaining-low-risk-scan-and-ui-hot-path-wins) | Optimization | Finish remaining low-risk scan and UI hot-path wins | `fixed` | `performance-audit` docs | No |
 
 ---
 
@@ -179,18 +179,40 @@
 
 ### O-5. Finish remaining low-risk scan and UI hot-path wins
 
-- **Status:** `unverified suggestion`
-- **Invariants / References:** [performance-audit-2026-07-16.md](performance-audit-2026-07-16.md) (Finding 3), [performance-audit-2026-07-16-part2.md](performance-audit-2026-07-16-part2.md) (Findings B, E, F, G)
+- **Status:** `fixed` (2026-12-29)
+- **Invariants / References:** `I-1`, `I-3`, `I-5`, `I-6`, `I-9`, `I-10`, [performance-audit-2026-07-16.md](performance-audit-2026-07-16.md) (Finding 3), [performance-audit-2026-07-16-part2.md](performance-audit-2026-07-16-part2.md) (Findings B, D, E, F, G, H)
 - **Files:**
   - [CameraIdentityLabelNormalizer.swift](../../Sources/FyluroCore/CameraIdentityLabelNormalizer.swift)
   - [SourceScanner.swift](../../Sources/FyluroCore/SourceScanner.swift)
+  - [SourceScannerModels.swift](../../Sources/FyluroCore/SourceScannerModels.swift)
+  - [SourceScannerMetadataResolver.swift](../../Sources/FyluroCore/SourceScannerMetadataResolver.swift)
+  - [AVFoundationVideoMetadataExtractor.swift](../../Sources/FyluroCore/AVFoundationVideoMetadataExtractor.swift)
+  - [VideoMetadataFallbackResolver.swift](../../Sources/FyluroCore/VideoMetadataFallbackResolver.swift)
+  - [VideoSidecarMetadataExtractor.swift](../../Sources/FyluroCore/VideoSidecarMetadataExtractor.swift)
   - [StagingCopyEngine.swift](../../Sources/FyluroEngine/StagingCopyEngine.swift)
+  - [PDFReceiptRenderingSupport.swift](../../Sources/FyluroEngine/PDFReceiptRenderingSupport.swift)
+  - [StructuredLogger.swift](../../Sources/fyluro/StructuredLogger.swift)
+  - [LauncherViewModel.swift](../../Sources/fyluroLauncher/LauncherViewModel.swift)
   - [LauncherViewModelReceiptPipeline.swift](../../Sources/fyluroLauncher/LauncherViewModelReceiptPipeline.swift)
-- **Observation:** Normalizer rules still compile regexes per call. `ScanSummary` repeats camera inference. Video sidecar fallback bypasses `siblingURLCache`. The copy loop calls `createDirectory` per file. The launcher re-joins `receiptPreviewLines` per line and republishes unchanged counters.
-- **Suggested direction:** Hoist regexes to `static let`, reuse scan assessment, and thread `siblingURLCache`. Deduplicate `createDirectory` calls, and gate or throttle launcher UI publishes.
-- **Verify before changing:**
-  - Confirm that each hot spot is still unaddressed when you start work.
-  - Benchmark before and after on realistic card batches.
+  - [LauncherViewModelIngest.swift](../../Sources/fyluroLauncher/LauncherViewModelIngest.swift)
+  - [CameraLabelerTests.swift](../../Tests/fyluroTests/CameraLabelerTests.swift)
+  - [SourceScannerTests.swift](../../Tests/fyluroTests/SourceScannerTests.swift)
+  - [StagingCopyEngineTests.swift](../../Tests/FyluroEngineTests/StagingCopyEngineTests.swift)
+  - [PDFReceiptExporterTests.swift](../../Tests/FyluroEngineTests/PDFReceiptExporterTests.swift)
+  - [LauncherImportPresentationTests.swift](../../Tests/fyluroLauncherTests/LauncherImportPresentationTests.swift)
+- **Resolution:**
+  - Hoisted `NSRegularExpression` patterns to `static let` constants in `StripIPhoneLensVariantSuffixRule` and `StripDJIManufacturerPrefixRule` (Finding B).
+  - Kept per-file `CameraInference` values in `SourceScanner.scan` and passed the sorted `CameraCardAssessment` into `ScanSummary` (Finding F).
+  - Added a defaulting `VideoMetadataExtracting.extract(from:fallbackMtime:siblingURLs:)` method and threaded `siblingURLCache` into `VideoSidecarMetadataExtractor` (Finding 3).
+  - Added a bounded, lease-counted `StagingDirectoryFDLeaseCache` scoped separately to Pass 1 (copy) and Pass 2 (verify) in `StagingCopyEngine` so Pass 2 re-validates directories with `O_NOFOLLOW` (`I-9`, Finding E).
+  - Removed unused `receiptPreviewText`, `receiptPreviewLines`, and `appendReceiptLine` from `fyluroLauncher`. Added `updateProgressCounters` and gated unchanged `@Published` writes (Finding G).
+  - Replaced per-line `ISO8601DateFormatter()` allocation with `Date().formatted(.iso8601)` in `StructuredLogger` (ST-5 Finding D).
+  - Added thread-safe `CTFont` memoization by `(size, weight)` in `PDFReceiptTextRenderer` (ST-5 Finding H).
+  - Note: Finding C (`isOpaqueModelCode`) and commit-side directory caching (`O-2`) were already fixed. ST-5 Finding 4 (`EmbeddedVideoMetadataTextParser`) remains parked.
+- **Measured impact (release `fyluro` CLI, 1,000 EXIF JPEGs across 2 folders + 20 MP4/XMP video sidecar clips with catalog mapping):**
+  - Before (2 runs): 6.02–6.03 s real (3.51–3.52 s sys), 290.4–290.7 MB max RSS, 281.5–281.8 MB peak footprint, 109.38–109.43B instructions retired, 23.95–24.03B cycles (`scan`: 5,243 ms, `plan`: 72 ms, `copy`: 2 ms, `verify`: 10 ms, `commit`: 163 ms, `finalize`: 17 ms).
+  - After (2 runs): 5.99–6.23 s real (3.43–3.44 s sys), 290.0–290.1 MB max RSS, 281.2–281.4 MB peak footprint, 107.48–107.55B instructions retired (-1.86B / -1.7%), 23.55–23.59B cycles (-0.40B / -1.7%) (`scan`: 5,307–5,334 ms, `plan`: 72 ms, `copy`: 1 ms, `verify`: 22–27 ms, `commit`: 165–166 ms, `finalize`: 18 ms).
+  - Unit tests prove 1 directory listing across multi-clip video sidecar fallback, bounded zero-leak parallel staging FD caching with symlink rejection, 0 `objectWillChange` notifications on unchanged launcher writes and receipt lines, and `CTFont` cache reuse.
 
 ---
 
@@ -199,4 +221,4 @@
 Verify each item against code, spec, and tests before you write any code.
 
 - **Remaining safety items:** `S-4` (`KI-3`, currently deferred in [bugs.md](../work/bugs.md)) and `S-6` post-rewrite Film Mode SHA-256 evaluation.
-- **Remaining optimization items:** `O-5` (normalizer regexes and remaining hot-path wins).
+- **Remaining optimization items:** None (`O-1` to `O-5` are all fixed; `ST-5` Finding 4 remains parked).

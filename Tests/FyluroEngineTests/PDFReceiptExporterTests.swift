@@ -848,4 +848,26 @@ final class PDFReceiptExporterTests: XCTestCase {
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outsideRoot.path), [])
     }
+
+    func testPDFReceiptTextRendererMemoizesFontsAndPreservesWidthMetrics() {
+        let renderer = PDFReceiptTextRenderer()
+        let style = PDFReceiptTextStyle(
+            fontSize: 11.5,
+            lineHeight: 15,
+            color: pdfReceiptRGB(26, 31, 42),
+            weight: .semibold
+        )
+        let firstFont = renderer.resolvedFont(size: style.fontSize, weight: style.weight)
+        let countAfterFirst = PDFReceiptTextRenderer.cachedFontCountForTesting()
+        let secondFont = renderer.resolvedFont(size: style.fontSize, weight: style.weight)
+        let countAfterSecond = PDFReceiptTextRenderer.cachedFontCountForTesting()
+
+        XCTAssertEqual(countAfterFirst, countAfterSecond)
+        XCTAssertTrue(firstFont === secondFont)
+
+        let firstWidth = renderer.singleLineWidth("2026/202611/ilce-7m4/Photos", style: style)
+        let secondWidth = renderer.singleLineWidth("2026/202611/ilce-7m4/Photos", style: style)
+        XCTAssertEqual(firstWidth, secondWidth)
+        XCTAssertGreaterThan(firstWidth, 0)
+    }
 }

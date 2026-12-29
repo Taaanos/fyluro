@@ -4,7 +4,7 @@ import Foundation
 import FyluroCore
 
 struct PDFReceiptTextStyle {
-    enum Weight {
+    enum Weight: Hashable {
         case regular
         case medium
         case semibold
@@ -121,7 +121,51 @@ struct PDFReceiptTextRenderer {
         return ceil(bounds.width)
     }
 
+    private struct FontCacheKey: Hashable {
+        let sizeBitPattern: UInt64
+        let weight: PDFReceiptTextStyle.Weight
+    }
+
+    // All access to `fonts` is serialized by `lock`, and `CTFont` instances are immutable and thread-safe.
+    private final class FontCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fonts: [FontCacheKey: CTFont] = [:]
+
+        func font(for key: FontCacheKey) -> CTFont? {
+            lock.lock()
+            defer { lock.unlock() }
+            return fonts[key]
+        }
+
+        func store(_ font: CTFont, for key: FontCacheKey) {
+            lock.lock()
+            fonts[key] = font
+            lock.unlock()
+        }
+
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return fonts.count
+        }
+    }
+
+    private static let fontCache = FontCache()
+
+    static func cachedFontCountForTesting() -> Int {
+        fontCache.count
+    }
+
+    func resolvedFont(size: CGFloat, weight: PDFReceiptTextStyle.Weight) -> CTFont {
+        font(size: size, weight: weight)
+    }
+
     private func font(size: CGFloat, weight: PDFReceiptTextStyle.Weight) -> CTFont {
+        let key = FontCacheKey(sizeBitPattern: UInt64(size.bitPattern), weight: weight)
+        if let cached = Self.fontCache.font(for: key) {
+            return cached
+        }
+
         let candidates: [String]
         switch weight {
         case .regular:
@@ -140,10 +184,13 @@ struct PDFReceiptTextRenderer {
             let font = CTFontCreateWithName(candidate as CFString, size, nil)
             let postScriptName = CTFontCopyPostScriptName(font) as String
             if postScriptName != ".LastResort" {
+                Self.fontCache.store(font, for: key)
                 return font
             }
         }
-        return CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        let fallback = CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        Self.fontCache.store(fallback, for: key)
+        return fallback
     }
 }
 

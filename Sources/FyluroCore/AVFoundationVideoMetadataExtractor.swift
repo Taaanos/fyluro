@@ -24,7 +24,7 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
 
     private let parser = VideoCreationDateParser()
     private let embeddedMetadataExtractor: @Sendable (URL, VideoCreationDateParser) -> VideoMetadataSnapshot
-    private let sidecarMetadataExtractor: @Sendable (URL, VideoCreationDateParser) -> VideoMetadataSnapshot
+    private let sidecarMetadataExtractor: @Sendable (URL, VideoCreationDateParser, [URL]?) -> VideoMetadataSnapshot
     private let embeddedFallbackMode: EmbeddedFallbackMode
     private let cameraIdentityResolver = CameraIdentityResolver()
     private static let embeddedFallbackSearchByteCount = 2 * 1024 * 1024
@@ -72,8 +72,8 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
 
     public init(embeddedFallbackMode: EmbeddedFallbackMode = .full) {
         self.embeddedFallbackMode = embeddedFallbackMode
-        self.sidecarMetadataExtractor = { fileURL, parser in
-            VideoSidecarMetadataExtractor().extract(for: fileURL, parser: parser)
+        self.sidecarMetadataExtractor = { fileURL, parser, siblingURLs in
+            VideoSidecarMetadataExtractor().extract(for: fileURL, parser: parser, siblingURLs: siblingURLs)
         }
         let textScanExtractor: @Sendable (URL, VideoCreationDateParser, Int) -> VideoMetadataSnapshot
         if embeddedFallbackMode == .full {
@@ -138,8 +138,8 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
 
     init(
         embeddedFallbackMode: EmbeddedFallbackMode = .full,
-        sidecarMetadataExtractor: @escaping @Sendable (URL, VideoCreationDateParser) -> VideoMetadataSnapshot = { fileURL, parser in
-            VideoSidecarMetadataExtractor().extract(for: fileURL, parser: parser)
+        sidecarMetadataExtractor: @escaping @Sendable (URL, VideoCreationDateParser, [URL]?) -> VideoMetadataSnapshot = { fileURL, parser, siblingURLs in
+            VideoSidecarMetadataExtractor().extract(for: fileURL, parser: parser, siblingURLs: siblingURLs)
         },
         embeddedMetadataExtractor: @escaping @Sendable (URL, VideoCreationDateParser) -> VideoMetadataSnapshot
     ) {
@@ -149,7 +149,11 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
     }
 
     public func extract(from fileURL: URL, fallbackMtime: Date) -> VideoMetadata {
-        let metadata = extractMetadata(from: fileURL)
+        extract(from: fileURL, fallbackMtime: fallbackMtime, siblingURLs: nil)
+    }
+
+    public func extract(from fileURL: URL, fallbackMtime: Date, siblingURLs: [URL]?) -> VideoMetadata {
+        let metadata = extractMetadata(from: fileURL, siblingURLs: siblingURLs)
         let identity = cameraIdentityResolver.resolveResolvedIdentity(
             make: metadata.cameraMake,
             makeSource: metadata.cameraMakeSource,
@@ -185,8 +189,16 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
         )
     }
 
-    func resolveSidecarFallbackIfNeeded(primary: VideoMetadataSnapshot, fileURL: URL) -> VideoMetadataSnapshot {
-        fallbackResolver().resolveSidecarFallbackIfNeeded(primary: primary, fileURL: fileURL)
+    func resolveSidecarFallbackIfNeeded(
+        primary: VideoMetadataSnapshot,
+        fileURL: URL,
+        siblingURLs: [URL]? = nil
+    ) -> VideoMetadataSnapshot {
+        fallbackResolver().resolveSidecarFallbackIfNeeded(
+            primary: primary,
+            fileURL: fileURL,
+            siblingURLs: siblingURLs
+        )
     }
 
     func resolveEmbeddedFallbackIfNeeded(primary: VideoMetadataSnapshot, fileURL: URL) -> VideoMetadataSnapshot {
@@ -210,7 +222,7 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
         )
     }
 
-    private func extractMetadata(from fileURL: URL) -> VideoMetadataSnapshot {
+    private func extractMetadata(from fileURL: URL, siblingURLs: [URL]?) -> VideoMetadataSnapshot {
         #if canImport(AVFoundation)
             let asset = AVURLAsset(url: fileURL)
             var captureDateTime: Date?
@@ -249,7 +261,11 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
                 cameraModelSelectionRule: "av_metadata_direct",
                 cameraSerialSelectionRule: "av_metadata_direct"
             )
-            let sidecarResolvedSnapshot = resolveSidecarFallbackIfNeeded(primary: primarySnapshot, fileURL: fileURL)
+            let sidecarResolvedSnapshot = resolveSidecarFallbackIfNeeded(
+                primary: primarySnapshot,
+                fileURL: fileURL,
+                siblingURLs: siblingURLs
+            )
             return resolveEmbeddedFallbackIfNeeded(primary: sidecarResolvedSnapshot, fileURL: fileURL)
         #else
             return resolveSidecarFallbackIfNeeded(
@@ -260,7 +276,8 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
                     cameraModel: nil,
                     cameraSerial: nil
                 ),
-                fileURL: fileURL
+                fileURL: fileURL,
+                siblingURLs: siblingURLs
             )
         #endif
     }

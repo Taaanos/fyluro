@@ -56,6 +56,7 @@ public struct SourceScanner {
         var audioBytes: Int64 = 0
         var filesInTypicalLocations = 0
         var cameraLabelCounts: [String: Int] = [:]
+        var cameraInferencesByPath: [String: CameraInference] = [:]
         var siblingURLCache: [String: [URL]] = [:]
         var filesChecked = 0
         var bytesChecked: Int64 = 0
@@ -205,12 +206,16 @@ public struct SourceScanner {
                     if let cachedSnapshot {
                         metadata = (cachedSnapshot.photoMetadata, cachedSnapshot.videoMetadata, cachedSnapshot.audioMetadata)
                     } else {
+                        let videoSiblings: [URL]? = mediaType == .video
+                            ? siblingURLs(forDirectory: resolvedURL.deletingLastPathComponent())
+                            : nil
                         metadata = metadataResolver.resolve(
                             mediaType: mediaType,
                             fileURL: resolvedURL,
                             relativePath: relativePath,
                             fallbackMtime: mtime,
-                            mode: mode
+                            mode: mode,
+                            siblingURLs: videoSiblings
                         )
                     }
                     let sidecars = try sidecarDiscovery.discover(
@@ -242,8 +247,9 @@ public struct SourceScanner {
                             forPath: candidate.absolutePath
                         )
                     }
-                    let cameraLabel = cameraLabeler.infer(for: candidate).cameraLabel
-                    cameraLabelCounts[cameraLabel, default: 0] += 1
+                    let cameraInference = cameraLabeler.infer(for: candidate)
+                    cameraInferencesByPath[candidate.absolutePath] = cameraInference
+                    cameraLabelCounts[cameraInference.cameraLabel, default: 0] += 1
 
                     switch mediaType {
                     case .photo:
@@ -296,6 +302,11 @@ public struct SourceScanner {
             return lhs.path < rhs.path
         }
 
+        let orderedInferences = candidates.map { candidate in
+            cameraInferencesByPath[candidate.absolutePath] ?? cameraLabeler.infer(for: candidate)
+        }
+        let cameraAssessment = CameraLabeler.assessment(from: orderedInferences)
+
         let summary = ScanSummary(
             candidates: candidates,
             photoCount: photoCount,
@@ -307,7 +318,8 @@ public struct SourceScanner {
             filesInTypicalLocations: filesInTypicalLocations,
             filesOutsideTypicalLocations: candidates.count - filesInTypicalLocations,
             errors: errors,
-            warnings: warnings
+            warnings: warnings,
+            cameraAssessment: cameraAssessment
         )
 
         if !progressState.alreadyEmitted(forFilesChecked: filesChecked) {

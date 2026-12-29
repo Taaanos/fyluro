@@ -182,4 +182,35 @@ final class CameraLabelerTests: XCTestCase {
 
         XCTAssertEqual(assessment.totalCandidates, 4)
     }
+
+    func testNormalizerRulesHandleIPhoneDJIAndEdgeCasesConsistently() {
+        let iphoneRule = StripIPhoneLensVariantSuffixRule()
+        XCTAssertEqual(iphoneRule.apply(to: "Apple iPhone 15 Pro 24mm"), "iPhone 15 Pro")
+        XCTAssertEqual(iphoneRule.apply(to: "  apple iphone 16 pro max 120mm"), "iphone 16 pro max")
+        XCTAssertEqual(iphoneRule.apply(to: "iPhone 15 Pro"), "iPhone 15 Pro")
+        XCTAssertEqual(iphoneRule.apply(to: "iPhone 14 13MM"), "iPhone 14")
+        XCTAssertEqual(iphoneRule.apply(to: "Apple MacBook Pro 16mm"), "Apple MacBook Pro 16mm")
+        XCTAssertEqual(iphoneRule.apply(to: "Sony ILCE-7M4 24mm"), "Sony ILCE-7M4 24mm")
+        XCTAssertEqual(iphoneRule.apply(to: "   "), "   ")
+
+        let djiRule = StripDJIManufacturerPrefixRule()
+        XCTAssertEqual(djiRule.apply(to: "DJI Osmo Pocket 3"), "Osmo Pocket 3")
+        XCTAssertEqual(djiRule.apply(to: "  dji_mini_4_pro  "), "mini_4_pro")
+        XCTAssertEqual(djiRule.apply(to: "DJI-Mavic 3 Pro"), "Mavic 3 Pro")
+        XCTAssertEqual(djiRule.apply(to: "DJI "), "DJI")
+        XCTAssertEqual(djiRule.apply(to: "Sony FX3"), "Sony FX3")
+        XCTAssertEqual(djiRule.apply(to: "   "), "   ")
+
+        // Verify repeated calls remain identical (hoisted regexes carry no mutable state).
+        for _ in 0..<10 {
+            XCTAssertEqual(iphoneRule.apply(to: "Apple iPhone 15 Pro 24mm"), "iPhone 15 Pro")
+            XCTAssertEqual(djiRule.apply(to: "DJI Osmo Action 4"), "Osmo Action 4")
+        }
+    }
+
+    func testISO8601FormattedOutputMatchesISO8601DateFormatter() {
+        let sample = Date(timeIntervalSince1970: 1_700_000_000)
+        let formatter = ISO8601DateFormatter()
+        XCTAssertEqual(sample.formatted(.iso8601), formatter.string(from: sample))
+    }
 }

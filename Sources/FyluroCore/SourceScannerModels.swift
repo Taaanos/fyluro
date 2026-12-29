@@ -77,6 +77,13 @@ public protocol PhotoMetadataExtracting {
 
 public protocol VideoMetadataExtracting {
     func extract(from fileURL: URL, fallbackMtime: Date) -> VideoMetadata
+    func extract(from fileURL: URL, fallbackMtime: Date, siblingURLs: [URL]?) -> VideoMetadata
+}
+
+public extension VideoMetadataExtracting {
+    func extract(from fileURL: URL, fallbackMtime: Date, siblingURLs: [URL]?) -> VideoMetadata {
+        extract(from: fileURL, fallbackMtime: fallbackMtime)
+    }
 }
 
 public protocol AudioMetadataExtracting {

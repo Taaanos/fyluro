@@ -12,19 +12,22 @@ struct StagingCopyEngine {
         let maxParallelCopies: Int
         let chunkSize: Int
         let preallocateThresholdBytes: Int64
+        let directoryCacheCapacity: Int
 
         init(
             verifyAfterCopy: Bool = true,
             hardwareVerification: Bool = true,
             maxParallelCopies: Int = 1,
             chunkSize: Int = 1_048_576,
-            preallocateThresholdBytes: Int64 = 4 * 1_048_576
+            preallocateThresholdBytes: Int64 = 4 * 1_048_576,
+            directoryCacheCapacity: Int = 16
         ) {
             self.verifyAfterCopy = verifyAfterCopy
             self.hardwareVerification = hardwareVerification
             self.maxParallelCopies = maxParallelCopies
             self.chunkSize = chunkSize
             self.preallocateThresholdBytes = preallocateThresholdBytes
+            self.directoryCacheCapacity = directoryCacheCapacity
         }
     }
 
@@ -291,6 +294,8 @@ struct StagingCopyEngine {
         queue.qualityOfService = .utility
 
         let lock = NSLock()
+        let directoryCache = StagingDirectoryFDLeaseCache(capacity: configuration.directoryCacheCapacity)
+        defer { directoryCache.closeAll() }
         var firstFailure: FileFailure?
         var stagedByIndex: [Int: StagedCopyRecord] = [:]
 
@@ -309,7 +314,8 @@ struct StagingCopyEngine {
                     let record = try copySingleFileToStaging(
                         file,
                         hardwareTracker: hardwareTracker,
-                        bufferPool: bufferPool
+                        bufferPool: bufferPool,
+                        directoryCache: directoryCache
                     )
                     lock.lock()
                     stagedByIndex[index] = record
@@ -550,6 +556,9 @@ struct StagingCopyEngine {
         queue.qualityOfService = .utility
 
         let lock = NSLock()
+        // Fresh cache per pass so Pass 2 re-validates staging directories with O_NOFOLLOW (I-9).
+        let directoryCache = StagingDirectoryFDLeaseCache(capacity: configuration.directoryCacheCapacity)
+        defer { directoryCache.closeAll() }
         var firstFailure: FileFailure?
         var failedIndex: Int?
         var verifiedByIndex: [Int: FileResult] = [:]
@@ -567,7 +576,8 @@ struct StagingCopyEngine {
                     let result = try verifySingleStagedFile(
                         record,
                         hardwareTracker: hardwareTracker,
-                        bufferPool: bufferPool
+                        bufferPool: bufferPool,
+                        directoryCache: directoryCache
                     )
                     lock.lock()
                     let recordVerified = firstFailure == nil
@@ -633,7 +643,8 @@ struct StagingCopyEngine {
     private func copySingleFileToStaging(
         _ job: FileJob,
         hardwareTracker: HardwareVerificationTracker,
-        bufferPool: ReusableIOBufferPool
+        bufferPool: ReusableIOBufferPool,
+        directoryCache: StagingDirectoryFDLeaseCache
     ) throws -> StagedCopyRecord {
         func elapsedMilliseconds(since start: Date) -> Int {
             Int((Date().timeIntervalSince(start) * 1_000).rounded())
@@ -681,9 +692,143 @@ struct StagingCopyEngine {
             ))
         }
 
-        let parentDir: (directoryFD: Int32, filename: String)
+        let directoryComponents: [String]
+        let filename: String
         do {
-            parentDir = try fileOpener.openOrCreateDestinationDirectory(for: job.stagingPath)
+            (directoryComponents, filename) = try fileOpener.relativePathComponents(for: job.stagingPath)
+        } catch {
+            throw SingleFileError(failure: makeFailure(
+                phase: .copy,
+                message: error.localizedDescription
+            ))
+        }
+
+        let sourceHash: String
+        let bytesCopied: Int64
+        do {
+            (sourceHash, bytesCopied) = try directoryCache.withOrCreateDirectoryFD(
+                at: directoryComponents,
+                using: fileOpener
+            ) { directoryFD in
+                try fileOpener.checkDestinationEntryAbsentOrFail(in: directoryFD, filename: filename)
+
+                let sourceFD = try openValidatedSourceFileDescriptor(job: job, makeFailure: makeFailure)
+                defer {
+                    close(sourceFD)
+                }
+
+                var tempFD: Int32
+                do {
+                    tempFD = try fileOpener.createNewFileExclusive(named: tempName, in: directoryFD)
+                } catch {
+                    throw SingleFileError(failure: makeFailure(
+                        phase: .copy,
+                        message: "Failed to create temporary staging file: \(error.localizedDescription)"
+                    ))
+                }
+                var tempUnrenamed = true
+                defer {
+                    if tempFD >= 0 {
+                        close(tempFD)
+                    }
+                    if tempUnrenamed {
+                        try? fileOpener.unlinkFileNoFollow(named: tempName, in: directoryFD)
+                    }
+                }
+
+                if configuration.hardwareVerification {
+                    switch fileDescriptorHooks.disableStagingWriteCache(tempFD) {
+                    case .applied:
+                        break
+                    case .unsupported:
+                        hardwareTracker.record(.writeNoCacheUnsupported)
+                    case .failed(let code):
+                        throw SingleFileError(failure: makeFailure(
+                            phase: .copy,
+                            message: "Failed to disable staging write cache: \(POSIXFileIO.errnoMessage(code))"
+                        ))
+                    }
+                }
+
+                if configuration.preallocateThresholdBytes > 0 && job.expectedBytes >= configuration.preallocateThresholdBytes {
+                    // Best-effort preallocation reduces fragmentation on large files without failing unsupported volumes.
+                    _ = fileDescriptorHooks.preallocateStagingFile(tempFD, job.expectedBytes)
+                }
+
+                var hasher = StreamingSHA256Hasher()
+                var totalCopied: Int64 = 0
+
+                try bufferPool.withBuffer { buffer in
+                    while true {
+                        if shouldCancel?() == true {
+                            throw SingleFileError(failure: makeFailure(
+                                phase: .copy,
+                                message: "Ingest cancelled during copy"
+                            ))
+                        }
+
+                        let bytesRead = try readFromSourceFileDescriptor(sourceFD, into: &buffer, makeFailure: makeFailure)
+                        if bytesRead == 0 {
+                            break
+                        }
+
+                        try writeToStagingFileDescriptor(
+                            tempFD,
+                            from: buffer,
+                            count: bytesRead,
+                            makeFailure: makeFailure
+                        )
+
+                        hasher.update(bytes: buffer, count: bytesRead)
+                        totalCopied += Int64(bytesRead)
+                        onProgress?(job, totalCopied)
+                    }
+                }
+
+                if totalCopied != job.expectedBytes {
+                    throw SingleFileError(failure: makeFailure(
+                        phase: .copy,
+                        message: "Copied bytes (\(totalCopied)) do not match expected bytes (\(job.expectedBytes))",
+                        expectedBytes: job.expectedBytes,
+                        actualBytes: totalCopied
+                    ))
+                }
+
+                if close(tempFD) != 0 {
+                    tempFD = -1
+                    throw SingleFileError(failure: makeFailure(
+                        phase: .copy,
+                        message: "Failed to close temporary staging file: \(POSIXFileIO.lastErrnoMessage())"
+                    ))
+                }
+                tempFD = -1
+
+                let digest = hasher.finalizeHex()
+
+                do {
+                    try fileOpener.renameFileExclusive(
+                        from: tempName,
+                        in: directoryFD,
+                        to: filename,
+                        in: directoryFD
+                    )
+                    tempUnrenamed = false
+                } catch SafeDestinationFileOpenerError.destinationNowExists {
+                    throw SingleFileError(failure: makeFailure(
+                        phase: .copy,
+                        message: "Staging destination already exists"
+                    ))
+                } catch {
+                    throw SingleFileError(failure: makeFailure(
+                        phase: .copy,
+                        message: "Failed to atomically rename temporary staging file: \(error.localizedDescription)"
+                    ))
+                }
+
+                return (digest, totalCopied)
+            }
+        } catch let singleError as SingleFileError {
+            throw singleError
         } catch SafeDestinationFileOpenerError.destinationNowExists {
             throw SingleFileError(failure: makeFailure(
                 phase: .copy,
@@ -693,122 +838,6 @@ struct StagingCopyEngine {
             throw SingleFileError(failure: makeFailure(
                 phase: .copy,
                 message: error.localizedDescription
-            ))
-        }
-        defer {
-            close(parentDir.directoryFD)
-        }
-
-        let sourceFD = try openValidatedSourceFileDescriptor(job: job, makeFailure: makeFailure)
-        defer {
-            close(sourceFD)
-        }
-
-        var tempFD: Int32
-        do {
-            tempFD = try fileOpener.createNewFileExclusive(named: tempName, in: parentDir.directoryFD)
-        } catch {
-            throw SingleFileError(failure: makeFailure(
-                phase: .copy,
-                message: "Failed to create temporary staging file: \(error.localizedDescription)"
-            ))
-        }
-        var tempUnrenamed = true
-        defer {
-            if tempFD >= 0 {
-                close(tempFD)
-            }
-            if tempUnrenamed {
-                try? fileOpener.unlinkFileNoFollow(named: tempName, in: parentDir.directoryFD)
-            }
-        }
-
-        if configuration.hardwareVerification {
-            switch fileDescriptorHooks.disableStagingWriteCache(tempFD) {
-            case .applied:
-                break
-            case .unsupported:
-                hardwareTracker.record(.writeNoCacheUnsupported)
-            case .failed(let code):
-                throw SingleFileError(failure: makeFailure(
-                    phase: .copy,
-                    message: "Failed to disable staging write cache: \(POSIXFileIO.errnoMessage(code))"
-                ))
-            }
-        }
-
-        if configuration.preallocateThresholdBytes > 0 && job.expectedBytes >= configuration.preallocateThresholdBytes {
-            // Best-effort preallocation reduces fragmentation on large files without failing unsupported volumes.
-            _ = fileDescriptorHooks.preallocateStagingFile(tempFD, job.expectedBytes)
-        }
-
-        var hasher = StreamingSHA256Hasher()
-        var bytesCopied: Int64 = 0
-
-        try bufferPool.withBuffer { buffer in
-            while true {
-                if shouldCancel?() == true {
-                    throw SingleFileError(failure: makeFailure(
-                        phase: .copy,
-                        message: "Ingest cancelled during copy"
-                    ))
-                }
-
-                let bytesRead = try readFromSourceFileDescriptor(sourceFD, into: &buffer, makeFailure: makeFailure)
-                if bytesRead == 0 {
-                    break
-                }
-
-                try writeToStagingFileDescriptor(
-                    tempFD,
-                    from: buffer,
-                    count: bytesRead,
-                    makeFailure: makeFailure
-                )
-
-                hasher.update(bytes: buffer, count: bytesRead)
-                bytesCopied += Int64(bytesRead)
-                onProgress?(job, bytesCopied)
-            }
-        }
-
-        if bytesCopied != job.expectedBytes {
-            throw SingleFileError(failure: makeFailure(
-                phase: .copy,
-                message: "Copied bytes (\(bytesCopied)) do not match expected bytes (\(job.expectedBytes))",
-                expectedBytes: job.expectedBytes,
-                actualBytes: bytesCopied
-            ))
-        }
-
-        if close(tempFD) != 0 {
-            tempFD = -1
-            throw SingleFileError(failure: makeFailure(
-                phase: .copy,
-                message: "Failed to close temporary staging file: \(POSIXFileIO.lastErrnoMessage())"
-            ))
-        }
-        tempFD = -1
-
-        let sourceHash = hasher.finalizeHex()
-
-        do {
-            try fileOpener.renameFileExclusive(
-                from: tempName,
-                in: parentDir.directoryFD,
-                to: parentDir.filename,
-                in: parentDir.directoryFD
-            )
-            tempUnrenamed = false
-        } catch SafeDestinationFileOpenerError.destinationNowExists {
-            throw SingleFileError(failure: makeFailure(
-                phase: .copy,
-                message: "Staging destination already exists"
-            ))
-        } catch {
-            throw SingleFileError(failure: makeFailure(
-                phase: .copy,
-                message: "Failed to atomically rename temporary staging file: \(error.localizedDescription)"
             ))
         }
 
@@ -823,7 +852,8 @@ struct StagingCopyEngine {
     private func verifySingleStagedFile(
         _ record: StagedCopyRecord,
         hardwareTracker: HardwareVerificationTracker,
-        bufferPool: ReusableIOBufferPool
+        bufferPool: ReusableIOBufferPool,
+        directoryCache: StagingDirectoryFDLeaseCache
     ) throws -> FileResult {
         func elapsedMilliseconds(since start: Date) -> Int {
             Int((Date().timeIntervalSince(start) * 1_000).rounded())
@@ -866,7 +896,8 @@ struct StagingCopyEngine {
                 path: job.stagingPath,
                 job: job,
                 hardwareTracker: hardwareTracker,
-                bufferPool: bufferPool
+                bufferPool: bufferPool,
+                directoryCache: directoryCache
             )
         } catch let verificationError as SingleFileError {
             let failure = verificationError.failure
@@ -1057,14 +1088,25 @@ struct StagingCopyEngine {
         path: String,
         job: FileJob,
         hardwareTracker: HardwareVerificationTracker,
-        bufferPool: ReusableIOBufferPool
+        bufferPool: ReusableIOBufferPool,
+        directoryCache: StagingDirectoryFDLeaseCache
     ) throws -> (hash: String, bytes: Int64) {
         let openResult: ExistingFileOpenResult
         do {
-            openResult = try fileOpener.openExistingFileForRead(
-                atPath: path,
-                disableOSCache: false
-            )
+            let (directoryComponents, filename) = try fileOpener.relativePathComponents(for: path)
+            openResult = try directoryCache.withExistingDirectoryFD(
+                at: directoryComponents,
+                using: fileOpener
+            ) { directoryFD in
+                guard let directoryFD else {
+                    return .missing
+                }
+                return try fileOpener.openFileForRead(
+                    named: filename,
+                    in: directoryFD,
+                    disableOSCache: false
+                )
+            }
         } catch {
             throw SingleFileError(failure: FileFailure(
                 relativePath: job.relativePath,
@@ -1205,4 +1247,205 @@ struct StagingCopyEngine {
 
 private struct SingleFileError: Error {
     let failure: StagingCopyEngine.FileFailure
+}
+
+/// Thread-safe bounded LRU cache of open staging directory descriptors with
+/// lease counting. All mutable state is guarded by `lock`, and retired
+/// descriptors stay open until their last in-flight lease completes so
+/// concurrent copy/verify workers never observe a closed descriptor.
+final class StagingDirectoryFDLeaseCache: @unchecked Sendable {
+    private final class Lease {
+        let fd: Int32
+        var inFlightCount: Int
+        var retired = false
+
+        init(fd: Int32, inFlightCount: Int) {
+            self.fd = fd
+            self.inFlightCount = inFlightCount
+        }
+    }
+
+    let capacity: Int
+    private let lock = NSLock()
+    private var entries: [[String]: Lease] = [:]
+    private var recencyOrder: [[String]] = []
+
+    init(capacity: Int) {
+        self.capacity = max(0, capacity)
+    }
+
+    deinit {
+        closeAll()
+    }
+
+    var openDescriptorCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.count
+    }
+
+    func withOrCreateDirectoryFD<T>(
+        at components: [String],
+        using fileOpener: SafeDestinationFileOpener,
+        _ body: (Int32) throws -> T
+    ) throws -> T {
+        if capacity == 0 {
+            let fd = try fileOpener.openOrCreateDirectory(atRelativeComponents: components)
+            defer { close(fd) }
+            return try body(fd)
+        }
+
+        let lease = try acquire(at: components) {
+            try fileOpener.openOrCreateDirectory(atRelativeComponents: components)
+        }
+        defer { release(lease) }
+        return try body(lease.fd)
+    }
+
+    func withExistingDirectoryFD<T>(
+        at components: [String],
+        using fileOpener: SafeDestinationFileOpener,
+        _ body: (Int32?) throws -> T
+    ) throws -> T {
+        if capacity == 0 {
+            let fd = try fileOpener.openExistingDirectory(atRelativeComponents: components)
+            defer {
+                if let fd {
+                    close(fd)
+                }
+            }
+            return try body(fd)
+        }
+
+        guard let lease = try acquireOptional(at: components, open: {
+            try fileOpener.openExistingDirectory(atRelativeComponents: components)
+        }) else {
+            return try body(nil)
+        }
+        defer { release(lease) }
+        return try body(lease.fd)
+    }
+
+    func closeAll() {
+        let descriptorsToClose: [Int32]
+        lock.lock()
+        var pendingClose: [Int32] = []
+        for lease in entries.values {
+            lease.retired = true
+            if lease.inFlightCount == 0 {
+                pendingClose.append(lease.fd)
+            }
+        }
+        entries.removeAll()
+        recencyOrder.removeAll()
+        descriptorsToClose = pendingClose
+        lock.unlock()
+
+        for fd in descriptorsToClose {
+            close(fd)
+        }
+    }
+
+    private func acquire(
+        at components: [String],
+        open: () throws -> Int32
+    ) throws -> Lease {
+        var evictedToClose: [Int32] = []
+        let acquired: Lease
+
+        lock.lock()
+        if let existing = entries[components] {
+            markMostRecentlyUsed(components)
+            existing.inFlightCount += 1
+            acquired = existing
+        } else {
+            let fd: Int32
+            do {
+                fd = try open()
+            } catch {
+                lock.unlock()
+                throw error
+            }
+            let lease = Lease(fd: fd, inFlightCount: 1)
+            evictedToClose = store(lease, for: components)
+            acquired = lease
+        }
+        lock.unlock()
+
+        for fd in evictedToClose {
+            close(fd)
+        }
+        return acquired
+    }
+
+    private func acquireOptional(
+        at components: [String],
+        open: () throws -> Int32?
+    ) throws -> Lease? {
+        var evictedToClose: [Int32] = []
+        let acquired: Lease?
+
+        lock.lock()
+        if let existing = entries[components] {
+            markMostRecentlyUsed(components)
+            existing.inFlightCount += 1
+            acquired = existing
+        } else {
+            let maybeFD: Int32?
+            do {
+                maybeFD = try open()
+            } catch {
+                lock.unlock()
+                throw error
+            }
+            if let fd = maybeFD {
+                let lease = Lease(fd: fd, inFlightCount: 1)
+                evictedToClose = store(lease, for: components)
+                acquired = lease
+            } else {
+                acquired = nil
+            }
+        }
+        lock.unlock()
+
+        for fd in evictedToClose {
+            close(fd)
+        }
+        return acquired
+    }
+
+    private func release(_ lease: Lease) {
+        let shouldClose: Bool
+        lock.lock()
+        lease.inFlightCount -= 1
+        shouldClose = lease.retired && lease.inFlightCount == 0
+        lock.unlock()
+
+        if shouldClose {
+            close(lease.fd)
+        }
+    }
+
+    private func store(_ lease: Lease, for components: [String]) -> [Int32] {
+        var evictedToClose: [Int32] = []
+        while recencyOrder.count >= capacity {
+            let evictedKey = recencyOrder.removeFirst()
+            if let evicted = entries.removeValue(forKey: evictedKey) {
+                evicted.retired = true
+                if evicted.inFlightCount == 0 {
+                    evictedToClose.append(evicted.fd)
+                }
+            }
+        }
+        entries[components] = lease
+        recencyOrder.append(components)
+        return evictedToClose
+    }
+
+    private func markMostRecentlyUsed(_ components: [String]) {
+        if let index = recencyOrder.firstIndex(of: components) {
+            recencyOrder.remove(at: index)
+        }
+        recencyOrder.append(components)
+    }
 }

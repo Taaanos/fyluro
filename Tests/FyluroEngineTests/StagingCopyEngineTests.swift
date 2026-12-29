@@ -953,6 +953,125 @@ final class StagingCopyEngineTests: XCTestCase {
         }
     }
 
+    func testStagingDirectoryFDLeaseCacheBoundsParallelWorkersAndCleansUp() throws {
+        let opener = SafeDestinationFileOpener(destinationRoot: tempRoot)
+        let cache = StagingDirectoryFDLeaseCache(capacity: 2)
+        defer { cache.closeAll() }
+
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "test.staging.fd.cache", attributes: .concurrent)
+        let errorLock = NSLock()
+        var errors: [Error] = []
+
+        for worker in 0..<12 {
+            group.enter()
+            queue.async {
+                defer { group.leave() }
+                let components = ["_ingest_staging", "session-lease", "dir-\(worker % 5)"]
+                do {
+                    try cache.withOrCreateDirectoryFD(at: components, using: opener) { fd in
+                        var st = stat()
+                        XCTAssertEqual(fstat(fd, &st), 0, "Leased directory FD must remain open")
+                        Thread.sleep(forTimeInterval: 0.005)
+                        XCTAssertEqual(fstat(fd, &st), 0, "Leased directory FD must not be closed mid-lease")
+                    }
+                    XCTAssertLessThanOrEqual(cache.openDescriptorCount, 2)
+                } catch {
+                    errorLock.lock()
+                    errors.append(error)
+                    errorLock.unlock()
+                }
+            }
+        }
+        group.wait()
+
+        XCTAssertTrue(errors.isEmpty, "Unexpected cache errors: \(errors)")
+        XCTAssertLessThanOrEqual(cache.openDescriptorCount, 2)
+        cache.closeAll()
+        XCTAssertEqual(cache.openDescriptorCount, 0)
+    }
+
+    func testCopyAndVerifyWithDirectoryCachePreservesIntegrityAcrossSubdirsAndRejectsSwappedSymlink() throws {
+        let stagingSession = tempRoot
+            .appendingPathComponent("_ingest_staging/session-dircache-multi", isDirectory: true)
+        var jobs: [StagingCopyEngine.FileJob] = []
+        for index in 0..<12 {
+            let subdir = "bucket-\(index % 4)"
+            let name = "IMG_DC_\(index).JPG"
+            let bytes = Data((0..<512).map { UInt8(($0 + index) % 211) })
+            let sourcePath = try writeSourceFile(named: name, bytes: bytes)
+            let stagingPath = stagingSession
+                .appendingPathComponent(subdir, isDirectory: true)
+                .appendingPathComponent(name, isDirectory: false)
+                .path
+            jobs.append(.init(
+                relativePath: "DCIM/\(subdir)/\(name)",
+                sourcePath: sourcePath,
+                stagingPath: stagingPath,
+                finalPath: "/unused/final/\(name)",
+                expectedBytes: Int64(bytes.count)
+            ))
+        }
+
+        let engine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(
+                verifyAfterCopy: true,
+                hardwareVerification: true,
+                maxParallelCopies: 4,
+                chunkSize: 256,
+                directoryCacheCapacity: 2
+            )
+        )
+        let output = try engine.copyToStaging(files: jobs)
+        XCTAssertEqual(output.results.count, 12)
+        for result in output.results {
+            XCTAssertEqual(result.sourceHashSHA256, result.verifiedHashSHA256)
+        }
+
+        // Verify Pass 2 still rejects a staging directory replaced with a symlink after Pass 1 (I-9).
+        let outsideDir = tempRoot.appendingPathComponent("outside-dircache", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        let swapBytes = Data(repeating: 0x5A, count: 256)
+        let swapSource = try writeSourceFile(named: "IMG_SWAP_DIR.JPG", bytes: swapBytes)
+        let swapBucket = tempRoot.appendingPathComponent("_ingest_staging/session-swap-dir/sub", isDirectory: true)
+        let swapStaging = swapBucket.appendingPathComponent("IMG_SWAP_DIR.JPG", isDirectory: false).path
+        let outsideTarget = outsideDir.appendingPathComponent("IMG_SWAP_DIR.JPG", isDirectory: false)
+        try swapBytes.write(to: outsideTarget)
+
+        let swapEngine = StagingCopyEngine(
+            destinationRoot: tempRoot,
+            configuration: .init(
+                verifyAfterCopy: true,
+                hardwareVerification: true,
+                maxParallelCopies: 1,
+                chunkSize: 128,
+                directoryCacheCapacity: 4
+            ),
+            onPreVerify: { _ in
+                try? FileManager.default.removeItem(at: swapBucket)
+                try? FileManager.default.createSymbolicLink(at: swapBucket, withDestinationURL: outsideDir)
+            }
+        )
+
+        do {
+            _ = try swapEngine.copyToStaging(files: [StagingCopyEngine.FileJob(
+                relativePath: "DCIM/IMG_SWAP_DIR.JPG",
+                sourcePath: swapSource,
+                stagingPath: swapStaging,
+                finalPath: "/unused/final/IMG_SWAP_DIR.JPG",
+                expectedBytes: Int64(swapBytes.count)
+            )])
+            XCTFail("Expected verify failure when staging directory is swapped with symlink")
+        } catch let error as StagingCopyEngine.EngineError {
+            guard case .runFailed(_, let failure, _) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(failure.phase, .verify)
+            XCTAssertTrue(failure.message.contains("symbolic link"))
+        }
+    }
+
     private func makeJobs(prefix: String, count: Int, sessionName: String) throws -> [StagingCopyEngine.FileJob] {
         let stagingDir = tempRoot
             .appendingPathComponent("_ingest_staging", isDirectory: true)

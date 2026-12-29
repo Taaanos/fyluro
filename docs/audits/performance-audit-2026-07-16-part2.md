@@ -143,6 +143,8 @@ than per-file.)
 
 #### B. Camera-label normalizer compiles NSRegularExpressions on every call (`P2` / `Low`)
 
+Status: **IMPLEMENTED 2026-12-29** (`O-5`). Hoisted all four patterns in `StripIPhoneLensVariantSuffixRule` and `StripDJIManufacturerPrefixRule` to `private static let` compiled `NSRegularExpression?` constants. Covered by `testNormalizerRulesHandleIPhoneDJIAndEdgeCasesConsistently` in `CameraLabelerTests`.
+
 - `StripIPhoneLensVariantSuffixRule.apply` compiles up to three patterns per call
   via `.regularExpression`
   (`Sources/RollKeepCore/CameraIdentityLabelNormalizer.swift:64` strip-Apple-prefix,
@@ -174,6 +176,8 @@ regression. The catalog map itself is correctly loaded once
 
 #### C. `isOpaqueModelCode` compiles a strip regex per call (`P3` / `Low`)
 
+Status: **Already fixed** (confirmed 2026-12-29). `CameraIdentityResolver.isOpaqueModelCode` scans UTF-8 bytes directly without regex allocation.
+
 - `CameraIdentityResolver.isOpaqueModelCode` strips non-alphanumerics with
   `replacingOccurrences(of: #"[^A-Za-z0-9]"#, options: [.regularExpression])` on
   every call (`Sources/RollKeepCore/CameraIdentityResolver.swift:226-230`) — even
@@ -188,6 +192,8 @@ regression. The catalog map itself is correctly loaded once
 impact — only fires when both model fields are present.
 
 #### D. CLI `StructuredLogger` allocates an `ISO8601DateFormatter` per log line (`P2`, CLI-only / `Low`)
+
+Status: **IMPLEMENTED 2026-12-29** (`O-5`). Replaced `ISO8601DateFormatter().string(from: Date())` with `Date().formatted(.iso8601)`. Parity covered by `testISO8601FormattedOutputMatchesISO8601DateFormatter` in `CameraLabelerTests`.
 
 - `StructuredLogger.log` constructs a fresh `ISO8601DateFormatter()` inside the
   per-line payload on every call (`Sources/rollkeep/StructuredLogger.swift:33`).
@@ -208,6 +214,8 @@ fully self-contained.
 
 #### E. Per-file `createDirectory(withIntermediateDirectories:)` (`P2` / `Low-Medium`)
 
+Status: **IMPLEMENTED 2026-12-29** (`O-2` commit side, `O-5` copy/verify side). Added a bounded, thread-safe, lease-counted `StagingDirectoryFDLeaseCache` scoped per pass in `StagingCopyEngine` so Pass 2 re-validates staging directories with `O_NOFOLLOW` (`I-9`). Covered by `StagingCopyEngineTests`.
+
 - Both the copy loop (`Sources/RollKeepEngine/StagingCopyEngine.swift:228`) and the
   commit loop (`Sources/RollKeepEngine/StagingCommitEngine.swift:198`) issue a
   create-directory syscall for the staging/final directory of **every** file, even
@@ -220,6 +228,8 @@ skip the call on a hit. Trivial for the serial commit loop; the copy loop runs
 under a bounded-concurrency `OperationQueue`, so its set needs a lock.
 
 #### F. Third `CameraLabeler.infer` pass over the whole card (`P2` amplifier / `Medium`)
+
+Status: **IMPLEMENTED 2026-12-29** (`O-5`). Retained per-file `CameraInference` values in `SourceScanner.scan` and passed the sorted `CameraCardAssessment` into `ScanSummary`. Covered by `testScanReusesInjectedCameraLabelerForSummaryAssessmentInSortedOrder` in `SourceScannerTests`.
 
 - The scan loop already computes `cameraLabeler.infer(for: candidate)` per file
   and accumulates `cameraLabelCounts`
@@ -246,6 +256,8 @@ not a one-liner. Much of its value is also recovered simply by doing Finding B
 
 #### G. `receiptPreviewText` re-joined per receipt line on the main actor (`P2`, Launcher-only / `Low-Medium`)
 
+Status: **IMPLEMENTED 2026-12-29** (`O-5`). Removed the unused `receiptPreviewText`, `receiptPreviewLines`, and `appendReceiptLine` pipeline. Added `updateProgressCounters` and gated unchanged `@Published` writes in `LauncherViewModelReceiptPipeline` and `LauncherViewModelIngest`. Covered by `testReceiptPipelineSuppressesRedundantPublishedNotificationsAndIgnoresReceiptLineAppended` in `LauncherImportPresentationTests`.
+
 - `LauncherViewModelReceiptPipeline.appendReceiptLine` appends one line and then
   re-runs `receiptPreviewLines.joined(separator: "\n")`, assigning the whole
   rebuilt string to the `@Published receiptPreviewText`
@@ -264,6 +276,8 @@ coalesce/throttle the preview update; gate the counter publishes on the existing
 `progressChanged`. Bounded by the 240-line cap, so lower urgency. Launcher-only.
 
 #### H. PDF text renderer rebuilds fonts on every measure/draw (`P3` / `Low`)
+
+Status: **IMPLEMENTED 2026-12-29** (`O-5`). Added thread-safe `CTFont` memoization by `(size, weight)` in `PDFReceiptTextRenderer`. Covered by `testPDFReceiptTextRendererMemoizesFontsAndPreservesWidthMetrics` in `PDFReceiptExporterTests`.
 
 - `PDFReceiptTextRenderer.font(size:weight:)` calls `CTFontCreateWithName` and,
   per candidate name, `CTFontCopyPostScriptName` to detect the `.LastResort`
@@ -366,24 +380,9 @@ Recorded so a future audit does not re-litigate settled ground:
 
 This document makes no code changes. If and when a follow-up fix pass happens:
 
-- **Finding A** (commit directory memoization) — **DONE 2026-07-17**. Was the
-  highest value-to-effort item; a direct reuse of the technique shipped for
-  Finding 2. See its Status note.
-
-Remaining, in priority order:
-
-1. **Finding B** (hoist normalizer regexes) — high value-to-effort, matches the
-   existing `opaqueModelCodeRegex` pattern; guarded by existing tests.
-2. **Finding D** (CLI logger formatter) — trivial one-liner.
-3. **Finding C** (`isOpaqueModelCode` strip) — trivial.
-4. **Finding E** (`createDirectory` dedup).
-5. **Finding F** (kill the third `infer` pass) — needs care around the scan model;
-   value partly subsumed by Finding B.
-6. **Finding G** (Launcher receipt-preview coalescing / counter publish gating).
-7. **Finding H** (PDF font memoization) — lowest.
-
-Round 1's **Finding 3** (sidecar sibling cache threading) also remains open and is
-still a clean, mechanical win.
+- **Finding A** (commit directory memoization) — **DONE 2026-07-17**.
+- **Findings B, D, E, F, G, H** and Round 1 **Finding 3** — **DONE 2026-12-29** (`O-5`). **Finding C** was already fixed.
+- **Remaining:** Round 1 Finding 4 (`EmbeddedVideoMetadataTextParser`) remains parked due to UTF-16 `NSRange` slicing risk (`RT-P1-10`).
 
 ## Validation Snapshot
 

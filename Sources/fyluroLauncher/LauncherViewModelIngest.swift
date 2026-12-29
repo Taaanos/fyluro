@@ -144,10 +144,22 @@ extension LauncherViewModel {
             if planPhaseStartedAt == nil {
                 planPhaseStartedAt = now
             }
-            planFilesCheckedCount = max(planFilesCheckedCount, max(filesChecked, 0))
-            planTotalFilesCount = max(planTotalFilesCount, max(totalFiles, 0))
-            planDuplicatesFoundCount = max(planDuplicatesFoundCount, max(duplicatesFound, 0))
-            planBytesCheckedExisting = max(planBytesCheckedExisting, max(bytesCheckedExisting, 0))
+            let nextPlanFilesChecked = max(planFilesCheckedCount, max(filesChecked, 0))
+            if nextPlanFilesChecked != planFilesCheckedCount {
+                planFilesCheckedCount = nextPlanFilesChecked
+            }
+            let nextPlanTotalFiles = max(planTotalFilesCount, max(totalFiles, 0))
+            if nextPlanTotalFiles != planTotalFilesCount {
+                planTotalFilesCount = nextPlanTotalFiles
+            }
+            let nextPlanDuplicates = max(planDuplicatesFoundCount, max(duplicatesFound, 0))
+            if nextPlanDuplicates != planDuplicatesFoundCount {
+                planDuplicatesFoundCount = nextPlanDuplicates
+            }
+            let nextPlanBytesChecked = max(planBytesCheckedExisting, max(bytesCheckedExisting, 0))
+            if nextPlanBytesChecked != planBytesCheckedExisting {
+                planBytesCheckedExisting = nextPlanBytesChecked
+            }
             if planBytesCheckedExisting > 0 {
                 throughputTracker.recordCheckedBytes(planBytesCheckedExisting, at: now)
             }
@@ -167,7 +179,7 @@ extension LauncherViewModel {
             )
             self.bytesToCopy = bytesToCopy
             createdDirectories = directoriesToCreate
-            if progressCounters.recordPlanTotals(stageAndCommit: plannedStageAndCommit, duplicatesSkipped: duplicatesSkipped) {
+            if updateProgressCounters({ $0.recordPlanTotals(stageAndCommit: plannedStageAndCommit, duplicatesSkipped: duplicatesSkipped) }) {
                 markProgressEvent()
             }
             updateRunningStatus()
@@ -179,7 +191,7 @@ extension LauncherViewModel {
             }
             throughputTracker.enterPhase(.copy, at: now)
             recordPhase(.copy)
-            _ = progressCounters.incrementCopied()
+            _ = updateProgressCounters { $0.incrementCopied() }
             _ = recordCurrentFilePath(path)
             updateRunningStatus()
 
@@ -206,14 +218,14 @@ extension LauncherViewModel {
 
         case let .fileVerified(path):
             recordPhase(.verify)
-            _ = progressCounters.incrementVerified()
+            _ = updateProgressCounters { $0.incrementVerified() }
             _ = recordCurrentFilePath(path)
             updateRunningStatus()
 
         case let .fileCommitted(_, finalPath):
             throughputTracker.enterPhase(.commit, at: Date())
             recordPhase(.commit)
-            _ = progressCounters.incrementCommitted()
+            _ = updateProgressCounters { $0.incrementCommitted() }
             _ = recordCurrentFilePath(finalPath)
             updateRunningStatus()
 
@@ -223,8 +235,8 @@ extension LauncherViewModel {
             _ = recordCurrentFilePath(path)
             updateRunningStatus()
 
-        case let .receiptLineAppended(line):
-            appendReceiptLine(line)
+        case .receiptLineAppended:
+            break
 
         case let .errorRecorded(phase, message, paths):
             let item = ReceiptErrorItem(
@@ -388,8 +400,6 @@ extension LauncherViewModel {
         stagingPath = ""
         failureReason = ""
         outputText = ""
-        receiptPreviewText = ""
-        receiptPreviewLines = []
         progressCounters = LauncherProgressCounters()
         currentFilePath = ""
         finalizedCommittedCount = 0

@@ -198,11 +198,11 @@ Decide whether this is still needed after the UI overhaul, then scope a small st
 
 **Goal:**
 Implement the remaining performance improvements that do not weaken verification or durability (`I-5`, `I-6`, `ADR-001`):
-- Round 1 remaining: Finding 3 (sidecar sibling cache threading), Finding 4 (regex re-scan in `EmbeddedVideoMetadataTextParser`).
-- Round 2 remaining: Findings B to H (hoist normalizer regexes, CLI logger formatter, `isOpaqueModelCode` strip, `createDirectory` dedup, triple `CameraLabeler.infer`, Launcher receipt-preview coalescing, PDF font memoization).
+- Done (2026-12-29, `O-5`): Round 1 Finding 3 (sidecar sibling cache threading) and Round 2 Findings B, C (already fixed), D, E, F, G, and H.
+- Remaining (parked): Round 1 Finding 4 (regex re-scan in `EmbeddedVideoMetadataTextParser`).
 
 **Next step:**
-Pick the next item from "Suggested action sequence" in [performance-audit-2026-07-16-part2.md](../audits/performance-audit-2026-07-16-part2.md#L369-L382) when speed work is needed.
+Revisit Round 1 Finding 4 only with dedicated UTF-16 `NSRange` edge-case tests (`RT-P1-10`).
 
 ---
 

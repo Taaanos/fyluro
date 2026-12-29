@@ -3,15 +3,19 @@ import Foundation
 struct VideoMetadataFallbackResolver {
     let embeddedFallbackMode: AVFoundationVideoMetadataExtractor.EmbeddedFallbackMode
     let parser: VideoCreationDateParser
-    let sidecarMetadataExtractor: @Sendable (URL, VideoCreationDateParser) -> VideoMetadataSnapshot
+    let sidecarMetadataExtractor: @Sendable (URL, VideoCreationDateParser, [URL]?) -> VideoMetadataSnapshot
     let embeddedMetadataExtractor: @Sendable (URL, VideoCreationDateParser) -> VideoMetadataSnapshot
 
-    func resolveSidecarFallbackIfNeeded(primary: VideoMetadataSnapshot, fileURL: URL) -> VideoMetadataSnapshot {
+    func resolveSidecarFallbackIfNeeded(
+        primary: VideoMetadataSnapshot,
+        fileURL: URL,
+        siblingURLs: [URL]? = nil
+    ) -> VideoMetadataSnapshot {
         guard Self.requiresSidecarFallback(primary) else {
             return primary
         }
 
-        let sidecarMetadata = sidecarMetadataExtractor(fileURL, parser)
+        let sidecarMetadata = sidecarMetadataExtractor(fileURL, parser, siblingURLs)
         return VideoMetadataSnapshot(
             captureDateTime: primary.captureDateTime ?? sidecarMetadata.captureDateTime,
             captureDateSource: primary.captureDateSource ?? sidecarMetadata.captureDateSource,

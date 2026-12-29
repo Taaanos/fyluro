@@ -7,8 +7,15 @@ struct VideoSidecarMetadataExtractor {
         self.photoMetadataExtractor = photoMetadataExtractor
     }
 
-    func extract(for videoURL: URL, parser: VideoCreationDateParser) -> VideoMetadataSnapshot {
-        let sidecarURLs = MediaSidecarSupport.discoverSidecarURLs(for: videoURL)
+    func extract(
+        for videoURL: URL,
+        parser: VideoCreationDateParser,
+        siblingURLs: [URL]? = nil
+    ) -> VideoMetadataSnapshot {
+        let sidecarURLs = MediaSidecarSupport.discoverSidecarURLs(
+            for: videoURL,
+            siblingURLs: siblingURLs
+        )
         guard !sidecarURLs.isEmpty else {
             return VideoMetadataSnapshot(
                 captureDateTime: nil,

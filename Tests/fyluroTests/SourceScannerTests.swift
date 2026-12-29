@@ -369,6 +369,93 @@ final class SourceScannerTests: XCTestCase {
         XCTAssertLessThan(extractor.callCount, totalFiles)
     }
 
+    func testScanReusesInjectedCameraLabelerForSummaryAssessmentInSortedOrder() throws {
+        // Insert unsorted filenames so we also prove rawModelCode uses sorted candidate order.
+        try createFile(path: "DCIM/100/IMG_Z.JPG", bytes: 16)
+        try createFile(path: "DCIM/100/IMG_A.JPG", bytes: 16)
+
+        let photoExtractor = StubPhotoMetadataExtractor(metadataByFilename: [
+            "IMG_Z.JPG": PhotoMetadata(
+                captureDateTime: Date(timeIntervalSince1970: 1_700_000_000),
+                captureDateSource: .dateTimeOriginal,
+                cameraMake: "Sony",
+                cameraModel: "ILCE-7M4",
+                cameraSerial: nil
+            ),
+            "IMG_A.JPG": PhotoMetadata(
+                captureDateTime: Date(timeIntervalSince1970: 1_700_000_010),
+                captureDateSource: .dateTimeOriginal,
+                cameraMake: "Sony",
+                cameraModel: "ILCE 7M4",
+                cameraSerial: nil
+            ),
+        ])
+
+        let customRule = MapKnownModelCodeToProductNameRule(modelCodeMap: ["ILCE-7M4": "Sony A7 IV"])
+        let customLabeler = CameraLabeler(
+            identityNormalizer: CameraIdentityLabelNormalizer(
+                ruleRegistry: CameraModelLabelRuleRegistry(rules: [customRule])
+            )
+        )
+
+        let summary = try SourceScanner(
+            photoMetadataExtractor: photoExtractor,
+            cameraLabeler: customLabeler
+        ).scan(sourceRoot: tempRoot)
+
+        // If ScanSummary had re-inferred with a fresh default CameraLabeler(), these labels would split.
+        let entriesByLabel = Dictionary(uniqueKeysWithValues: summary.cameraAssessment.distribution.map { ($0.cameraLabel, $0) })
+        XCTAssertEqual(entriesByLabel["sony-a7-iv"]?.fileCount, 1)
+        XCTAssertEqual(entriesByLabel["sony-a7-iv"]?.rawModelCode, "ILCE-7M4")
+        XCTAssertEqual(entriesByLabel["ilce-7m4"]?.fileCount, 1)
+        XCTAssertEqual(entriesByLabel["ilce-7m4"]?.rawModelCode, "ILCE 7M4")
+
+        // Verify sorted-order rawModelCode selection when two files share a label.
+        let sharingLabeler = CameraLabeler(
+            identityNormalizer: CameraIdentityLabelNormalizer(
+                ruleRegistry: CameraModelLabelRuleRegistry(rules: [
+                    MapKnownModelCodeToProductNameRule(modelCodeMap: [
+                        "ILCE-7M4": "Alpha 7 IV",
+                        "ILCE 7M4": "Alpha 7 IV",
+                    ]),
+                ])
+            )
+        )
+        let sharedSummary = try SourceScanner(
+            photoMetadataExtractor: photoExtractor,
+            cameraLabeler: sharingLabeler
+        ).scan(sourceRoot: tempRoot)
+        let sharedEntry = try XCTUnwrap(sharedSummary.cameraAssessment.distribution.first)
+        XCTAssertEqual(sharedEntry.cameraLabel, "alpha-7-iv")
+        XCTAssertEqual(sharedEntry.fileCount, 2)
+        // IMG_A.JPG sorts before IMG_Z.JPG.
+        XCTAssertEqual(sharedEntry.rawModelCode, "ILCE 7M4")
+    }
+
+    func testScanVideoSidecarFallbackListsDirectoryOnceAcrossMultipleClips() throws {
+        let clipDir = tempRoot.appendingPathComponent("PRIVATE", isDirectory: true)
+        try FileManager.default.createDirectory(at: clipDir, withIntermediateDirectories: true)
+
+        let stubMP4 = Data([0x00, 0x00, 0x00, 0x18]) + Data("ftypisom".utf8) + Data(repeating: 0, count: 64)
+        let xmp = """
+        <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+        <x:xmpmeta><rdf:RDF><rdf:Description tiff:Make="DJI" tiff:Model="DJI Osmo Action 4" xmp:CreateDate="2026-07-16T12:34:56Z"/></rdf:RDF></x:xmpmeta>
+        """
+
+        for index in 1...4 {
+            let stem = String(format: "CLIP_%02d", index)
+            try stubMP4.write(to: clipDir.appendingPathComponent("\(stem).MP4"))
+            try Data(xmp.utf8).write(to: clipDir.appendingPathComponent("\(stem).XMP"))
+        }
+
+        let countingFM = DirectoryListingCountingFileManager()
+        let summary = try SourceScanner(fileManager: countingFM).scan(sourceRoot: tempRoot)
+
+        XCTAssertEqual(summary.videoCount, 4)
+        let listCount = countingFM.listingCount(for: clipDir)
+        XCTAssertEqual(listCount, 1, "Expected PRIVATE directory to be listed once, got \(listCount)")
+    }
+
     private func makeExternalDirectory() throws -> URL {
         let external = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("fyluro-tests-external-\(UUID().uuidString.lowercased())", isDirectory: true)
@@ -443,5 +530,29 @@ private final class CountingVideoMetadataExtractor: VideoMetadataExtracting {
             cameraModel: "FX3",
             cameraSerial: "12345678"
         )
+    }
+}
+
+private final class DirectoryListingCountingFileManager: FileManager {
+    private let lock = NSLock()
+    private var countsByPath: [String: Int] = [:]
+
+    func listingCount(for directoryURL: URL) -> Int {
+        let key = directoryURL.standardizedFileURL.path
+        lock.lock()
+        defer { lock.unlock() }
+        return countsByPath[key] ?? 0
+    }
+
+    override func contentsOfDirectory(
+        at url: URL,
+        includingPropertiesForKeys keys: [URLResourceKey]?,
+        options mask: FileManager.DirectoryEnumerationOptions = []
+    ) throws -> [URL] {
+        let key = url.standardizedFileURL.path
+        lock.lock()
+        countsByPath[key, default: 0] += 1
+        lock.unlock()
+        return try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
     }
 }

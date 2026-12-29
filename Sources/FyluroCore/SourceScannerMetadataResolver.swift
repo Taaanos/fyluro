@@ -26,7 +26,8 @@ struct SourceScannerMetadataResolver {
         fileURL: URL,
         relativePath: String,
         fallbackMtime: Date,
-        mode: SourceScanMode
+        mode: SourceScanMode,
+        siblingURLs: [URL]? = nil
     ) -> (photoMetadata: PhotoMetadata?, videoMetadata: VideoMetadata?, audioMetadata: AudioMetadata?) {
         var photoMetadata = mediaType == .photo
             ? resolvedPhotoMetadata(from: fileURL, fallbackMtime: fallbackMtime)
@@ -39,9 +40,17 @@ struct SourceScannerMetadataResolver {
         if mediaType == .video {
             switch mode {
             case .preview:
-                videoMetadata = previewVideoMetadataExtractor.extract(from: fileURL, fallbackMtime: fallbackMtime)
+                videoMetadata = previewVideoMetadataExtractor.extract(
+                    from: fileURL,
+                    fallbackMtime: fallbackMtime,
+                    siblingURLs: siblingURLs
+                )
             case .deep:
-                videoMetadata = videoMetadataExtractor.extract(from: fileURL, fallbackMtime: fallbackMtime)
+                videoMetadata = videoMetadataExtractor.extract(
+                    from: fileURL,
+                    fallbackMtime: fallbackMtime,
+                    siblingURLs: siblingURLs
+                )
             }
         }
 

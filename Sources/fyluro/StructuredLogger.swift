@@ -32,7 +32,7 @@ struct StructuredLogger: IngestLogging {
     private func log(_ level: Level, message: String, metadata: [String: String]) {
         let safeMessage = TerminalTextSanitizer.sanitize(message)
         var payload: [String: String] = [
-            "timestamp": ISO8601DateFormatter().string(from: Date()),
+            "timestamp": Date().formatted(.iso8601),
             "level": level.rawValue,
             "message": safeMessage,
             "component": "fyluro-cli",

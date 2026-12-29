@@ -27,7 +27,6 @@ final class LauncherViewModel: ObservableObject {
     }
 
     @Published var outputText = ""
-    @Published var receiptPreviewText = ""
     @Published var currentPhase: LauncherPhase = .idle
     @Published var runState: LauncherRunState = .idle {
         didSet {
@@ -248,7 +247,6 @@ final class LauncherViewModel: ObservableObject {
     @Published var pdfSummaryPath = ""
     var parsedResult: LauncherRunResult?
     var latestCorePhase: LauncherPhase = .idle
-    var receiptPreviewLines: [String] = []
     var seenErrorEventIndexes: Set<Int> = []
     var bytesToCopy: Int64 = 0
     var copiedBytesByPath: [String: Int64] = [:]

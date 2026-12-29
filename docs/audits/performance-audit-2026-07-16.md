@@ -145,6 +145,8 @@ suite green (335 tests) after the change.
 
 ### 3. Sidecar directory listing bypasses the scanner's existing sibling cache (`P2` priority / `Low-Medium` fix complexity)
 
+Status: **IMPLEMENTED 2026-12-29** (`O-5`). Added a defaulting `extract(from:fallbackMtime:siblingURLs:)` method on `VideoMetadataExtracting` and threaded `siblingURLCache` from `SourceScanner` through `SourceScannerMetadataResolver`, `AVFoundationVideoMetadataExtractor`, `VideoMetadataFallbackResolver`, and `VideoSidecarMetadataExtractor`. Covered by `testScanVideoSidecarFallbackListsDirectoryOnceAcrossMultipleClips` in `SourceScannerTests`.
+
 - Evidence: `SourceScanner.swift:46` already declares `siblingURLCache: [String: [URL]]`, threaded through `SourceScannerSidecarDiscovery.swift:20-38`, specifically built to avoid repeated `contentsOfDirectory` calls per directory during the scan.
 - But `VideoSidecarMetadataExtractor.extract()` (`Sources/RollKeepCore/VideoSidecarMetadataExtractor.swift:11`) calls `MediaSidecarSupport.discoverSidecarURLs(for: videoURL)` with no `siblingURLs` argument, so `MediaSidecarSupport.swift:64-68` always falls back to its own fresh, uncached `contentsOfDirectory` disk read — every time a video reaches the sidecar-fallback tier (i.e. AVFoundation's own metadata didn't resolve make/model/serial/date).
 - This duplicates a listing the scanner already did (or will do) for that same directory. Any folder with multiple clips missing full AVFoundation metadata — common for action cameras — re-lists that folder from disk once per clip instead of once.
@@ -180,7 +182,7 @@ individual action given realistic data sizes:
 This document makes no code changes. If and when a follow-up fix pass happens, this is the suggested order:
 
 1. **Finding 2** (planner O(N²)) — highest value-to-effort ratio, fully clean, provably behavior-preserving. **Implemented 2026-07-16.**
-2. **Finding 3** (sidecar cache threading) — still clean, more mechanical surface to touch.
+2. **Finding 3** (sidecar cache threading) — **IMPLEMENTED 2026-12-29** (`O-5`).
 3. **Finding 4** (regex re-scan) — only with dedicated Unicode/NSRange edge-case test coverage given this file's history.
 4. **Finding 1** (preview/deep duplication) — **implemented 2026-07-16**, see the Status note under Finding 1.
 

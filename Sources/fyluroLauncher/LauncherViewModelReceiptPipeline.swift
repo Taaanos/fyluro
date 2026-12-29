@@ -6,18 +6,23 @@ extension LauncherViewModel {
             return
         }
 
-        statusMessage = importingPhaseDescription
+        let next = importingPhaseDescription
+        if statusMessage != next {
+            statusMessage = next
+        }
     }
 
     func updatePDFSummaryPath(_ path: String) {
-        guard !path.isEmpty else {
+        guard !path.isEmpty, path != pdfSummaryPath else {
             return
         }
         pdfSummaryPath = path
     }
 
     func recordPhase(_ phase: LauncherPhase) {
-        currentPhase = phase
+        if currentPhase != phase {
+            currentPhase = phase
+        }
         latestCorePhase = phase
         markProgressEvent()
     }
@@ -29,7 +34,19 @@ extension LauncherViewModel {
             return false
         }
         let changed = path != currentFilePath
-        currentFilePath = path
+        if changed {
+            currentFilePath = path
+        }
+        return changed
+    }
+
+    @discardableResult
+    func updateProgressCounters(_ update: (inout LauncherProgressCounters) -> Bool) -> Bool {
+        var updated = progressCounters
+        let changed = update(&updated)
+        if updated != progressCounters {
+            progressCounters = updated
+        }
         return changed
     }
 
@@ -66,11 +83,23 @@ extension LauncherViewModel {
             }
         }
 
-        scannedPhotoCount = max(scannedPhotoCount, photos)
-        scannedVideoCount = max(scannedVideoCount, videos)
-        scannedAudioCount = max(scannedAudioCount, audios)
+        let nextPhotoCount = max(scannedPhotoCount, photos)
+        if nextPhotoCount != scannedPhotoCount {
+            scannedPhotoCount = nextPhotoCount
+        }
+        let nextVideoCount = max(scannedVideoCount, videos)
+        if nextVideoCount != scannedVideoCount {
+            scannedVideoCount = nextVideoCount
+        }
+        let nextAudioCount = max(scannedAudioCount, audios)
+        if nextAudioCount != scannedAudioCount {
+            scannedAudioCount = nextAudioCount
+        }
         let combinedBytes = photoBytes + videoBytes + audioBytes
-        scannedTotalBytes = max(scannedTotalBytes, combinedBytes)
+        let nextTotalBytes = max(scannedTotalBytes, combinedBytes)
+        if nextTotalBytes != scannedTotalBytes {
+            scannedTotalBytes = nextTotalBytes
+        }
 
         let summary = LauncherSourceScopeSummary(
             itemCount: candidates,
@@ -79,9 +108,12 @@ extension LauncherViewModel {
             audioCount: audios,
             totalBytes: combinedBytes
         )
-        sourceScanState = isCompleted ? .ready(summary) : .scanning(summary)
+        let nextScanState: LauncherSourceScanState = isCompleted ? .ready(summary) : .scanning(summary)
+        if sourceScanState != nextScanState {
+            sourceScanState = nextScanState
+        }
 
-        let progressChanged = progressCounters.recordScannedCandidates(candidates)
+        let progressChanged = updateProgressCounters { $0.recordScannedCandidates(candidates) }
         if recordCurrentFilePath(currentPath) {
             scanTelemetryChanged = true
         }
@@ -116,14 +148,6 @@ extension LauncherViewModel {
             outputText.append("\n")
             outputText.append(line)
         }
-    }
-
-    func appendReceiptLine(_ line: String) {
-        receiptPreviewLines.append(line)
-        if receiptPreviewLines.count > 240 {
-            receiptPreviewLines.removeFirst(receiptPreviewLines.count - 240)
-        }
-        receiptPreviewText = receiptPreviewLines.joined(separator: "\n")
     }
 
     func inferStagingSessionPath(from paths: [String]) -> String? {

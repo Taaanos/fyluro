@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import FyluroCore
 import FyluroEngine
@@ -228,5 +229,79 @@ final class LauncherImportPresentationTests: XCTestCase {
         XCTAssertTrue(counters.incrementCommitted())
         XCTAssertTrue(counters.incrementCommitted())
         XCTAssertEqual(counters.committedCount, 2)
+    }
+
+    @MainActor
+    func testReceiptPipelineSuppressesRedundantPublishedNotificationsAndIgnoresReceiptLineAppended() {
+        let viewModel = LauncherViewModel(workspaceNotificationCenter: NotificationCenter())
+        viewModel.runState = .running(stopRequested: false)
+
+        var changeCount = 0
+        let cancellable = viewModel.objectWillChange.sink { _ in
+            changeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        // Unused receipt line events must not publish to SwiftUI.
+        viewModel.apply(.receiptLineAppended(line: "{\"event\":\"FILE_COPIED\"}"))
+        viewModel.apply(.receiptLineAppended(line: "{\"event\":\"FILE_VERIFIED\"}"))
+        XCTAssertEqual(changeCount, 0)
+
+        // First phase/path/status writes publish; identical repeats do not.
+        viewModel.recordPhase(.copy)
+        _ = viewModel.recordCurrentFilePath("DCIM/IMG_0001.JPG")
+        viewModel.updateRunningStatus()
+        let afterInitial = changeCount
+        XCTAssertGreaterThan(afterInitial, 0)
+
+        viewModel.recordPhase(.copy)
+        XCTAssertFalse(viewModel.recordCurrentFilePath("DCIM/IMG_0001.JPG"))
+        viewModel.updateRunningStatus()
+        XCTAssertEqual(changeCount, afterInitial)
+
+        // Unchanged scan metrics and clamped counters must not republish.
+        viewModel.recordScanMetrics(
+            isCompleted: false,
+            filesChecked: 10,
+            bytesChecked: 1000,
+            candidates: 5,
+            photos: 5,
+            photoBytes: 1000,
+            videos: 0,
+            videoBytes: 0,
+            audios: 0,
+            audioBytes: 0,
+            currentPath: "DCIM/IMG_0001.JPG"
+        )
+        let afterFirstScan = changeCount
+        XCTAssertGreaterThan(afterFirstScan, afterInitial)
+
+        viewModel.recordScanMetrics(
+            isCompleted: false,
+            filesChecked: 10,
+            bytesChecked: 1000,
+            candidates: 5,
+            photos: 5,
+            photoBytes: 1000,
+            videos: 0,
+            videoBytes: 0,
+            audios: 0,
+            audioBytes: 0,
+            currentPath: "DCIM/IMG_0001.JPG"
+        )
+        XCTAssertEqual(changeCount, afterFirstScan)
+
+        // Progress counter clamping stops publishing once copied == totalCount.
+        viewModel.updateProgressCounters { counters in
+            var changed = false
+            for _ in 0..<5 {
+                changed = counters.incrementCopied() || changed
+            }
+            return changed
+        }
+        let afterClamped = changeCount
+        XCTAssertEqual(viewModel.copiedCount, 5)
+        viewModel.updateProgressCounters { $0.incrementCopied() }
+        XCTAssertEqual(changeCount, afterClamped)
     }
 }
