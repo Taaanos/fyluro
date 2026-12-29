@@ -21,7 +21,7 @@ Status values: `open`, `in-progress`, `blocked`, `deferred`, `parked`, `done`.
 | ST-21 | Local Mac folder to library organization on the same volume | `parked` | Yes (Q1 to Q7 in file) | [same-volume-local-folder-organization.md](stories/same-volume-local-folder-organization.md) |
 | ST-22 | Preserve and handle Finder tags, labels, and extended attributes | `parked` | Yes (allowlist, exFAT, and duplicate rules) | [Below](#st-22-preserve-and-handle-finder-tags-labels-and-extended-attributes) |
 | ST-13 | Single copy stream for rotational HDD destinations | `done` | No | [Below](#completed-stories) |
-| ST-14 | Receipt write batching for post-phase bursts | `open` | Yes (benchmark after `ADR-003`) | [Below](#st-14-receipt-write-batching-for-post-phase-bursts) |
+| ST-14 | Receipt write batching for post-phase bursts | `done` | No | [Below](#completed-stories) |
 | ST-23 | Interactive app UI automation and gated dev hooks | `done` | No | [Below](#completed-stories) |
 | ST-24 | Path-scheme mismatch preflight guard and local per-folder cache | `done` | No | [path-scheme-mismatch-guard.md](stories/path-scheme-mismatch-guard.md) |
 | ST-25 | Live-hash pre-copy duplicate skip (incremental ingest) | `done` | No | [live-hash-pre-copy-duplicate-skip.md](stories/live-hash-pre-copy-duplicate-skip.md) |
@@ -61,27 +61,6 @@ Decide how Film Mode records shot camera and film data without breaking verifica
 
 **Next step:**
 Answer questions Q1 to Q8 in [film-mode-metadata-strategy.md](stories/film-mode-metadata-strategy.md).
-
----
-
-### ST-14. Receipt write batching for post-phase bursts
-
-- **Status:** `open` (not started)
-- **Type:** Performance evaluation (check `I-6` and Section 10)
-- **Spec / Invariants:** I-6, ROL-6 Section 10, `ADR-003`
-- **Code:** `Sources/FyluroEngine/ReceiptWriter.swift`, `Sources/FyluroEngine/IngestReceiptEvents.swift`, `Sources/FyluroEngine/IngestPipelinePhases.swift`
-
-**Goal:**
-Evaluate the remaining cost of the post-phase loops (`FILE_COPIED`, `FILE_VERIFY_STARTED`, `FILE_VERIFIED`, `FILE_COMMIT_STARTED`, `FILE_COMMITTED`) now that `ADR-003` removed per-line `fsync` calls. On 5,000 files, those loops still run roughly 25,000 `write()` calls, JSON encodes, and `onLineAppended` callbacks.
-
-**Questions to evaluate:**
-1. Measure CPU and wall time of the 5,000-file loops with `ADR-003` active.
-2. Decide if buffering burst `write()` calls into one buffer improves speed enough to justify the complexity.
-3. Define how `injectedDestinationAppendFailureAtEventIndex` and `onLineAppended` behave across a multi-event write buffer (and check overlap with `ST-5` Finding G).
-4. Check if `FILE_VERIFY_STARTED` and `FILE_VERIFIED` still add value when written back-to-back after verification ends.
-
-**Next step:**
-Benchmark a 5,000-file ingest after `ADR-003` and decide whether burst `write()` batching is needed.
 
 ---
 
@@ -345,3 +324,4 @@ Revisit only if needed; then approve `ADR-013` and answer Q1 to Q6 in [013-capab
 - **ST-2 (2026-12-29):** Safe, configurable source volume eject after verified zero-error imports. Added pure fail-closed `SourceEjectEligibilityEvaluator` in `FyluroCore`, non-forced `SystemVolumeEjector` (Disk Arbitration) in `FyluroEngine`, and `LauncherWorkspaceVolumeEjector` (`NSWorkspace.unmountAndEjectDevice(at:)`) in `fyluroLauncher`. Added a **General** Settings tab with an opt-in auto-eject toggle (off by default), Complete screen **Eject Card** action, **Retry Eject** failure banner, and `"Card ejected. Safe to remove."` notice. Added CLI `--eject` with exit code `0` on verified ingest when eject fails. Updated `ROL-6` Section 2 and Section 12. Align sibling `fyluro-site` (`content/docs/`) docs when ready.
 - **UI-S6 (2026-12-29):** Closed as `done` (owner confirmed app is live and remaining accessibility/finish checks are satisfied). See [story-6-accessibility-finish.md](../ui-overhaul/story-6-accessibility-finish.md).
 - **UI-S3 (2026-12-29):** Closed as `accepted` (owner confirmed the 2 deferred visual checks are no longer relevant). See [story-3-import-states.md](../ui-overhaul/story-3-import-states.md#result-and-open-checks-2026-10-05).
+- **ST-14 (2026-12-29):** Closed as not needed after a zero-SSD-wear 5,000-file benchmark (25,000 events, 13.65 MB to `/dev/null`). Current per-line `write()` plus `onLineAppended` took 296.31 ms wall time (~250 ms in `JSONSerialization`, 19.63 ms in `ISO8601DateFormatter`, 12.86 ms in `write()`, 1.84 ms in `onLineAppended`). Batching `write()` into 5 bursts saved only 11.6 ms in syscalls (264.63 ms wall), and dropping `FILE_VERIFY_STARTED` saved 57 ms while breaking the locked `ROL-6` Section 10 minimum event set. Keeping immediate per-line writes preserves `I-6` and `ADR-003` `SIGKILL` crash safety with negligible import-time impact.
