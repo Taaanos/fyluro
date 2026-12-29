@@ -1,4 +1,5 @@
 import DiskArbitration
+import FyluroEngine
 import XCTest
 @testable import fyluroLauncher
 @testable import FyluroCore
@@ -20,7 +21,7 @@ final class LauncherCoreVolumeLocatorTests: XCTestCase {
         try fileManager.createDirectory(at: removable, withIntermediateDirectories: true)
 
         let removablePaths = Set([removable.path])
-        let inspector = LauncherVolumeInspector(
+        let inspector = MountedVolumeInspector(
             volumesRoot: tempRoot,
             fileManager: fileManager,
             removableHintProvider: { removablePaths.contains($0.standardizedFileURL.path) }
@@ -56,7 +57,7 @@ final class LauncherCoreVolumeLocatorTests: XCTestCase {
         )
 
         let picker = LauncherReceiptBasedDestinationDefault(
-            inspector: LauncherVolumeInspector(
+            inspector: MountedVolumeInspector(
                 volumesRoot: tempRoot,
                 fileManager: fileManager,
                 removableHintProvider: { _ in false }
@@ -81,7 +82,7 @@ final class LauncherCoreVolumeLocatorTests: XCTestCase {
         try fileManager.createDirectory(at: realCard.appendingPathComponent("DCIM", isDirectory: true), withIntermediateDirectories: true)
 
         let dmgPaths = Set([dmgInstaller.path])
-        let inspector = LauncherVolumeInspector(
+        let inspector = MountedVolumeInspector(
             volumesRoot: tempRoot,
             fileManager: fileManager,
             removableHintProvider: { _ in true },
@@ -93,31 +94,31 @@ final class LauncherCoreVolumeLocatorTests: XCTestCase {
     }
 
     func testIsDiskImageDescriptionIdentifiesDiskImagesAndAllowsPhysicalMedia() {
-        XCTAssertTrue(LauncherVolumeInspector.isDiskImageDescription([
+        XCTAssertTrue(MountedVolumeInspector.isDiskImageDescription([
             kDADiskDescriptionDeviceModelKey as String: "Apple disk image Media",
         ]))
-        XCTAssertTrue(LauncherVolumeInspector.isDiskImageDescription([
+        XCTAssertTrue(MountedVolumeInspector.isDiskImageDescription([
             kDADiskDescriptionDeviceProtocolKey as String: "Disk Image",
         ]))
-        XCTAssertTrue(LauncherVolumeInspector.isDiskImageDescription([
+        XCTAssertTrue(MountedVolumeInspector.isDiskImageDescription([
             kDADiskDescriptionMediaPathKey as String: "IOService:/IOResources/IOHDIXController/IOHDIXHDDriveOutKernel@0",
         ]))
-        XCTAssertTrue(LauncherVolumeInspector.isDiskImageDescription([
+        XCTAssertTrue(MountedVolumeInspector.isDiskImageDescription([
             kDADiskDescriptionMediaPathKey as String: "IOService:/AppleDiskImageDevice@0",
         ]))
-        XCTAssertTrue(LauncherVolumeInspector.isDiskImageDescription([
+        XCTAssertTrue(MountedVolumeInspector.isDiskImageDescription([
             kDADiskDescriptionDevicePathKey as String: "IOService:/IOResources/IOHDIXController",
         ]))
-        XCTAssertTrue(LauncherVolumeInspector.isDiskImageDescription([
+        XCTAssertTrue(MountedVolumeInspector.isDiskImageDescription([
             kDADiskDescriptionDevicePathKey as String: "IOService:/AppleDiskImage",
         ]))
 
-        XCTAssertFalse(LauncherVolumeInspector.isDiskImageDescription([
+        XCTAssertFalse(MountedVolumeInspector.isDiskImageDescription([
             kDADiskDescriptionDeviceModelKey as String: "SDXC Card Reader",
             kDADiskDescriptionDeviceProtocolKey as String: "USB",
             kDADiskDescriptionMediaPathKey as String: "IOService:/AppleACPIPlatformExpert/IOUSBMassStorageDriver",
             kDADiskDescriptionDevicePathKey as String: "IOService:/AppleACPIPlatformExpert/AppleUSBHostPort",
         ]))
-        XCTAssertFalse(LauncherVolumeInspector.isDiskImageDescription([:]))
+        XCTAssertFalse(MountedVolumeInspector.isDiskImageDescription([:]))
     }
 }

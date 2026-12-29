@@ -102,36 +102,14 @@ public enum IngestPreflightError: LocalizedError, Equatable, Sendable {
                 relation: relation
             ).overlapMessage
         case .pathSchemeMismatch(let archiveScheme, let parsedArchiveScheme, let chosenScheme, let historyContainsMultipleSchemes):
-            let archiveLabel = parsedArchiveScheme?.displayLabel ?? archiveScheme
-            let chosenLabel = ImportPathScheme.parseReceiptPathSchemeString(chosenScheme)?.displayLabel ?? chosenScheme
-            var lines: [String] = [
-                "Destination path scheme mismatch.",
-                "Archive scheme: \(archiveLabel)",
-                "Chosen scheme: \(chosenLabel)",
-                "Duplicate detection is path-scoped, so using a different scheme will copy existing files to new paths.",
-            ]
-            if historyContainsMultipleSchemes {
-                lines.append("Note: earlier archive receipts also contain another scheme.")
-            }
-            if let parsedArchiveScheme {
-                if let matchingFlags = parsedArchiveScheme.cliMatchingArguments {
-                    if matchingFlags.isEmpty {
-                        lines.append("To match the archive, use the default path scheme flags.")
-                    } else {
-                        lines.append("To match the archive, pass: \(matchingFlags.joined(separator: " "))")
-                    }
-                    lines.append("To override for this run only, pass --allow-path-scheme-change.")
-                } else {
-                    lines.append("This archive uses an app-only custom folder scheme. Open Fyluro.app to match it, or pass --allow-path-scheme-change to override for this run only.")
-                }
-            } else {
-                lines.append("To override for this run only, pass --allow-path-scheme-change.")
-            }
-            return lines.joined(separator: "\n")
+            return PathSchemePreflightMessageFormatter.mismatchErrorDescription(
+                archiveScheme: archiveScheme,
+                parsedArchiveScheme: parsedArchiveScheme,
+                chosenScheme: chosenScheme,
+                historyContainsMultipleSchemes: historyContainsMultipleSchemes
+            )
         case .unreadableReceipts(let unreadableFiles):
-            let preview = unreadableFiles.prefix(5).joined(separator: ", ")
-            let suffix = unreadableFiles.count > 5 ? " (and \(unreadableFiles.count - 5) more)" : ""
-            return "Cannot verify the archive path scheme because _ingest_receipts/ contains unreadable receipt files: \(preview)\(suffix). Pass --allow-path-scheme-change to proceed for this run only."
+            return PathSchemePreflightMessageFormatter.unreadableReceiptsErrorDescription(unreadableFiles: unreadableFiles)
         case .destinationLocked(let destination):
             return "Another Fyluro import is already running for \(destination). Wait for it to finish before starting a new import."
         }

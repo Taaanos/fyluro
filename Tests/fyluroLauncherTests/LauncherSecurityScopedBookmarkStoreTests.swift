@@ -1,4 +1,5 @@
 import Foundation
+import FyluroEngine
 import XCTest
 @testable import fyluroLauncher
 
@@ -139,13 +140,13 @@ final class LauncherSecurityScopedBookmarkStoreTests: XCTestCase {
     }
 }
 
-private struct StubVolumeInspector: LauncherVolumeInspecting {
-    func mountedVolumes() -> [LauncherMountedVolume] {
+private struct StubVolumeInspector: MountedVolumeInspecting {
+    func mountedVolumes() -> [MountedVolume] {
         XCTFail("mountedVolumes should not be called when sandboxed")
         return []
     }
 
-    func likelyCardVolumes() -> [LauncherMountedVolume] {
+    func likelyCardVolumes() -> [MountedVolume] {
         XCTFail("likelyCardVolumes should not be called when sandboxed")
         return []
     }

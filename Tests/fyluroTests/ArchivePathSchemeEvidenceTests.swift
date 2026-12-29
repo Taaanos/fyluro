@@ -370,11 +370,32 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
         let tampered = "{YYYY}/{YYYY}-{MM}-{DD}/{camera_model}/<filename> ; _unsorted/<filename>"
         XCTAssertNil(ImportPathScheme.parseReceiptPathSchemeString(tampered))
 
-        // Unknown future format falls back to raw string equality.
+        // Unknown future format falls back to trimmed raw string equality via ImportPathScheme.schemesMatch.
         let futureFormat = "{future_token}/{YYYY}/<filename> ; _unsorted/<filename>"
         XCTAssertNil(ImportPathScheme.parseReceiptPathSchemeString(futureFormat))
         XCTAssertTrue(ImportPathScheme.schemesMatch(futureFormat, futureFormat))
+        XCTAssertTrue(ImportPathScheme.schemesMatch("  \(futureFormat)\n", futureFormat))
         XCTAssertFalse(ImportPathScheme.schemesMatch(futureFormat, receiptString))
+
+        let paddedFutureScheme = ImportPathScheme(
+            template: try FolderTemplate(canonicalString: "{YYYY}/{MM}")
+        )
+        let matchingRawResolution = ArchivePathSchemeResolution.detected(
+            schemeString: "  \(paddedFutureScheme.receiptPathSchemeString)\n",
+            parsedScheme: nil,
+            sessionID: "future-match",
+            recordedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            historyContainsMultipleSchemes: false
+        )
+        XCTAssertEqual(
+            ArchivePathSchemeEvaluator.evaluate(
+                resolution: matchingRawResolution,
+                chosenScheme: paddedFutureScheme,
+                dryRun: false,
+                allowSchemeChange: false
+            ),
+            .allow
+        )
 
         let futureResolution = ArchivePathSchemeResolution.detected(
             schemeString: futureFormat,

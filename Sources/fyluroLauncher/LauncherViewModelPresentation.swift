@@ -57,8 +57,14 @@ extension LauncherViewModel {
             let historyContainsMultipleSchemes,
             let resolution
         ):
-            let archiveLabel = parsedArchiveScheme?.displayLabel ?? archiveScheme
-            let chosenLabel = ImportPathScheme.parseReceiptPathSchemeString(chosenScheme)?.displayLabel ?? chosenScheme
+            let archiveLabel = PathSchemePreflightMessageFormatter.displayLabel(
+                forRawScheme: archiveScheme,
+                parsedScheme: parsedArchiveScheme
+            )
+            let chosenLabel = PathSchemePreflightMessageFormatter.displayLabel(
+                forRawScheme: chosenScheme,
+                parsedScheme: nil
+            )
             switch resolution {
             case .pending:
                 var detail = "This archive uses \(archiveLabel). Your Settings use \(chosenLabel). Earlier files will not match as duplicates under a different layout."
@@ -87,20 +93,19 @@ extension LauncherViewModel {
                 )
             }
         case .unreadableReceipts(let unreadableFiles, let overrideAccepted):
-            let preview = unreadableFiles.prefix(3).joined(separator: ", ")
-            let suffix = unreadableFiles.count > 3 ? " (and \(unreadableFiles.count - 3) more)" : ""
+            let summary = PathSchemePreflightMessageFormatter.unreadableFileListSummary(unreadableFiles, maxShown: 3)
             if overrideAccepted {
                 return LauncherPathSchemeBannerContent(
                     tone: .attention,
                     title: "Continuing with unreadable receipts",
-                    text: "Could not read \(preview)\(suffix). The override will be recorded in this receipt.",
+                    text: "Could not read \(summary). The override will be recorded in this receipt.",
                     actions: .cancelUnreadableOverride
                 )
             }
             return LauncherPathSchemeBannerContent(
                 tone: .attention,
                 title: "Cannot check archive folder scheme",
-                text: "_ingest_receipts/ contains unreadable receipt files: \(preview)\(suffix).",
+                text: "_ingest_receipts/ contains unreadable receipt files: \(summary).",
                 actions: .continueUnreadable
             )
         }

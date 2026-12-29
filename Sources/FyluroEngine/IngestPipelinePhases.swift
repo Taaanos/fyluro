@@ -43,7 +43,7 @@ extension IngestSession {
             "pick_source": context.pickSource,
             "pick_dest": context.pickDestination,
             "path_scheme": context.pathSchemeString,
-            "film_mode": filmModeReceiptPayload(context.filmModeOverride),
+            "film_mode": FilmModeOverride.receiptPayload(for: context.filmModeOverride),
             "camera_catalog_used": context.useCameraCatalog,
             "hardware_verification": context.hardwareVerification,
             "receipt_path": receiptWriter.sink.path,
@@ -54,43 +54,6 @@ extension IngestSession {
         }
 
         try receiptWriter.append(eventType: .sessionStarted, phase: .scan, data: sessionStartedData)
-    }
-
-    private func filmModeReceiptPayload(_ override: FilmModeOverride?) -> [String: Any] {
-        guard let override else {
-            return ["used": false]
-        }
-        var payload: [String: Any] = [
-            "used": true,
-            "year": override.year,
-            "month": override.month,
-            "camera": override.camera,
-        ]
-        if let filmStock = override.filmStock {
-            payload["film_stock"] = filmStock
-        }
-        if let iso = override.iso {
-            payload["iso"] = iso
-        }
-        if let lens = override.lens {
-            payload["lens"] = lens
-        }
-        if let shotAtISO = override.shotAtISO {
-            payload["shot_at_iso"] = shotAtISO
-        }
-        if let developmentNotes = override.developmentNotes {
-            payload["development_notes"] = developmentNotes
-        }
-        if let scannerSetup = override.scannerSetup {
-            payload["scanner"] = scannerSetup
-        }
-        if let creator = override.creator {
-            payload["creator"] = creator
-        }
-        if let copyright = override.copyright {
-            payload["copyright"] = copyright
-        }
-        return payload
     }
 
     func executePipelinePhases(
@@ -324,16 +287,7 @@ extension IngestSession {
             try receiptWriter.append(
                 eventType: .libraryFileHashChanged,
                 phase: .plan,
-                data: [
-                    "path": warning.relativeSourcePath,
-                    "source_path": warning.sourcePath,
-                    "final_path": warning.finalPath,
-                    "bytes": warning.bytes,
-                    "hash_sha256_receipt": warning.receiptHashSHA256,
-                    "hash_sha256_disk": warning.diskHashSHA256,
-                    "receipt_session_id": warning.receiptSessionID,
-                    "message": warning.message,
-                ],
+                data: warning.receiptPayload,
                 flushPolicy: .deferred
             )
         }

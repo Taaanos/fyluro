@@ -151,20 +151,8 @@ struct FinalSummaryRenderer {
                 "errors": result.counts.errors,
             ],
         ]
-        if !result.libraryFileHashChangedWarnings.isEmpty {
-            output["library_file_hash_changed_count"] = result.libraryFileHashChangedWarnings.count
-            output["library_file_hash_changed"] = result.libraryFileHashChangedWarnings.prefix(200).map { warning -> [String: Any] in
-                [
-                    "path": warning.relativeSourcePath,
-                    "source_path": warning.sourcePath,
-                    "final_path": warning.finalPath,
-                    "bytes": warning.bytes,
-                    "hash_sha256_receipt": warning.receiptHashSHA256,
-                    "hash_sha256_disk": warning.diskHashSHA256,
-                    "receipt_session_id": warning.receiptSessionID,
-                    "message": warning.message,
-                ]
-            }
+        for (key, value) in LibraryFileHashChangedWarning.summaryReceiptFields(for: result.libraryFileHashChangedWarnings) {
+            output[key] = value
         }
         for (key, value) in result.pathSchemePreflightNotice.receiptPayload {
             output[key] = value

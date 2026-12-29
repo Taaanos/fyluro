@@ -56,6 +56,31 @@ public struct LibraryFileHashChangedWarning: Equatable, Sendable {
         self.receiptSessionID = receiptSessionID
         self.message = message ?? "Existing library file hash differs from prior receipt \(receiptSessionID); incoming file will be saved with a conflict suffix."
     }
+
+    public static let maxSummaryPayloadCount = 200
+
+    public var receiptPayload: [String: Any] {
+        [
+            "path": relativeSourcePath,
+            "source_path": sourcePath,
+            "final_path": finalPath,
+            "bytes": bytes,
+            "hash_sha256_receipt": receiptHashSHA256,
+            "hash_sha256_disk": diskHashSHA256,
+            "receipt_session_id": receiptSessionID,
+            "message": message,
+        ]
+    }
+
+    public static func summaryReceiptFields(for warnings: [LibraryFileHashChangedWarning]) -> [String: Any] {
+        guard !warnings.isEmpty else {
+            return [:]
+        }
+        return [
+            "library_file_hash_changed_count": warnings.count,
+            "library_file_hash_changed": warnings.prefix(maxSummaryPayloadCount).map(\.receiptPayload),
+        ]
+    }
 }
 
 public enum LibraryReceiptHashParser: Sendable {

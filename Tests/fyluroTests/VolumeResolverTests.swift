@@ -1,4 +1,5 @@
 import Foundation
+import FyluroEngine
 import XCTest
 @testable import fyluro
 
@@ -163,7 +164,7 @@ final class VolumesWatcherTests: XCTestCase {
     }
 }
 
-private final class StubInspector: VolumeInspecting {
+private final class StubInspector: MountedVolumeInspecting {
     private let mounted: [MountedVolume]
     private let likely: [MountedVolume]
 
@@ -207,7 +208,7 @@ private final class StubDestinationMemory: DestinationRemembering {
     }
 }
 
-private final class SequencedLikelyInspector: VolumeInspecting {
+private final class SequencedLikelyInspector: MountedVolumeInspecting {
     private let sequences: [[MountedVolume]]
     private var index = 0
 

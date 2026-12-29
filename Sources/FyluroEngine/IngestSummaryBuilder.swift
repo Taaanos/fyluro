@@ -143,26 +143,14 @@ extension IngestSession {
             "per_file_outcomes": perFileOutcomes,
             "pdf_summary_path": pdfSummaryPath ?? "not_written",
             "resume_hook": receiptWriter.resumeHook(),
-            "film_mode": filmModeSummaryPayload(
-                override: filmModeOverride,
-                applied: filmModeExifApplied,
-                skipped: filmModeExifSkipped
+            "film_mode": FilmModeOverride.receiptPayload(
+                for: filmModeOverride,
+                exifAppliedCount: filmModeExifApplied,
+                exifSkippedCount: filmModeExifSkipped
             ),
         ]
-        if !libraryFileHashChangedWarnings.isEmpty {
-            summary["library_file_hash_changed_count"] = libraryFileHashChangedWarnings.count
-            summary["library_file_hash_changed"] = libraryFileHashChangedWarnings.prefix(200).map { warning -> [String: Any] in
-                [
-                    "path": warning.relativeSourcePath,
-                    "source_path": warning.sourcePath,
-                    "final_path": warning.finalPath,
-                    "bytes": warning.bytes,
-                    "hash_sha256_receipt": warning.receiptHashSHA256,
-                    "hash_sha256_disk": warning.diskHashSHA256,
-                    "receipt_session_id": warning.receiptSessionID,
-                    "message": warning.message,
-                ]
-            }
+        for (key, value) in LibraryFileHashChangedWarning.summaryReceiptFields(for: libraryFileHashChangedWarnings) {
+            summary[key] = value
         }
         for (key, value) in pathSchemePreflightNotice.receiptPayload {
             summary[key] = value
@@ -173,48 +161,6 @@ extension IngestSession {
         return summary
     }
 
-    private func filmModeSummaryPayload(
-        override: FilmModeOverride?,
-        applied: Int,
-        skipped: Int
-    ) -> [String: Any] {
-        guard let override else {
-            return ["used": false]
-        }
-        var payload: [String: Any] = [
-            "used": true,
-            "year": override.year,
-            "month": override.month,
-            "camera": override.camera,
-            "exif_applied_count": applied,
-            "exif_skipped_count": skipped,
-        ]
-        if let filmStock = override.filmStock {
-            payload["film_stock"] = filmStock
-        }
-        if let iso = override.iso {
-            payload["iso"] = iso
-        }
-        if let lens = override.lens {
-            payload["lens"] = lens
-        }
-        if let shotAtISO = override.shotAtISO {
-            payload["shot_at_iso"] = shotAtISO
-        }
-        if let developmentNotes = override.developmentNotes {
-            payload["development_notes"] = developmentNotes
-        }
-        if let scannerSetup = override.scannerSetup {
-            payload["scanner"] = scannerSetup
-        }
-        if let creator = override.creator {
-            payload["creator"] = creator
-        }
-        if let copyright = override.copyright {
-            payload["copyright"] = copyright
-        }
-        return payload
-    }
     func buildDateRange(candidates: [MediaCandidate], formatter: ISO8601DateFormatter) -> [String: Any] {
         guard !candidates.isEmpty else {
             return ["start": "unknown", "end": "unknown"]

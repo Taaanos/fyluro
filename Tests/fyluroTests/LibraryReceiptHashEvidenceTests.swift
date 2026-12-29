@@ -298,6 +298,75 @@ final class LibraryReceiptHashEvidenceTests: XCTestCase {
         XCTAssertEqual(entries.first?["final_path"] as? String, "/dest/2026/A.JPG")
     }
 
+    func testWarningReceiptPayloadSummaryCapAndFilmModeReceiptPayload() throws {
+        let warning = LibraryFileHashChangedWarning(
+            relativeSourcePath: "DCIM/A.JPG",
+            sourcePath: "/src/DCIM/A.JPG",
+            finalPath: "/dest/2026/A.JPG",
+            bytes: 1234,
+            receiptHashSHA256: String(repeating: "a", count: 64),
+            diskHashSHA256: String(repeating: "b", count: 64),
+            receiptSessionID: "sess-1"
+        )
+        let payload = warning.receiptPayload
+        XCTAssertEqual(
+            Set(payload.keys),
+            [
+                "path",
+                "source_path",
+                "final_path",
+                "bytes",
+                "hash_sha256_receipt",
+                "hash_sha256_disk",
+                "receipt_session_id",
+                "message",
+            ]
+        )
+        XCTAssertEqual(payload["bytes"] as? Int64, 1234)
+        XCTAssertEqual(payload["receipt_session_id"] as? String, "sess-1")
+
+        XCTAssertTrue(LibraryFileHashChangedWarning.summaryReceiptFields(for: []).isEmpty)
+        let manyWarnings = Array(repeating: warning, count: 205)
+        let summaryFields = LibraryFileHashChangedWarning.summaryReceiptFields(for: manyWarnings)
+        XCTAssertEqual(summaryFields["library_file_hash_changed_count"] as? Int, 205)
+        let cappedEntries = try XCTUnwrap(summaryFields["library_file_hash_changed"] as? [[String: Any]])
+        XCTAssertEqual(cappedEntries.count, 200)
+
+        let unusedPayload = FilmModeOverride.receiptPayload(for: nil, exifAppliedCount: 4, exifSkippedCount: 1)
+        XCTAssertEqual(unusedPayload.keys.sorted(), ["used"])
+        XCTAssertEqual(unusedPayload["used"] as? Bool, false)
+
+        let fullOverride = FilmModeOverride(
+            year: 1998,
+            month: 7,
+            camera: "Nikon FM2",
+            lens: "50mm f/1.4",
+            filmStock: "Portra 400",
+            iso: 400,
+            shotAtISO: 800,
+            developmentNotes: "Push +1",
+            scannerSetup: "Noritsu HS-1800",
+            creator: "Alice",
+            copyright: "(c) Alice"
+        )
+        let sessionStartedPayload = FilmModeOverride.receiptPayload(for: fullOverride)
+        XCTAssertEqual(
+            Set(sessionStartedPayload.keys),
+            [
+                "used", "year", "month", "camera",
+                "film_stock", "iso", "lens", "shot_at_iso",
+                "development_notes", "scanner", "creator", "copyright",
+            ]
+        )
+        XCTAssertNil(sessionStartedPayload["exif_applied_count"])
+        XCTAssertNil(sessionStartedPayload["exif_skipped_count"])
+
+        let summaryPayload = FilmModeOverride.receiptPayload(for: fullOverride, exifAppliedCount: 12, exifSkippedCount: 3)
+        XCTAssertEqual(summaryPayload["exif_applied_count"] as? Int, 12)
+        XCTAssertEqual(summaryPayload["exif_skipped_count"] as? Int, 3)
+        XCTAssertEqual(summaryPayload["scanner"] as? String, "Noritsu HS-1800")
+    }
+
     private func jsonLine(_ object: [String: Any]) throws -> Data {
         try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }

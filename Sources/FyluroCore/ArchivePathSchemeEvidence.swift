@@ -165,7 +165,7 @@ public enum ArchivePathSchemeEvaluator {
                 if effectiveParsedArchive.template == chosenScheme.template {
                     return .allow
                 }
-            } else if archiveScheme == chosenSchemeString {
+            } else if ImportPathScheme.schemesMatch(archiveScheme, chosenSchemeString) {
                 return .allow
             }
             if dryRun {

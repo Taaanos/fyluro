@@ -140,14 +140,6 @@ public struct ImportPathScheme: Equatable, Sendable {
         return arguments
     }
 
-    public func pathPrefixComponents(captureDate: Date?, cameraLabel: String) -> [String] {
-        var components = chronologicalComponents(for: captureDate)
-        if includeCameraFolder {
-            components.append(cameraLabel)
-        }
-        return components
-    }
-
     /// Audio's v1 flat-bucket path: `<chronological>/audio/<filename>`,
     /// unconditionally -- unlike Photos/Videos, this ignores
     /// `includeCameraFolder` and never appends a media-type subfolder (see
@@ -164,47 +156,5 @@ public struct ImportPathScheme: Equatable, Sendable {
             return components
         }
         return ["_unsorted", CameraLabeler.audioLabel]
-    }
-
-    public func compressionDirectoryName(
-        mediaType: MediaType,
-        photoCompressionBucket: PhotoCompressionBucket?
-    ) -> String? {
-        guard splitPhotoCompression, mediaType == .photo else {
-            return nil
-        }
-
-        return (photoCompressionBucket ?? .nonRaw).rawValue
-    }
-
-    private func chronologicalComponents(for captureDate: Date?) -> [String] {
-        guard let captureDate else {
-            return ["_unsorted"]
-        }
-
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .autoupdatingCurrent
-        let components = calendar.dateComponents([.year, .month], from: captureDate)
-
-        guard let year = components.year, let month = components.month else {
-            return ["_unsorted"]
-        }
-
-        switch chronologicalLayout ?? .yearYearMonthCompact {
-        case .yearYearMonthCompact:
-            return [
-                String(year),
-                String(format: "%04d%02d", year, month),
-            ]
-        case .yearMonthNested:
-            return [
-                String(year),
-                String(format: "%02d", month),
-            ]
-        case .yearOnly:
-            return [
-                String(year),
-            ]
-        }
     }
 }

@@ -104,46 +104,13 @@ extension FyluroCLI {
     }
 
     private func warnIfPathSchemePreflightNoticed(_ notice: PathSchemePreflightNotice) {
-        switch notice {
-        case .none, .overridden, .overriddenUnreadableReceipts:
+        guard let warning = PathSchemePreflightMessageFormatter.dryRunWarning(
+            for: notice,
+            sanitize: TerminalTextSanitizer.sanitize
+        ) else {
             return
-        case .dryRunMismatch(
-            let archiveScheme,
-            let parsedArchiveScheme,
-            let chosenScheme,
-            let historyContainsMultipleSchemes
-        ):
-            let archiveLabel = parsedArchiveScheme?.displayLabel ?? archiveScheme
-            let chosenLabel = ImportPathScheme.parseReceiptPathSchemeString(chosenScheme)?.displayLabel ?? chosenScheme
-            var lines: [String] = [
-                "warning: destination path scheme mismatch (dry run continued).",
-                "  archive scheme: \(TerminalTextSanitizer.sanitize(archiveLabel))",
-                "  chosen scheme: \(TerminalTextSanitizer.sanitize(chosenLabel))",
-            ]
-            if historyContainsMultipleSchemes {
-                lines.append("  note: earlier archive receipts also contain another scheme.")
-            }
-            if let parsedArchiveScheme {
-                if let matchingFlags = parsedArchiveScheme.cliMatchingArguments {
-                    if matchingFlags.isEmpty {
-                        lines.append("  to match the archive, use the default path scheme flags.")
-                    } else {
-                        lines.append("  to match the archive, pass: \(matchingFlags.joined(separator: " "))")
-                    }
-                    lines.append("  for a real run, match the archive scheme or pass --allow-path-scheme-change.")
-                } else {
-                    lines.append("  note: this archive uses an app-only custom folder scheme. Use Fyluro.app to match it, or pass --allow-path-scheme-change for a real run.")
-                }
-            } else {
-                lines.append("  for a real run, match the archive scheme or pass --allow-path-scheme-change.")
-            }
-            FileHandle.standardError.write(Data((lines.joined(separator: "\n") + "\n").utf8))
-        case .dryRunUnreadableReceipts(let unreadableFiles):
-            let preview = unreadableFiles.prefix(5).map(TerminalTextSanitizer.sanitize).joined(separator: ", ")
-            let suffix = unreadableFiles.count > 5 ? " (and \(unreadableFiles.count - 5) more)" : ""
-            let message = "warning: cannot verify archive path scheme because _ingest_receipts/ contains unreadable receipt files: \(preview)\(suffix) (dry run continued; a real run requires --allow-path-scheme-change).\n"
-            FileHandle.standardError.write(Data(message.utf8))
         }
+        FileHandle.standardError.write(Data((warning + "\n").utf8))
     }
 
     private func warnIfLibraryFilesChanged(_ warnings: [LibraryFileHashChangedWarning]) {

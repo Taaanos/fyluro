@@ -567,7 +567,6 @@ extension LauncherViewModel {
         }
 
         let chosenScheme = pathSchemeSettingsStore.appliedConfiguration.corePathScheme
-        let chosenSchemeString = chosenScheme.receiptPathSchemeString
         let destinationURL = URL(fileURLWithPath: trimmedDestinationPath, isDirectory: true)
         let cache = destinationPathSchemeCache
         let inspector = pathSchemeInspector
@@ -587,22 +586,33 @@ extension LauncherViewModel {
                 return
             }
 
-            switch resolution {
-            case .noEvidence:
+            let decision = ArchivePathSchemeEvaluator.evaluate(
+                resolution: resolution,
+                chosenScheme: chosenScheme,
+                dryRun: false,
+                allowSchemeChange: false
+            )
+            switch decision {
+            case .allow,
+                 .allowWithOverride,
+                 .allowWithUnreadableOverride,
+                 .allowDryRunWithMismatchWarning,
+                 .allowDryRunWithUnreadableWarning:
                 self.destinationPathSchemeState = .compatible
-            case .detected(let archiveScheme, let parsedArchiveScheme, _, _, let historyContainsMultipleSchemes):
-                if ImportPathScheme.schemesMatch(archiveScheme, chosenSchemeString) {
-                    self.destinationPathSchemeState = .compatible
-                } else {
-                    self.destinationPathSchemeState = .mismatch(
-                        archiveScheme: archiveScheme,
-                        parsedArchiveScheme: parsedArchiveScheme,
-                        chosenScheme: chosenSchemeString,
-                        historyContainsMultipleSchemes: historyContainsMultipleSchemes,
-                        resolution: .pending
-                    )
-                }
-            case .unreadableReceipts(let unreadableFiles):
+            case .blockMismatch(
+                let archiveScheme,
+                let parsedArchiveScheme,
+                let chosenScheme,
+                let historyContainsMultipleSchemes
+            ):
+                self.destinationPathSchemeState = .mismatch(
+                    archiveScheme: archiveScheme,
+                    parsedArchiveScheme: parsedArchiveScheme,
+                    chosenScheme: chosenScheme,
+                    historyContainsMultipleSchemes: historyContainsMultipleSchemes,
+                    resolution: .pending
+                )
+            case .blockUnreadableReceipts(let unreadableFiles):
                 appLogger.logApp(
                     .warn,
                     "destination_unreadable_receipts",

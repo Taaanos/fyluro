@@ -1,113 +1,11 @@
 import Foundation
 import FyluroCore
+import FyluroEngine
 #if canImport(Darwin)
 import Darwin
 #else
 import Glibc
 #endif
-
-struct MountedVolume: Equatable {
-    let path: String
-    let hasDCIM: Bool
-    let isRemovable: Bool?
-
-    var heuristicScore: Int {
-        var score = 0
-        if hasDCIM {
-            score += 3
-        }
-        if isRemovable == true {
-            score += 1
-        }
-        return score
-    }
-}
-
-protocol VolumeInspecting {
-    func mountedVolumes() -> [MountedVolume]
-    func likelyCardVolumes() -> [MountedVolume]
-}
-
-struct VolumeInspector: VolumeInspecting {
-    let volumesRoot: URL
-    let fileManager: FileManager
-    private let removableHintProvider: (URL) -> Bool?
-
-    init(
-        volumesRoot: URL = URL(fileURLWithPath: "/Volumes", isDirectory: true),
-        fileManager: FileManager = .default,
-        removableHintProvider: @escaping (URL) -> Bool? = VolumeInspector.defaultRemovableHint(for:)
-    ) {
-        self.volumesRoot = volumesRoot
-        self.fileManager = fileManager
-        self.removableHintProvider = removableHintProvider
-    }
-
-    func mountedVolumes() -> [MountedVolume] {
-        let resourceKeys: Set<URLResourceKey> = [.isDirectoryKey, .isHiddenKey]
-        let volumeURLs: [URL]
-        do {
-            volumeURLs = try fileManager.contentsOfDirectory(
-                at: volumesRoot,
-                includingPropertiesForKeys: Array(resourceKeys),
-                options: [.skipsHiddenFiles]
-            )
-        } catch {
-            return []
-        }
-
-        var volumes: [MountedVolume] = []
-        volumes.reserveCapacity(volumeURLs.count)
-
-        for volumeURL in volumeURLs {
-            guard let values = try? volumeURL.resourceValues(forKeys: resourceKeys),
-                  values.isDirectory == true,
-                  values.isHidden != true else {
-                continue
-            }
-
-            let standardizedPath = volumeURL.standardizedFileURL.path
-            var dcimIsDir: ObjCBool = false
-            let hasDCIM = fileManager.fileExists(
-                atPath: volumeURL.appendingPathComponent("DCIM", isDirectory: true).path,
-                isDirectory: &dcimIsDir
-            ) && dcimIsDir.boolValue
-
-            volumes.append(MountedVolume(
-                path: standardizedPath,
-                hasDCIM: hasDCIM,
-                isRemovable: removableHintProvider(volumeURL)
-            ))
-        }
-
-        return volumes.sorted(by: VolumeInspector.sortVolumes(_:_:))
-    }
-
-    func likelyCardVolumes() -> [MountedVolume] {
-        mountedVolumes()
-            .filter { $0.hasDCIM || $0.isRemovable == true }
-            .sorted(by: VolumeInspector.sortLikelyVolumes(_:_:))
-    }
-
-    private static func sortVolumes(_ lhs: MountedVolume, _ rhs: MountedVolume) -> Bool {
-        lhs.path < rhs.path
-    }
-
-    private static func sortLikelyVolumes(_ lhs: MountedVolume, _ rhs: MountedVolume) -> Bool {
-        if lhs.heuristicScore != rhs.heuristicScore {
-            return lhs.heuristicScore > rhs.heuristicScore
-        }
-        return lhs.path < rhs.path
-    }
-
-    static func defaultRemovableHint(for volumeURL: URL) -> Bool? {
-        let keys: Set<URLResourceKey> = [.volumeIsRemovableKey]
-        guard let values = try? volumeURL.resourceValues(forKeys: keys) else {
-            return nil
-        }
-        return values.volumeIsRemovable
-    }
-}
 
 enum VolumesWatcherError: Error, LocalizedError, Equatable {
     case timedOut(seconds: Int)
@@ -125,13 +23,13 @@ protocol VolumesWatching {
 }
 
 struct VolumesWatcher: VolumesWatching {
-    let inspector: VolumeInspecting
+    let inspector: MountedVolumeInspecting
     let pollInterval: TimeInterval
     let sleep: (TimeInterval) -> Void
     let now: () -> Date
 
     init(
-        inspector: VolumeInspecting = VolumeInspector(),
+        inspector: MountedVolumeInspecting = MountedVolumeInspector(diskImageHintProvider: { _ in false }),
         pollInterval: TimeInterval = 0.5,
         sleep: @escaping (TimeInterval) -> Void = { duration in
             Thread.sleep(forTimeInterval: duration)
@@ -174,33 +72,8 @@ struct ReceiptBasedDestinationMemory: DestinationRemembering {
     }
 
     func loadLastDestinationPath(from mountedVolumes: [MountedVolume]) -> String? {
-        var bestMatch: (path: String, date: Date)?
-        let keys: Set<URLResourceKey> = [.contentModificationDateKey]
-
-        for volume in mountedVolumes {
-            let receiptsDir = URL(fileURLWithPath: volume.path, isDirectory: true)
-                .appendingPathComponent("_ingest_receipts", isDirectory: true)
-            var isDir: ObjCBool = false
-            guard fileManager.fileExists(atPath: receiptsDir.path, isDirectory: &isDir),
-                  isDir.boolValue else {
-                continue
-            }
-
-            guard let values = try? receiptsDir.resourceValues(forKeys: keys),
-                  let modifiedAt = values.contentModificationDate else {
-                continue
-            }
-
-            if let current = bestMatch {
-                if modifiedAt > current.date {
-                    bestMatch = (volume.path, modifiedAt)
-                }
-            } else {
-                bestMatch = (volume.path, modifiedAt)
-            }
-        }
-
-        return bestMatch?.path
+        ReceiptBasedDestinationLocator(fileManager: fileManager)
+            .mostRecentDestinationPath(in: mountedVolumes)
     }
 }
 
@@ -246,7 +119,7 @@ struct VolumeResolver {
     let detectTimeoutSeconds: Int
     let forceSourcePicker: Bool
     let forceDestinationPicker: Bool
-    let inspector: VolumeInspecting
+    let inspector: MountedVolumeInspecting
     let watcher: VolumesWatching
     let destinationMemory: DestinationRemembering
     let logger: StructuredLogger
@@ -260,7 +133,7 @@ struct VolumeResolver {
         detectTimeoutSeconds: Int = 60,
         forceSourcePicker: Bool = false,
         forceDestinationPicker: Bool = false,
-        inspector: VolumeInspecting = VolumeInspector(),
+        inspector: MountedVolumeInspecting = MountedVolumeInspector(diskImageHintProvider: { _ in false }),
         watcher: VolumesWatching? = nil,
         destinationMemory: DestinationRemembering = ReceiptBasedDestinationMemory(),
         logger: StructuredLogger,
