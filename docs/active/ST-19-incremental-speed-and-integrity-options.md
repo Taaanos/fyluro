@@ -2,7 +2,7 @@
 
 **Status:** `parked` (preliminary research only; not scheduled)
 **Raised:** 2026-11-20 · **Type:** Preliminary research and design evaluation (requires owner decisions, an ADR, and spec review before any code)
-**Related:** `I-2`, `I-3`, `I-5`, `I-7`, [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 1, 3, 7, 8, 11), [001-no-verification-opt-out.md](../../decisions/001-no-verification-opt-out.md), [005-hardware-verification-cache-bypass.md](../../decisions/005-hardware-verification-cache-bypass.md), `ST-13`, `ST-18`.
+**Related:** `I-2`, `I-3`, `I-5`, `I-7`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) (Sections 1, 3, 7, 8, 11), [001-no-verification-opt-out.md](../decisions/001-no-verification-opt-out.md), [005-hardware-verification-cache-bypass.md](../decisions/005-hardware-verification-cache-bypass.md), `ST-13`, `ST-18`.
 
 > [!NOTE]
 > **Preliminary research:** This file records initial analysis only. None of these options are approved or scheduled. Every option must obey the priority order in `ROL-6` Section 1 (`Data integrity > Storage medium safety and longevity > Raw speed`) unless the owner explicitly approves a spec and ADR change.
@@ -16,13 +16,13 @@ Every candidate below keeps drive wear equal to or lower than the current baseli
 ## Current baseline (100 GB import)
 
 - **Fresh import:** 100 GB card read + 100 GB staging write (`F_NOCACHE`) + 1 `F_FULLFSYNC` barrier + 100 GB physical read-back (`F_NOCACHE`) = **200 GB destination I/O**.
-- **Repeat import (100% duplicates already in library):** [IngestPreparationService.swift](../../../Sources/FyluroCore/IngestPreparationService.swift) currently passes `existingFinalFiles: [:]`. Every file copies to staging, verifies from physical media, gets hashed against the final library during [StagingCommitEngine.swift](../../../Sources/FyluroEngine/StagingCommitEngine.swift), and then deletes from staging = **300 GB destination I/O** (including 100 GB of wasted SSD writes).
+- **Repeat import (100% duplicates already in library):** Resolved by `ST-25` (`ADR-012`). [IngestPreparationService.swift](../../Sources/FyluroCore/IngestPreparationService.swift) and `PreCopyDuplicateChecker` now verify existing library files by live SHA-256 during `plan` and skip staging writes for confirmed duplicates. The original pre-`ST-25` baseline copied 100 GB to staging before deleting it at commit time ([StagingCommitEngine.swift](../../Sources/FyluroEngine/StagingCommitEngine.swift)).
 
 ## Candidate options (reconsidered)
 
-### Option 0: Live-hash pre-copy duplicate skip against the final library (zero integrity loss)
+### Option 0: Live-hash pre-copy duplicate skip against the final library — Done (shipped in `ST-25`)
 
-> **Promoted:** Split out as [ST-25: Live-hash pre-copy duplicate skip (incremental ingest)](live-hash-pre-copy-duplicate-skip.md) on 2026-12-27.
+> **Done:** Shipped as [ST-25: Live-hash pre-copy duplicate skip (incremental ingest)](../archive/stories/ST-25-live-hash-pre-copy-duplicate-skip.md) (`ADR-012`, 2026-12-27).
 
 Before copying a file into staging, check whether the planned **final destination path in the library** already exists with the exact same byte size.
 - On fresh imports, the file does not exist, so the check costs one `stat()` call.
@@ -103,11 +103,11 @@ Copy all files to staging, run one `F_FULLFSYNC` barrier, verify only `stat().st
 
 ## Open questions (for future evaluation)
 
-1. Should **Option 0** (live-hash pre-copy duplicate skip against the final library, zero integrity loss) be split out as a standalone enhancement?
+1. ~~Should **Option 0** (live-hash pre-copy duplicate skip against the final library, zero integrity loss) be split out as a standalone enhancement?~~ **Done in `ST-25`.**
 2. If Fyluro ever offers a speed-vs-integrity setting (`ST-18`), should it stop at **Option 1** (OS-cached) and **Option 2** (sampled large-file verify), and permanently exclude **Option 3** and **Option 4**?
 3. How should the receipt and `VERIFIED` badge label a run that used sampled or OS-cached verification so the user is never misled about `VERIFIED`?
 
 ## Next step
 
-Option 0 is now tracked in [ST-25](live-hash-pre-copy-duplicate-skip.md).
+Option 0 is shipped in [ST-25](../archive/stories/ST-25-live-hash-pre-copy-duplicate-skip.md).
 Keep the remaining options in this file parked as preliminary research.

@@ -41,7 +41,7 @@ Invariant changes require user approval and a spec update in the same commit.
 - **Tooling, test script, or build:** Settle open questions and build the smallest safe change. Run `swift test` or changed scripts. Skip "Spec check" if no spec section applies.
 - **Docs only:** Read the spec only if the doc describes product behavior. Skip `swift test` and `scripts/run-e2e-tests.sh`.
 - **Questions, reviews, or investigations:** Do not edit files or run build or test commands unless asked.
-- **Work tracking:** Read `docs/work/README.md` only when you select work, check open bugs in the same area, or update ticket status.
+- **Work tracking:** Read `docs/NOW.md` first when you select work, check open bugs, or update ticket status. See `docs/BACKLOG.md` for unbuilt ideas.
 
 ### Commits
 - Make one commit per ticket or logical change. Stage only changed files.
@@ -114,7 +114,7 @@ Work on one vertical slice per session.
 - Other code: do not refactor it.
 - Put cleanup in a separate `refactor:` commit before the behavior commit.
 - Do not refactor an invariant guard in the same commit as a behavior change.
-- If the cleanup is larger than the change itself, stop. Log it in `docs/work/` and ask the user.
+- If the cleanup is larger than the change itself, stop. Log it in `docs/NOW.md` or `docs/BACKLOG.md` and ask the user.
 - Run `scripts/check-architecture.sh`. Violation counts must not go up.
 - When you remove a violation, run `scripts/check-architecture.sh --update` in the same commit.
 
@@ -147,6 +147,15 @@ Write all new or edited docs and all chat replies in ASD-STE100:
 - Read `docs/decisions.md` before architectural or cross-cutting changes. Open `docs/decisions/NNN-slug.md` only when full context is needed.
 - Record new architectural, boundary, or cross-cutting product decisions as `docs/decisions/NNN-slug.md` (`ADR-NNN`) with one row in `docs/decisions.md`.
 - Never renumber old ADRs. Mark a superseded ADR in place with `Superseded by ADR-M`.
+
+## Project Tracking
+
+Use folder-as-status tracking under `docs/`:
+- Read `docs/NOW.md` first before you start or select work.
+- Log new bugs directly in `docs/NOW.md`. Do not add loose bug-report files in `docs/`.
+- Keep genuinely unbuilt ideas in `docs/BACKLOG.md`.
+- Create a spec in `docs/active/<id>-<slug>.md` only when implementation starts (or for a parked spec with open design decisions).
+- Move finished specs to `docs/archive/stories/` and closed reports or audits to `docs/archive/reports/` in the same commit. Update `docs/NOW.md` in that commit.
 
 ## References (load only when needed)
 

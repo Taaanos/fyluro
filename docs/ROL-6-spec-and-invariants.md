@@ -544,4 +544,4 @@ This spec explicitly covers:
 | Source volume eject (`ST-2`) | 2, I-1, I-5 | `Tests/fyluroTests/SourceEjectEligibilityTests.swift`, `Tests/FyluroEngineTests/VolumeEjectorTests.swift`, `Tests/fyluroTests/CLIEjectTests.swift`, `Tests/fyluroLauncherTests/LauncherEjectTests.swift` |
 
 ## Known issues
-Bugs and gaps are not part of this spec. They are in `docs/work/bugs.md`.
+Bugs and gaps are not part of this spec. They are in `docs/NOW.md`.

@@ -2,7 +2,7 @@
 
 **Status:** `parked` (tentative; added 2026-12-27; owner may or may not revisit)
 **Raised:** 2026-12-27 · **Type:** New workflow / architecture (needs owner approval of `ADR-013` and `ROL-6` updates before code)
-**Spec / Invariants:** `I-1` to `I-10` (Ingest unchanged), proposed `O-1` to `O-8`, [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 1, 3, 4, 7, 8, 10, and 11), [013-capability-b-same-volume-organize.md](../../decisions/013-capability-b-same-volume-organize.md)
+**Spec / Invariants:** `I-1` to `I-10` (Ingest unchanged), proposed `O-1` to `O-8`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) (Sections 1, 3, 4, 7, 8, 10, and 11), [013-capability-b-same-volume-organize.md](../decisions/013-capability-b-same-volume-organize.md)
 **Related:** `ST-21`, `ST-22`, `ST-25`, `ST-26`, `ADR-010`, `ADR-012`
 
 ## Goal
@@ -52,4 +52,4 @@ This story tracks atomic same-volume moves (`renamex_np(..., RENAME_EXCL)`), whi
 
 ## Open questions to decide before writing code
 
-See open questions Q1 to Q6 in [ADR-013](../../decisions/013-capability-b-same-volume-organize.md#open-questions).
+See open questions Q1 to Q6 in [ADR-013](../decisions/013-capability-b-same-volume-organize.md#open-questions).

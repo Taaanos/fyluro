@@ -19,17 +19,13 @@ This folder holds the product spec, guides, decisions, test plans, and work trac
 | [security-threat-model.md](security-threat-model.md) | Threat-to-invariant and E2E test mapping. |
 | [testing/red-team-ingest-test-matrix.md](testing/red-team-ingest-test-matrix.md) | Red-team safety test matrix and spot-check results. |
 | [Tests/e2e-ingest-matrix.md](../Tests/e2e-ingest-matrix.md) | End-to-end test matrix and fixture mapping. |
-| [audits/performance-audit-2026-07-16.md](audits/performance-audit-2026-07-16.md) | Performance audit of the scan and plan phase. |
-| [audits/performance-audit-2026-07-16-part2.md](audits/performance-audit-2026-07-16-part2.md) | Performance audit of copy, verify, commit, receipts, and UI. |
-| [audits/safety-and-optimization-suggestions-2026-12-27.md](audits/safety-and-optimization-suggestions-2026-12-27.md) | Unverified safety and optimization suggestions for review before changes. |
-| [audits/duplicate-logic-audit-2026-12-29.md](audits/duplicate-logic-audit-2026-12-29.md) | Duplicate logic audit across source, scripts, and tests (`ST-28`). |
 
 ## Work tracking
 
 | Path | Content |
 | --- | --- |
-| [work/README.md](work/README.md) | Entry point for active bugs and stories. |
-| [work/bugs.md](work/bugs.md) | Known bugs and gaps (`KI-N`). |
-| [work/stories.md](work/stories.md) | Planned features and future work (`ST-N`). |
-| [investigations/](investigations/) | Root-cause investigations linked from `bugs.md`. |
-| [ui-overhaul/](ui-overhaul/) | UI overhaul stories (`UI-S0` to `UI-S6`) and findings. |
+| [NOW.md](NOW.md) | Live dashboard for active work, next steps, parked specs, and open bugs. |
+| [BACKLOG.md](BACKLOG.md) | Pruned table of unbuilt ideas and already-shipped items. |
+| [active/](active/) | Specs for active or parked work with open design decisions. |
+| [archive/stories/](archive/stories/) | Completed stories, including `ui-overhaul/`. |
+| [archive/reports/](archive/reports/) | Closed bug logs, investigations, and completed audits. |

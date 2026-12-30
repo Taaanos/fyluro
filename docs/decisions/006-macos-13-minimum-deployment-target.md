@@ -3,7 +3,7 @@
 - **Date:** 2026-10-04
 - **Status:** Accepted
 - **Area:** UI / Platform
-- **Affects:** `Package.swift`, `Fyluro.app`, `docs/ui-overhaul/`
+- **Affects:** `Package.swift`, `Fyluro.app`, `docs/archive/stories/ui-overhaul/`
 
 ## Context
 

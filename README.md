@@ -65,7 +65,8 @@ scripts/run-e2e-tests.sh       # run all E2E scripts
 | [Security Threat Model](docs/security-threat-model.md) | Threat-to-invariant and E2E test mapping. |
 | [Contributing](CONTRIBUTING.md) | Pull request checklist and rules. |
 | [Working rules](AGENTS.md) | Writing rules, the work loop and the Definition of done. |
-| [Work index](docs/work/README.md) | Active bugs and stories quick view. |
+| [Current work](docs/NOW.md) | Active work, open bugs, and next steps. |
+| [Backlog](docs/BACKLOG.md) | Unbuilt feature ideas and deferred items. |
 | [Decision records](docs/decisions.md) | Why we made key decisions. |
 | [CHANGELOG](CHANGELOG.md) | Changes in each release. |
 

@@ -2,8 +2,8 @@
 
 **Status:** `parked` (needs owner decisions, an ADR, and spec review before code)
 **Raised:** 2026-12-02 · **Type:** Behavior and storage feature (needs an ADR and spec updates before code)
-**Spec / Invariants:** `I-1`, `I-2`, `I-3`, `I-4`, `I-5`, `I-7`, `I-8`, `I-9`, `I-10`, [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 1, 3, 7, 8, and 11), [001-no-verification-opt-out.md](../../decisions/001-no-verification-opt-out.md), [004-app-sandbox-with-ad-hoc-signing.md](../../decisions/004-app-sandbox-with-ad-hoc-signing.md), [005-hardware-verification-cache-bypass.md](../../decisions/005-hardware-verification-cache-bypass.md)
-**Related:** `ST-19`, `ST-20`, `ST-22`, `ST-27`, [013-capability-b-same-volume-organize.md](../../decisions/013-capability-b-same-volume-organize.md)
+**Spec / Invariants:** `I-1`, `I-2`, `I-3`, `I-4`, `I-5`, `I-7`, `I-8`, `I-9`, `I-10`, [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) (Sections 1, 3, 7, 8, and 11), [001-no-verification-opt-out.md](../decisions/001-no-verification-opt-out.md), [004-app-sandbox-with-ad-hoc-signing.md](../decisions/004-app-sandbox-with-ad-hoc-signing.md), [005-hardware-verification-cache-bypass.md](../decisions/005-hardware-verification-cache-bypass.md)
+**Related:** `ST-19`, `ST-20`, `ST-22`, `ST-27`, [013-capability-b-same-volume-organize.md](../decisions/013-capability-b-same-volume-organize.md)
 
 ## Goal
 
@@ -13,7 +13,7 @@ Evaluate APFS cloning (`clonefile`) against full verified copy so we make an inf
 ## Why this story exists
 
 Today Fyluro treats a local Mac folder the same way it treats an external camera card.
-[StagingCopyEngine.swift](../../../Sources/FyluroEngine/StagingCopyEngine.swift) copies every byte to staging with `F_NOCACHE`, flushes with `F_FULLFSYNC`, and reads every byte back.
+[StagingCopyEngine.swift](../../Sources/FyluroEngine/StagingCopyEngine.swift) copies every byte to staging with `F_NOCACHE`, flushes with `F_FULLFSYNC`, and reads every byte back.
 On a same-volume APFS folder-to-library run, that full copy doubles SSD writes, takes extra time, and needs full free space for the batch.
 
 ## APFS benefits for same-volume folder organization
@@ -22,7 +22,7 @@ On a same-volume APFS folder-to-library run, that full copy doubles SSD writes, 
 - **Near-zero extra disk space:** Cloned files use only metadata blocks until either file changes.
 - **Lower SSD wear:** Cloning avoids writing hundreds of gigabytes of duplicate media bytes on internal NVMe drives.
 - **Safe divergence for Film Mode (`I-4`):** If Film Mode rewrites EXIF on a cloned file, APFS allocates new blocks for the destination file. The source file stays unchanged (`I-1`).
-- **Instant atomic commit:** Moving a staged file to its final path on the same APFS volume already uses `renameatx_np` in [StagingCommitEngine.swift](../../../Sources/FyluroEngine/StagingCommitEngine.swift).
+- **Instant atomic commit:** Moving a staged file to its final path on the same APFS volume already uses `renameatx_np` in [StagingCommitEngine.swift](../../Sources/FyluroEngine/StagingCommitEngine.swift).
 
 ## APFS quirks and risks to handle
 
@@ -44,5 +44,5 @@ On a same-volume APFS folder-to-library run, that full copy doubles SSD writes, 
 3. **Default behavior:** Should APFS cloning require an explicit user choice (for example, an "Organize local folder" mode), or trigger automatically when source and destination share `st_dev` on APFS?
 4. **Preflight space check:** How should `DestinationSpaceChecker` calculate required space when APFS cloning is active (especially if Film Mode or fallback copies run in the same batch)?
 5. **Extended attributes (`ST-22`):** Which `xattr` keys should Fyluro strip after `clonefile(2)` (such as `com.apple.quarantine` and `com.apple.macl`)?
-6. **Overlap guard (`I-9`):** Confirm that Fyluro blocks any run where source equals destination, source contains destination, or destination contains source (after resolving symlinks).
-7. **Duplicate pre-check (`ST-19`):** Should we land Option 0 in `ST-19` first so repeat local organization runs skip duplicates before staging?
+6. ~~**Overlap guard (`I-9`):** Confirm that Fyluro blocks any run where source equals destination, source contains destination, or destination contains source (after resolving symlinks).~~ **Shipped in `KI-11`** (`DirectoryPathOverlapValidator` in `IngestSession.run()`).
+7. ~~**Duplicate pre-check (`ST-19`):** Should we land Option 0 in `ST-19` first so repeat local organization runs skip duplicates before staging?~~ **Shipped in `ST-25`** (`ADR-012`).

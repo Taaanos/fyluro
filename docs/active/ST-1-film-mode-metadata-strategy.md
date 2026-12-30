@@ -2,7 +2,7 @@
 
 **Status:** `blocked` (not scheduled; waiting on owner decisions Q1 to Q8)
 **Raised:** 2026-10-05 · **Type:** Behavior change (needs a spec change and owner approval first)
-**Related:** `I-4` and Film Mode limits in [ROL-6-spec-and-invariants.md](../../ROL-6-spec-and-invariants.md) (Sections 3 and 5), UI story S2 ([story-2-film-mode-sheet.md](../../ui-overhaul/story-2-film-mode-sheet.md)).
+**Related:** `I-4` and Film Mode limits in [ROL-6-spec-and-invariants.md](../ROL-6-spec-and-invariants.md) (Sections 3 and 5), UI story S2 ([story-2-film-mode-sheet.md](../archive/stories/ui-overhaul/story-2-film-mode-sheet.md)).
 
 ## Why this story exists
 
@@ -23,7 +23,7 @@ Three limits come from the in-file EXIF rewrite (all in the spec):
 | # | Limit | Effect |
 | --- | --- | --- |
 | L1 | The code rewrites the staged file after verification. Nothing hashes it again. | The committed bytes are not the verified bytes. |
-| L2 | A rewritten file never matches an existing library file by hash. | A second import of the same file is not a duplicate. |
+| L2 | A rewritten writable photo (JPEG, TIFF, HEIC, PNG) never matches an existing library file by hash. RAW photos and photo sidecars deduplicate normally since `ST-25` (`FilmModeEligibility`). | A second import of a rewritten writable photo is not a duplicate. |
 | L3 | ImageIO cannot write EXIF into RAW files. | RAW files have the right folder but the scanner EXIF inside. |
 
 ## Options
@@ -43,7 +43,7 @@ Three limits come from the in-file EXIF rewrite (all in the spec):
 - Fixes L3 only. L1 and L2 stay.
 - Needs a new dependency and the first `Process()` shell-out in the app. The app is unsigned (no notarization), so bundling a Perl runtime is untested.
 
-**E. Re-hash after the rewrite.** Add a second verify pass for rewritten files.
+**E. Re-hash after the rewrite.** Add a second verify pass for rewritten files. (Also covers the remaining open item in `S-6`.)
 - Fixes L1 only. It does not fix L2 or L3.
 - Needs a change to Section 8, which says the check does not re-read the final file.
 
@@ -78,7 +78,7 @@ Answer these in order. Write each answer under "Decisions" below.
 - Verification stays on and cannot be skipped (`I-5`). Any new write must have a defined verification step.
 - Writes go only to places that `I-9` allows.
 - Film Mode does not change filesystem dates (`I-8`).
-- The change needs a record in `docs/decisions/` and the spec must change in the same commit ([AGENTS.md](../../../AGENTS.md)).
+- The change needs a record in `docs/decisions/` and the spec must change in the same commit ([AGENTS.md](../../AGENTS.md)).
 - Test fixtures: DNG, ARW, CR2, and GPR exist locally. There is no CR3 fixture.
 
 ## Decisions

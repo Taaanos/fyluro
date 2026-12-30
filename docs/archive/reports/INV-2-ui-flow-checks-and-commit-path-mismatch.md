@@ -1,6 +1,6 @@
 # INV-2: Live UI flow checks and `/private/var` commit path mismatch
 
-**Status:** Open — root causes confirmed (2026-12-20).
+**Status:** Closed (2026-12-29) — all 4 findings fixed in code (`KI-16`, `LauncherViewModelReceiptPipeline`, `scripts/ui-walk.sh --quiet`/`-25211`, and `UI-S6`).
 **Opened:** 2026-12-20
 **Kind:** Live UI flow check and bug investigation enabled by ST-23.
 **Related:** [ST-23](../work/stories/app-ui-automation-and-dev-hooks.md), [KI-16](../work/bugs.md#ki-16-commit-aborts-when-destination-path-uses-privatevar-or-privatetmp), [KI-2](../work/bugs.md#ki-2-verified-does-not-show-files-that-were-skipped), [KI-5](../work/bugs.md#ki-5-stop-import-is-slow-during-the-scan), [KI-6](../work/bugs.md#ki-6-one-inventory-row-can-cover-files-with-different-camera-model-codes), [UI-S6](../ui-overhaul/story-6-accessibility-finish.md).
