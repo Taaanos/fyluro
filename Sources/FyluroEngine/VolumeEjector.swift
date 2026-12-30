@@ -65,6 +65,15 @@ public struct SystemVolumeEjector: VolumeEjecting {
         }
         #endif
 
+        let physicalDeviceIdentifiers = Self.resolvePhysicalDeviceIDs(
+            for: volumeURL,
+            wholeDiskIdentifier: wholeDiskIdentifier
+        )
+        let rootPhysicalDeviceIdentifiers = Self.resolvePhysicalDeviceIDs(
+            for: URL(fileURLWithPath: "/", isDirectory: true),
+            wholeDiskIdentifier: rootWholeDiskIdentifier
+        )
+
         let isInternal = Self.resolveIsInternal(
             resourceIsInternal: volumeValues.volumeIsInternal,
             daReportedInternal: daReportedInternal,
@@ -73,7 +82,9 @@ public struct SystemVolumeEjector: VolumeEjecting {
             isEjectable: isEjectable,
             isRemovable: isRemovable,
             wholeDiskIdentifier: wholeDiskIdentifier,
-            rootWholeDiskIdentifier: rootWholeDiskIdentifier
+            rootWholeDiskIdentifier: rootWholeDiskIdentifier,
+            physicalDeviceIdentifiers: physicalDeviceIdentifiers,
+            rootPhysicalDeviceIdentifiers: rootPhysicalDeviceIdentifiers
         )
 
         return SourceVolumeDescriptor(
@@ -84,8 +95,23 @@ public struct SystemVolumeEjector: VolumeEjecting {
             isInternal: isInternal,
             isRootFileSystem: isRootFileSystem,
             isLocal: isLocal,
-            wholeDiskIdentifier: wholeDiskIdentifier
+            wholeDiskIdentifier: wholeDiskIdentifier,
+            physicalDeviceIdentifiers: physicalDeviceIdentifiers
         )
+    }
+
+    private static let mediumDetector = IOKitDestinationMediumDetector()
+
+    private static func resolvePhysicalDeviceIDs(for volumeURL: URL, wholeDiskIdentifier: String?) -> Set<UInt64> {
+        let ids = mediumDetector.physicalStorageDeviceIDs(for: volumeURL)
+        if !ids.isEmpty {
+            return ids
+        }
+        if let wholeDisk = wholeDiskIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !wholeDisk.isEmpty {
+            return mediumDetector.physicalStorageDeviceIDs(forBSDDeviceName: wholeDisk)
+        }
+        return []
     }
 
     public static func resolveIsInternal(
@@ -96,12 +122,19 @@ public struct SystemVolumeEjector: VolumeEjecting {
         isEjectable: Bool,
         isRemovable: Bool,
         wholeDiskIdentifier: String?,
-        rootWholeDiskIdentifier: String?
+        rootWholeDiskIdentifier: String?,
+        physicalDeviceIdentifiers: Set<UInt64> = [],
+        rootPhysicalDeviceIdentifiers: Set<UInt64> = []
     ) -> Bool {
         if resourceIsInternal == true || daReportedInternal == true {
             return true
         }
         if isRootFileSystem {
+            return true
+        }
+        if !physicalDeviceIdentifiers.isEmpty,
+           !rootPhysicalDeviceIdentifiers.isEmpty,
+           !physicalDeviceIdentifiers.isDisjoint(with: rootPhysicalDeviceIdentifiers) {
             return true
         }
         if let wholeDisk = wholeDiskIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -140,6 +173,7 @@ public struct SystemVolumeEjector: VolumeEjecting {
             return .failed(reason: "Could not locate the mounted disk for \(descriptor.volumeName).")
         }
 
+        let targetPhysicalDeviceIDs = descriptor.physicalDeviceIdentifiers
         let wholeDisk = DADiskCopyWholeDisk(disk)
         let queue = DispatchQueue(label: "com.fyluro.volume-ejector", qos: .userInitiated)
         DASessionSetDispatchQueue(session, queue)
@@ -156,7 +190,11 @@ public struct SystemVolumeEjector: VolumeEjecting {
         }
 
         if let wholeDisk,
-           Self.shouldEjectWholeDisk(wholeDisk, excludingMountedPath: descriptor.volumePath) {
+           Self.shouldEjectWholeDisk(
+               wholeDisk,
+               excludingMountedPath: descriptor.volumePath,
+               targetPhysicalDeviceIDs: targetPhysicalDeviceIDs
+           ) {
             let ejectResult = Self.performEject(wholeDisk: wholeDisk, timeout: Self.defaultTimeoutSeconds)
             if case .failed(let reason) = ejectResult {
                 if Self.isVolumeStillMounted(at: descriptor.volumePath) {
@@ -248,36 +286,89 @@ public struct SystemVolumeEjector: VolumeEjecting {
         return DAMetadata(reportedInternal: reportedInternal, wholeDiskIdentifier: wholeDiskIdentifier)
     }
 
-    private static func shouldEjectWholeDisk(_ wholeDisk: DADisk, excludingMountedPath excludedPath: String) -> Bool {
-        guard let description = DADiskCopyDescription(wholeDisk) as? [String: Any],
-              (description[kDADiskDescriptionMediaEjectableKey as String] as? Bool) == true,
-              (description[kDADiskDescriptionDeviceInternalKey as String] as? Bool) != true,
-              let wholeBSDName = DADiskGetBSDName(wholeDisk) else {
+    static func canEjectWholeDisk(
+        isMediaEjectable: Bool,
+        isDeviceInternal: Bool?,
+        targetWholeDiskID: String?,
+        targetPhysicalDeviceIDs: Set<UInt64>,
+        otherMountedVolumes: [(wholeDiskID: String?, physicalDeviceIDs: Set<UInt64>)]
+    ) -> Bool {
+        guard isMediaEjectable,
+              isDeviceInternal != true,
+              let normalizedTargetWholeID = targetWholeDiskID?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased(),
+              !normalizedTargetWholeID.isEmpty else {
             return false
         }
 
-        let targetWholeID = String(cString: wholeBSDName).lowercased()
+        for other in otherMountedVolumes {
+            if !targetPhysicalDeviceIDs.isEmpty,
+               !other.physicalDeviceIDs.isEmpty,
+               !targetPhysicalDeviceIDs.isDisjoint(with: other.physicalDeviceIDs) {
+                return false
+            }
+            if let otherWhole = other.wholeDiskID?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased(),
+               !otherWhole.isEmpty,
+               otherWhole == normalizedTargetWholeID {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    private static func shouldEjectWholeDisk(
+        _ wholeDisk: DADisk,
+        excludingMountedPath excludedPath: String,
+        targetPhysicalDeviceIDs: Set<UInt64>
+    ) -> Bool {
+        let description = DADiskCopyDescription(wholeDisk) as? [String: Any]
+        let isMediaEjectable = (description?[kDADiskDescriptionMediaEjectableKey as String] as? Bool) == true
+        let isDeviceInternal = description?[kDADiskDescriptionDeviceInternalKey as String] as? Bool
+        let targetWholeID = DADiskGetBSDName(wholeDisk).map { String(cString: $0) }
+        let resolvedTargetPhysicalIDs: Set<UInt64>
+        if !targetPhysicalDeviceIDs.isEmpty {
+            resolvedTargetPhysicalIDs = targetPhysicalDeviceIDs
+        } else if let targetWholeID {
+            resolvedTargetPhysicalIDs = mediumDetector.physicalStorageDeviceIDs(forBSDDeviceName: targetWholeID)
+        } else {
+            resolvedTargetPhysicalIDs = []
+        }
+
         let excludedKey = LibraryPathNormalizer.caseInsensitiveLookupKey(excludedPath)
         let mounted = FileManager.default.mountedVolumeURLs(
             includingResourceValuesForKeys: nil,
             options: []
         ) ?? []
 
+        var otherMountedVolumes: [(wholeDiskID: String?, physicalDeviceIDs: Set<UInt64>)] = []
         for volumeURL in mounted {
             let resolvedPath = volumeURL.resolvingSymlinksInPath().standardizedFileURL.path
             let volumeKey = LibraryPathNormalizer.caseInsensitiveLookupKey(resolvedPath)
             if volumeKey == excludedKey {
                 continue
             }
-            if let otherMeta = diskArbitrationMetadata(for: volumeURL),
-               let otherWholeID = otherMeta.wholeDiskIdentifier?.lowercased(),
-               otherWholeID == targetWholeID {
-                // Another partition on the same physical disk is still mounted.
-                return false
-            }
+            let otherMeta = diskArbitrationMetadata(for: volumeURL)
+            let otherPhysicalIDs = resolvePhysicalDeviceIDs(
+                for: volumeURL,
+                wholeDiskIdentifier: otherMeta?.wholeDiskIdentifier
+            )
+            otherMountedVolumes.append((
+                wholeDiskID: otherMeta?.wholeDiskIdentifier,
+                physicalDeviceIDs: otherPhysicalIDs
+            ))
         }
 
-        return true
+        return canEjectWholeDisk(
+            isMediaEjectable: isMediaEjectable,
+            isDeviceInternal: isDeviceInternal,
+            targetWholeDiskID: targetWholeID,
+            targetPhysicalDeviceIDs: resolvedTargetPhysicalIDs,
+            otherMountedVolumes: otherMountedVolumes
+        )
     }
 
     private static func isVolumeStillMounted(at volumePath: String) -> Bool {

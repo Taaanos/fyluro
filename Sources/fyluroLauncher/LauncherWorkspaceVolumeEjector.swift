@@ -81,11 +81,12 @@ struct LauncherWorkspaceVolumeEjector: VolumeEjecting {
         if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EBUSY) {
             return "The volume is in use by another app or Finder\(detailSuffix)."
         }
-        if nsError.code == NSFileWriteVolumeReadOnlyError {
-            return "The volume is in use by another app or Finder\(detailSuffix)."
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileWriteVolumeReadOnlyError {
+            return "The volume is read-only and could not be ejected\(detailSuffix)."
         }
         #if canImport(DiskArbitration)
-        if nsError.code == Int(kDAReturnBusy) {
+        if (nsError.domain == NSMachErrorDomain || nsError.domain == NSOSStatusErrorDomain)
+            && nsError.code == Int(kDAReturnBusy) {
             return "The volume is in use by another app or Finder\(detailSuffix)."
         }
         #endif

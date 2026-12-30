@@ -1,4 +1,5 @@
 import Foundation
+import FyluroCore
 import XCTest
 @testable import FyluroEngine
 
@@ -153,5 +154,127 @@ final class StagingSessionCleanupTests: XCTestCase {
             }
         }
         XCTAssertEqual(try Data(contentsOf: outsideFile), Data("secret".utf8))
+    }
+
+    func testFinalizeEmitsErrorRecordedOnStagingCleanupFailure() throws {
+        let sourceDir = baseRoot.appendingPathComponent("src-cleanup-fail", isDirectory: true)
+        let destDir = baseRoot.appendingPathComponent("dst-cleanup-fail", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDir.appendingPathComponent("DCIM"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+        try Data("photo-bytes".utf8).write(to: sourceDir.appendingPathComponent("DCIM/IMG_0001.JPG"))
+
+        let sessionID = "finalize-cleanup-\(UUID().uuidString.lowercased())"
+        let request = IngestRequest(
+            sessionID: sessionID,
+            sourceURL: sourceDir,
+            destinationURL: destDir,
+            sourceResolution: "explicit",
+            destinationResolution: "explicit",
+            pathScheme: .default,
+            dryRun: false,
+            writePDF: false,
+            jsonSummaryRequested: false,
+            detectTimeoutSeconds: 5,
+            pickSource: false,
+            pickDestination: false
+        )
+
+        final class Collector: @unchecked Sendable {
+            private let lock = NSLock()
+            var events: [IngestEvent] = []
+            func append(_ event: IngestEvent) { lock.lock(); events.append(event); lock.unlock() }
+        }
+        let collector = Collector()
+        let stagingSessionPath = request.stagingSessionPath
+        let outsideFile = outsideRoot.appendingPathComponent("keep.txt")
+        try Data("keep".utf8).write(to: outsideFile)
+
+        let session = IngestSession(
+            request: request,
+            logger: NoopIngestLogger(),
+            eventObserver: { event in
+                collector.append(event)
+                if case .phaseChanged(.finalize) = event {
+                    // Plant a symlink so StagingSessionCleanup rejects removal safely.
+                    let linkPath = URL(fileURLWithPath: stagingSessionPath, isDirectory: true)
+                        .appendingPathComponent("guard-link").path
+                    try? FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: outsideFile.path)
+                }
+            }
+        )
+
+        let result = try session.run()
+        XCTAssertEqual(result.finalStatus, "completed")
+        XCTAssertGreaterThanOrEqual(result.counts.errors, 1)
+        let finalizeErrors = collector.events.compactMap { event -> (IngestPhase, String, [String])? in
+            if case let .errorRecorded(phase, message, paths) = event {
+                return (phase, message, paths)
+            }
+            return nil
+        }
+        XCTAssertTrue(finalizeErrors.contains { phase, message, paths in
+            phase == .finalize
+                && message.contains("staging session directory")
+                && paths == [stagingSessionPath]
+        })
+    }
+
+    func testFinalizeEmitsErrorRecordedOnPDFExportFailure() throws {
+        let sourceDir = baseRoot.appendingPathComponent("src-pdf-fail", isDirectory: true)
+        let destDir = baseRoot.appendingPathComponent("dst-pdf-fail", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDir.appendingPathComponent("DCIM"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+        try Data("photo-bytes".utf8).write(to: sourceDir.appendingPathComponent("DCIM/IMG_0002.JPG"))
+
+        let sessionID = "finalize-pdf-\(UUID().uuidString.lowercased())"
+        let request = IngestRequest(
+            sessionID: sessionID,
+            sourceURL: sourceDir,
+            destinationURL: destDir,
+            sourceResolution: "explicit",
+            destinationResolution: "explicit",
+            pathScheme: .default,
+            dryRun: false,
+            writePDF: true,
+            jsonSummaryRequested: false,
+            detectTimeoutSeconds: 5,
+            pickSource: false,
+            pickDestination: false
+        )
+
+        let receiptsDir = destDir.appendingPathComponent("_ingest_receipts", isDirectory: true)
+        try FileManager.default.createDirectory(at: receiptsDir, withIntermediateDirectories: true)
+        let expectedPDFPath = receiptsDir.appendingPathComponent("\(sessionID).summary.pdf").path
+        // Pre-creating the target forces renameFileExclusive to fail without altering source code.
+        try Data("existing".utf8).write(to: URL(fileURLWithPath: expectedPDFPath))
+
+        final class Collector: @unchecked Sendable {
+            private let lock = NSLock()
+            var events: [IngestEvent] = []
+            func append(_ event: IngestEvent) { lock.lock(); events.append(event); lock.unlock() }
+        }
+        let collector = Collector()
+        let session = IngestSession(
+            request: request,
+            logger: NoopIngestLogger(),
+            eventObserver: { event in
+                collector.append(event)
+            }
+        )
+
+        let result = try session.run()
+        XCTAssertEqual(result.finalStatus, "completed")
+        XCTAssertGreaterThanOrEqual(result.counts.errors, 1)
+        let finalizeErrors = collector.events.compactMap { event -> (IngestPhase, String, [String])? in
+            if case let .errorRecorded(phase, message, paths) = event {
+                return (phase, message, paths)
+            }
+            return nil
+        }
+        XCTAssertTrue(finalizeErrors.contains { phase, message, paths in
+            phase == .finalize
+                && message.contains("PDF receipt write failed")
+                && paths == [expectedPDFPath]
+        })
     }
 }

@@ -137,6 +137,23 @@ public struct IOKitDestinationMediumDetector: DestinationMediumDetecting {
         return "disk\(digits)"
     }
 
+    public func physicalStorageDeviceIDs(for url: URL) -> Set<UInt64> {
+        guard let existingPath = deepestExistingPath(for: url),
+              let mountFrom = mountFromName(forExistingPath: existingPath),
+              let bsdName = bsdDeviceName(fromMountFrom: mountFrom)
+        else {
+            return []
+        }
+        let ids = physicalStorageDeviceIDs(forBSDDeviceName: bsdName)
+        if !ids.isEmpty {
+            return ids
+        }
+        if let wholeDisk = Self.wholeDiskBSDName(from: mountFrom), wholeDisk != bsdName {
+            return physicalStorageDeviceIDs(forBSDDeviceName: wholeDisk)
+        }
+        return []
+    }
+
     func physicalStorageDeviceIDs(forBSDDeviceName bsdName: String) -> Set<UInt64> {
         guard let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) else {
             return []

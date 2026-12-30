@@ -207,12 +207,62 @@ final class SourceEjectEligibilityTests: XCTestCase {
             SourceEjectEligibilityEvaluator.evaluate(makeInput(destinationVolume: sameWholeDisk)),
             .ineligible(.samePhysicalDeviceAsDestination)
         )
+
+        // KI-17: Separate synthesized APFS containers have different wholeDiskIdentifiers
+        // but share an underlying physical device registry ID.
+        let containerA = SourceVolumeDescriptor(
+            volumePath: "/Volumes/APFS_A",
+            volumeName: "APFS_A",
+            isEjectable: true,
+            isRemovable: true,
+            isInternal: false,
+            isRootFileSystem: false,
+            isLocal: true,
+            wholeDiskIdentifier: "disk4",
+            physicalDeviceIdentifiers: [100]
+        )
+        let containerBOnSameDrive = SourceVolumeDescriptor(
+            volumePath: "/Volumes/APFS_B",
+            volumeName: "APFS_B",
+            isEjectable: true,
+            isRemovable: true,
+            isInternal: false,
+            isRootFileSystem: false,
+            isLocal: true,
+            wholeDiskIdentifier: "disk5",
+            physicalDeviceIdentifiers: [100, 200]
+        )
+        XCTAssertEqual(
+            SourceEjectEligibilityEvaluator.evaluate(
+                makeInput(sourceVolume: containerA, destinationVolume: containerBOnSameDrive)
+            ),
+            .ineligible(.samePhysicalDeviceAsDestination)
+        )
+
+        let containerOnOtherDrive = SourceVolumeDescriptor(
+            volumePath: "/Volumes/APFS_OTHER",
+            volumeName: "APFS_OTHER",
+            isEjectable: false,
+            isRemovable: false,
+            isInternal: false,
+            isRootFileSystem: false,
+            isLocal: true,
+            wholeDiskIdentifier: "disk5",
+            physicalDeviceIdentifiers: [200]
+        )
+        XCTAssertEqual(
+            SourceEjectEligibilityEvaluator.evaluate(
+                makeInput(sourceVolume: containerA, destinationVolume: containerOnOtherDrive)
+            ),
+            .eligible(volumePath: "/Volumes/APFS_A", volumeName: "APFS_A")
+        )
     }
 
     func testFailClosedSafetyPropertyAcrossRandomInputs() {
         var rng = SplitMix64RNG(seed: 0xE1EC_2026_0002)
         let statuses = ["completed", "aborted", "running", ""]
         let wholeDisks: [String?] = [nil, "disk3", "disk4", "disk6"]
+        let physicalIDOptions: [Set<UInt64>] = [[], [100], [200], [100, 200]]
 
         for _ in 0..<500 {
             let status = statuses[Int(rng.next() % UInt64(statuses.count))]
@@ -225,6 +275,8 @@ final class SourceEjectEligibilityTests: XCTestCase {
             let dstPath = "/Volumes/DST_\(rng.next() % 3)"
             let srcWhole = wholeDisks[Int(rng.next() % UInt64(wholeDisks.count))]
             let dstWhole = wholeDisks[Int(rng.next() % UInt64(wholeDisks.count))]
+            let srcPhys = physicalIDOptions[Int(rng.next() % UInt64(physicalIDOptions.count))]
+            let dstPhys = physicalIDOptions[Int(rng.next() % UInt64(physicalIDOptions.count))]
 
             let src = rng.next().isMultiple(of: 6) ? nil : SourceVolumeDescriptor(
                 volumePath: srcPath,
@@ -234,7 +286,8 @@ final class SourceEjectEligibilityTests: XCTestCase {
                 isInternal: rng.next().isMultiple(of: 2),
                 isRootFileSystem: rng.next().isMultiple(of: 3),
                 isLocal: rng.next().isMultiple(of: 2),
-                wholeDiskIdentifier: srcWhole
+                wholeDiskIdentifier: srcWhole,
+                physicalDeviceIdentifiers: srcPhys
             )
             let dst = rng.next().isMultiple(of: 6) ? nil : SourceVolumeDescriptor(
                 volumePath: dstPath,
@@ -244,7 +297,8 @@ final class SourceEjectEligibilityTests: XCTestCase {
                 isInternal: rng.next().isMultiple(of: 2),
                 isRootFileSystem: rng.next().isMultiple(of: 3),
                 isLocal: rng.next().isMultiple(of: 2),
-                wholeDiskIdentifier: dstWhole
+                wholeDiskIdentifier: dstWhole,
+                physicalDeviceIdentifiers: dstPhys
             )
 
             let result = SourceEjectEligibilityEvaluator.evaluate(
@@ -276,6 +330,10 @@ final class SourceEjectEligibilityTests: XCTestCase {
                     LibraryPathNormalizer.caseInsensitiveLookupKey(unwrappedSrc.volumePath),
                     LibraryPathNormalizer.caseInsensitiveLookupKey(unwrappedDst.volumePath)
                 )
+                if !unwrappedSrc.physicalDeviceIdentifiers.isEmpty,
+                   !unwrappedDst.physicalDeviceIdentifiers.isEmpty {
+                    XCTAssertTrue(unwrappedSrc.physicalDeviceIdentifiers.isDisjoint(with: unwrappedDst.physicalDeviceIdentifiers))
+                }
                 if let sw = unwrappedSrc.wholeDiskIdentifier, let dw = unwrappedDst.wholeDiskIdentifier {
                     XCTAssertNotEqual(sw.lowercased(), dw.lowercased())
                 }

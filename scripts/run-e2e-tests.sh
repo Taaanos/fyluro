@@ -92,6 +92,7 @@ log_dir = Path(sys.argv[5])
 scripts = [Path(p) for p in sys.argv[6:]]
 
 DISK_IMAGE_SCRIPTS = {
+    "e2e-eject-test.sh",
     "e2e-hostile-filenames-test.sh",
     "e2e-unicode-normalization-test.sh",
 }

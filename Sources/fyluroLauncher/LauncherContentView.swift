@@ -459,8 +459,16 @@ struct LauncherContentView: View {
         for viewModel: LauncherViewModel,
         accessibilityIdentifier: String
     ) -> ResultAction {
-        ResultAction(
+        let ejectInProgress: Bool
+        switch viewModel.ejectState {
+        case .ejecting:
+            ejectInProgress = true
+        case .unavailable, .ready, .ejected, .failed:
+            ejectInProgress = false
+        }
+        return ResultAction(
             title: "Import Another Card",
+            isEnabled: !ejectInProgress,
             accessibilityIdentifier: accessibilityIdentifier,
             action: viewModel.importAnotherCard
         )

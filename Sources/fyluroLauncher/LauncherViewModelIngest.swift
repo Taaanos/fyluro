@@ -361,7 +361,8 @@ extension LauncherViewModel {
             statusMessage = isIdempotentRerun
                 ? "Import complete. All items were already in your library (hash-verified)."
                 : "Import complete."
-            evaluateSourceEjectEligibilityAfterSuccess()
+            let allowAutoEject = windowCoordinator?.hasPendingTerminationOrClose != true
+            evaluateSourceEjectEligibilityAfterSuccess(allowAutoEject: allowAutoEject)
             appLogger.logApp(
                 .info,
                 "ingest_completed",

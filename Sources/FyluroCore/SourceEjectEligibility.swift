@@ -11,6 +11,7 @@ public struct SourceVolumeDescriptor: Equatable, Sendable {
     public let isRootFileSystem: Bool
     public let isLocal: Bool
     public let wholeDiskIdentifier: String?
+    public let physicalDeviceIdentifiers: Set<UInt64>
 
     public init(
         volumePath: String,
@@ -20,7 +21,8 @@ public struct SourceVolumeDescriptor: Equatable, Sendable {
         isInternal: Bool,
         isRootFileSystem: Bool,
         isLocal: Bool,
-        wholeDiskIdentifier: String? = nil
+        wholeDiskIdentifier: String? = nil,
+        physicalDeviceIdentifiers: Set<UInt64> = []
     ) {
         self.volumePath = volumePath
         self.volumeName = volumeName
@@ -30,6 +32,7 @@ public struct SourceVolumeDescriptor: Equatable, Sendable {
         self.isRootFileSystem = isRootFileSystem
         self.isLocal = isLocal
         self.wholeDiskIdentifier = wholeDiskIdentifier
+        self.physicalDeviceIdentifiers = physicalDeviceIdentifiers
     }
 }
 
@@ -155,6 +158,11 @@ public enum SourceEjectEligibilityEvaluator {
         if LibraryPathNormalizer.caseInsensitiveLookupKey(trimmedSourcePath)
             == LibraryPathNormalizer.caseInsensitiveLookupKey(trimmedDestinationPath) {
             return .ineligible(.sameVolumeAsDestination)
+        }
+        if !source.physicalDeviceIdentifiers.isEmpty,
+           !destination.physicalDeviceIdentifiers.isEmpty,
+           !source.physicalDeviceIdentifiers.isDisjoint(with: destination.physicalDeviceIdentifiers) {
+            return .ineligible(.samePhysicalDeviceAsDestination)
         }
         if let sourceWholeDisk = normalizedWholeDiskIdentifier(source.wholeDiskIdentifier),
            let destinationWholeDisk = normalizedWholeDiskIdentifier(destination.wholeDiskIdentifier),

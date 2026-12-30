@@ -704,9 +704,21 @@ extension LauncherViewModel {
     var completionOutcomeText: String {
         if hasRecordedErrors {
             let errorCount = completionWarningEntries.isEmpty ? receiptErrors.count : completionWarningEntries.count
-            let errorSentence = errorCount == 1
-                ? "1 file could not be imported."
-                : "\(errorCount) files could not be imported."
+            let errorSentence: String
+            switch recordedErrorKind {
+            case .finalizeOnly:
+                errorSentence = errorCount == 1
+                    ? "1 finalize warning was recorded."
+                    : "\(errorCount) finalize warnings were recorded."
+            case .mixed:
+                errorSentence = errorCount == 1
+                    ? "1 warning was recorded."
+                    : "\(errorCount) warnings were recorded."
+            case .importOrScan:
+                errorSentence = errorCount == 1
+                    ? "1 file could not be imported."
+                    : "\(errorCount) files could not be imported."
+            }
 
             if isIdempotentRerun {
                 let duplicates = duplicateNotCopiedOutcomeCount
@@ -769,18 +781,58 @@ extension LauncherViewModel {
         var seen = Set<String>()
         var ordered: [LauncherCompletionWarningEntry] = []
         for item in receiptErrors {
-            for path in item.paths where seen.insert(path).inserted {
-                ordered.append(LauncherCompletionWarningEntry(path: path, message: item.message))
+            if item.paths.isEmpty {
+                let fallbackPath = item.phase?.rawValue ?? "finalize"
+                let key = "\(fallbackPath)\u{0}\(item.message)"
+                if seen.insert(key).inserted {
+                    ordered.append(LauncherCompletionWarningEntry(path: fallbackPath, message: item.message))
+                }
+                continue
+            }
+            for path in item.paths {
+                let key = "\(path)\u{0}\(item.message)"
+                if seen.insert(key).inserted {
+                    ordered.append(LauncherCompletionWarningEntry(path: path, message: item.message))
+                }
             }
         }
         return ordered
     }
 
+    private enum RecordedErrorKind {
+        case finalizeOnly
+        case mixed
+        case importOrScan
+    }
+
+    private var recordedErrorKind: RecordedErrorKind {
+        let hasFinalize = receiptErrors.contains { $0.phase == .finalize }
+        let hasOther = receiptErrors.contains { $0.phase != .finalize }
+        if hasFinalize && hasOther {
+            return .mixed
+        }
+        if hasFinalize {
+            return .finalizeOnly
+        }
+        return .importOrScan
+    }
+
     var completionWarningTitle: String {
         let count = completionWarningEntries.count
-        return count == 1
-            ? "1 file could not be imported"
-            : "\(count) files could not be imported"
+        switch recordedErrorKind {
+        case .finalizeOnly:
+            return count == 1
+                ? "1 finalize warning"
+                : "\(count) finalize warnings"
+        case .mixed:
+            return count == 1
+                ? "1 warning recorded"
+                : "\(count) warnings recorded"
+        case .importOrScan:
+            return count == 1
+                ? "1 file could not be imported"
+                : "\(count) files could not be imported"
+        }
     }
 
     var libraryFileHashChangedNoticeText: String? {

@@ -164,6 +164,15 @@ final class LauncherMainWindowCoordinator: ObservableObject {
         return false
     }
 
+    var hasPendingTerminationOrClose: Bool {
+        switch terminationGuardState {
+        case .idle:
+            return false
+        case .confirmingQuit, .confirmingClose, .stoppingForQuit, .stoppingForClose:
+            return true
+        }
+    }
+
     private final class CloseObserverToken {
         private let center: NotificationCenter
         private let observer: NSObjectProtocol

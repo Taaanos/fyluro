@@ -168,6 +168,9 @@ extension LauncherViewModel {
         guard !isRunning else {
             return
         }
+        if case .ejecting = ejectState {
+            return
+        }
 
         resetRunState()
         dropRejectedMessage = nil
@@ -303,7 +306,7 @@ extension LauncherViewModel {
         applySuggestedSourceIfNeeded()
     }
 
-    func evaluateSourceEjectEligibilityAfterSuccess() {
+    func evaluateSourceEjectEligibilityAfterSuccess(allowAutoEject: Bool = true) {
         let trimmedSource = sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDestination = destinationPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let sourceVolume = trimmedSource.isEmpty
@@ -331,7 +334,7 @@ extension LauncherViewModel {
                 ejectState,
                 event: .markEligible(volumePath: volumePath, volumeName: volumeName)
             )
-            if autoEjectPreference.mode == .afterVerifiedImport {
+            if allowAutoEject && autoEjectPreference.mode == .afterVerifiedImport {
                 ejectSourceVolume()
             }
         case .ineligible:
@@ -365,45 +368,48 @@ extension LauncherViewModel {
         let volumeURL = URL(fileURLWithPath: targetVolumePath, isDirectory: true)
 
         ejectTask?.cancel()
-        ejectTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = ejector.ejectVolume(at: volumeURL)
-            await MainActor.run { [weak self] in
-                guard let self,
-                      self.ejectGeneration == activeGeneration,
-                      self.uiState == .success else {
-                    return
+        ejectTask = Task { @MainActor [weak self] in
+            // Run blocking unmount/eject off the Swift cooperative thread pool.
+            let outcome = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: ejector.ejectVolume(at: volumeURL))
                 }
-                self.ejectTask = nil
-                switch outcome {
-                case .ejected:
-                    self.bookmarkStore.stopAccess(for: .source)
-                    self.ejectState = LauncherEjectStateReducer.reduce(
-                        self.ejectState,
-                        event: .ejectSucceeded
-                    )
-                    self.appLogger.logApp(
-                        .info,
-                        "source_volume_ejected",
-                        metadata: [
-                            "volume_path": targetVolumePath,
-                            "volume_name": targetVolumeName,
-                        ]
-                    )
-                case .failed(let reason):
-                    self.ejectState = LauncherEjectStateReducer.reduce(
-                        self.ejectState,
-                        event: .ejectFailed(reason: reason)
-                    )
-                    self.appLogger.logApp(
-                        .warn,
-                        "source_volume_eject_failed",
-                        metadata: [
-                            "volume_path": targetVolumePath,
-                            "volume_name": targetVolumeName,
-                            "reason": reason,
-                        ]
-                    )
-                }
+            }
+            guard let self,
+                  self.ejectGeneration == activeGeneration,
+                  self.uiState == .success else {
+                return
+            }
+            self.ejectTask = nil
+            switch outcome {
+            case .ejected:
+                self.bookmarkStore.stopAccess(for: .source)
+                self.ejectState = LauncherEjectStateReducer.reduce(
+                    self.ejectState,
+                    event: .ejectSucceeded
+                )
+                self.appLogger.logApp(
+                    .info,
+                    "source_volume_ejected",
+                    metadata: [
+                        "volume_path": targetVolumePath,
+                        "volume_name": targetVolumeName,
+                    ]
+                )
+            case .failed(let reason):
+                self.ejectState = LauncherEjectStateReducer.reduce(
+                    self.ejectState,
+                    event: .ejectFailed(reason: reason)
+                )
+                self.appLogger.logApp(
+                    .warn,
+                    "source_volume_eject_failed",
+                    metadata: [
+                        "volume_path": targetVolumePath,
+                        "volume_name": targetVolumeName,
+                        "reason": reason,
+                    ]
+                )
             }
         }
     }

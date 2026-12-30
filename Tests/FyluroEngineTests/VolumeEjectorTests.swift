@@ -177,5 +177,64 @@ final class VolumeEjectorTests: XCTestCase {
             wholeDiskIdentifier: "disk4",
             rootWholeDiskIdentifier: "disk3"
         ))
+
+        // KI-17: Different synthesized APFS container wholeDiskIdentifier sharing boot physical device ID is internal.
+        XCTAssertTrue(SystemVolumeEjector.resolveIsInternal(
+            resourceIsInternal: false,
+            daReportedInternal: false,
+            isRootFileSystem: false,
+            isLocal: true,
+            isEjectable: true,
+            isRemovable: true,
+            wholeDiskIdentifier: "disk5",
+            rootWholeDiskIdentifier: "disk3",
+            physicalDeviceIdentifiers: [77],
+            rootPhysicalDeviceIdentifiers: [77]
+        ))
+    }
+
+    func testCanEjectWholeDiskChecksPhysicalDeviceIdentifiersAndWholeDiskFallback() {
+        // KI-17: Sibling APFS container with a different wholeDiskID on the same physical device blocks whole-disk eject.
+        XCTAssertFalse(SystemVolumeEjector.canEjectWholeDisk(
+            isMediaEjectable: true,
+            isDeviceInternal: false,
+            targetWholeDiskID: "disk5",
+            targetPhysicalDeviceIDs: [42],
+            otherMountedVolumes: [(wholeDiskID: "disk6", physicalDeviceIDs: [42])]
+        ))
+
+        // Disjoint physical device IDs and different wholeDiskID allow whole-disk eject.
+        XCTAssertTrue(SystemVolumeEjector.canEjectWholeDisk(
+            isMediaEjectable: true,
+            isDeviceInternal: false,
+            targetWholeDiskID: "disk5",
+            targetPhysicalDeviceIDs: [42],
+            otherMountedVolumes: [(wholeDiskID: "disk7", physicalDeviceIDs: [99])]
+        ))
+
+        // Empty physical IDs fall back to wholeDiskID comparison.
+        XCTAssertFalse(SystemVolumeEjector.canEjectWholeDisk(
+            isMediaEjectable: true,
+            isDeviceInternal: false,
+            targetWholeDiskID: "disk5",
+            targetPhysicalDeviceIDs: [],
+            otherMountedVolumes: [(wholeDiskID: "DISK5", physicalDeviceIDs: [])]
+        ))
+
+        // Non-ejectable or internal whole disks are never ejected.
+        XCTAssertFalse(SystemVolumeEjector.canEjectWholeDisk(
+            isMediaEjectable: false,
+            isDeviceInternal: false,
+            targetWholeDiskID: "disk5",
+            targetPhysicalDeviceIDs: [42],
+            otherMountedVolumes: []
+        ))
+        XCTAssertFalse(SystemVolumeEjector.canEjectWholeDisk(
+            isMediaEjectable: true,
+            isDeviceInternal: true,
+            targetWholeDiskID: "disk5",
+            targetPhysicalDeviceIDs: [42],
+            otherMountedVolumes: []
+        ))
     }
 }

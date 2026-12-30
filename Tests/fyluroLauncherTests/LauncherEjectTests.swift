@@ -4,6 +4,9 @@ import FyluroCore
 import FyluroEngine
 import XCTest
 @testable import fyluroLauncher
+#if canImport(DiskArbitration)
+import DiskArbitration
+#endif
 
 @MainActor
 final class LauncherEjectTests: XCTestCase {
@@ -386,5 +389,167 @@ final class LauncherEjectTests: XCTestCase {
             LauncherWorkspaceVolumeEjector.formatWorkspaceError(posixBusy),
             "The volume is in use by another app or Finder (Resource busy)."
         )
+
+        // KI-18: Read-only Cocoa error must not be reported as "in use".
+        let readOnly = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteVolumeReadOnlyError, userInfo: nil)
+        let readOnlyMessage = LauncherWorkspaceVolumeEjector.formatWorkspaceError(readOnly)
+        XCTAssertTrue(readOnlyMessage.localizedCaseInsensitiveContains("read-only"))
+        XCTAssertFalse(readOnlyMessage.localizedCaseInsensitiveContains("in use"))
+
+        // Unrelated domains with the same numeric code must not match read-only.
+        let wrongDomainReadOnly = NSError(
+            domain: "com.example.unrelated",
+            code: NSFileWriteVolumeReadOnlyError,
+            userInfo: [NSLocalizedDescriptionKey: "Unrelated failure"]
+        )
+        XCTAssertEqual(
+            LauncherWorkspaceVolumeEjector.formatWorkspaceError(wrongDomainReadOnly),
+            "Unrelated failure"
+        )
+
+        #if canImport(DiskArbitration)
+        let daBusy = NSError(domain: NSMachErrorDomain, code: Int(kDAReturnBusy), userInfo: nil)
+        XCTAssertEqual(
+            LauncherWorkspaceVolumeEjector.formatWorkspaceError(daBusy),
+            "The volume is in use by another app or Finder."
+        )
+
+        let wrongDomainBusy = NSError(
+            domain: "com.example.unrelated",
+            code: Int(kDAReturnBusy),
+            userInfo: [NSLocalizedDescriptionKey: "Other error"]
+        )
+        XCTAssertEqual(
+            LauncherWorkspaceVolumeEjector.formatWorkspaceError(wrongDomainBusy),
+            "Other error"
+        )
+        #endif
+    }
+
+    func testAutoEjectSkippedWhenQuitOrCloseIsPending() {
+        final class ActiveImportStub: LauncherActiveImportControlling {
+            var hasActiveImport = true
+            func requestStopActiveImport() {}
+        }
+
+        let ejector = StubVolumeEjector(
+            sourcePrefix: "/Volumes/SD_CARD",
+            destinationPrefix: "/Volumes/ARCHIVE",
+            sourceVolume: externalCard,
+            destinationVolume: externalArchive,
+            outcomes: [.ejected]
+        )
+        let (vm, suiteName) = makeViewModel(autoEject: .afterVerifiedImport, ejector: ejector)
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+
+        let coordinator = LauncherMainWindowCoordinator(
+            activateAppHandler: {},
+            replyToApplicationShouldTerminate: { _ in },
+            presentTerminationPrompt: { _, _, _ in return {} }
+        )
+        let activeImport = ActiveImportStub()
+        coordinator.importController = activeImport
+        vm.windowCoordinator = coordinator
+
+        XCTAssertEqual(coordinator.handleApplicationShouldTerminate(), .terminateLater)
+        XCTAssertTrue(coordinator.hasPendingTerminationOrClose)
+
+        vm.sourcePath = "/Volumes/SD_CARD"
+        vm.destinationPath = "/Volumes/ARCHIVE"
+        vm.runState = .running(stopRequested: false)
+        vm.parsedResult = .success(idempotentRerun: false)
+        vm.finalizedStatus = "completed"
+        vm.finalizedDryRun = false
+        vm.finalizedCandidateCount = 3
+        vm.finalizedCommittedCount = 3
+        vm.finalizedErrorCount = 0
+
+        vm.finishRunIfNeeded()
+
+        XCTAssertEqual(vm.ejectState, .ready(volumePath: "/Volumes/SD_CARD", volumeName: "SD_CARD"))
+        XCTAssertTrue(ejector.ejectedPaths.isEmpty)
+        XCTAssertFalse(coordinator.hasPendingTerminationOrClose)
+    }
+
+    func testImportAnotherCardIgnoredWhileEjectInProgressOnBackgroundQueue() async throws {
+        final class BlockingVolumeEjector: VolumeEjecting, @unchecked Sendable {
+            let sourceVolume: SourceVolumeDescriptor
+            let destinationVolume: SourceVolumeDescriptor
+            let entered = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+
+            init(sourceVolume: SourceVolumeDescriptor, destinationVolume: SourceVolumeDescriptor) {
+                self.sourceVolume = sourceVolume
+                self.destinationVolume = destinationVolume
+            }
+
+            func inspectVolume(for url: URL) -> SourceVolumeDescriptor? {
+                let path = url.standardizedFileURL.path
+                if path.hasPrefix("/Volumes/SD_CARD") { return sourceVolume }
+                if path.hasPrefix("/Volumes/ARCHIVE") { return destinationVolume }
+                return nil
+            }
+
+            func ejectVolume(at volumeURL: URL) -> VolumeEjectOutcome {
+                entered.signal()
+                release.wait()
+                return .ejected
+            }
+        }
+
+        let blockingEjector = BlockingVolumeEjector(
+            sourceVolume: externalCard,
+            destinationVolume: externalArchive
+        )
+        let suiteName = "fyluro-eject-blocking-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let vm = LauncherViewModel(
+            sourceDefaulting: StubLauncherSourceDefaulting(path: nil),
+            destinationRemembering: StubLauncherDestinationRemembering(initialPath: nil),
+            destinationDefaulting: StubLauncherDestinationDefaulting(path: nil),
+            pathSchemeSettingsStore: LauncherPathSchemeSettingsStore(
+                pathSchemeRemembering: StubLauncherPathSchemeRemembering(initialConfiguration: .default)
+            ),
+            filmModeRemembering: LauncherFilmModeMemory(userDefaults: defaults),
+            cameraLabelsPreference: StubCameraLabelsPreference(isEnabled: false),
+            autoEjectPreference: StubAutoEjectPreference(mode: .disabled),
+            volumeEjector: blockingEjector,
+            finderOpening: StubLauncherFinderOpening(),
+            bookmarkStore: SpyBookmarkStore(),
+            userDefaults: defaults,
+            devHooksState: .disabled,
+            workspaceNotificationCenter: NotificationCenter()
+        )
+        vm.hasPreparedLaunchDefaults = true
+        vm.sourcePath = "/Volumes/SD_CARD"
+        vm.destinationPath = "/Volumes/ARCHIVE"
+        vm.runState = .succeeded(idempotentRerun: false)
+        vm.finalizedStatus = "completed"
+        vm.finalizedDryRun = false
+        vm.finalizedCandidateCount = 2
+        vm.finalizedCommittedCount = 2
+        vm.finalizedErrorCount = 0
+
+        vm.evaluateSourceEjectEligibilityAfterSuccess()
+        vm.ejectSourceVolume()
+        XCTAssertEqual(vm.ejectState, .ejecting(volumePath: "/Volumes/SD_CARD", volumeName: "SD_CARD"))
+        // Yield so the MainActor Task starts and dispatches ejectVolume(at:) to DispatchQueue.global.
+        let entered = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: blockingEjector.entered.wait(timeout: .now() + 2))
+            }
+        }
+        XCTAssertEqual(entered, .success)
+
+        // Calling importAnotherCard while ejecting must be a no-op.
+        vm.importAnotherCard()
+        XCTAssertEqual(vm.uiState, .success)
+        XCTAssertEqual(vm.sourcePath, "/Volumes/SD_CARD")
+        XCTAssertEqual(vm.ejectState, .ejecting(volumePath: "/Volumes/SD_CARD", volumeName: "SD_CARD"))
+
+        blockingEjector.release.signal()
+        try await waitUntilMain { vm.ejectState == .ejected(volumeName: "SD_CARD") }
     }
 }

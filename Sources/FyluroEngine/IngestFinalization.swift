@@ -63,6 +63,7 @@ extension IngestSession {
                 state.outcomeTotals.errors += 1
                 let message = "Failed to remove staging session directory: \(error.localizedDescription)"
                 state.rememberError("[finalize] \(message)")
+                emit(.errorRecorded(phase: .finalize, message: message, paths: [context.stagingSessionPath]))
                 logger.warn("staging_session_remove_failed", metadata: [
                     "session_id": context.sessionID,
                     "path": context.stagingSessionPath,
@@ -159,7 +160,12 @@ extension IngestSession {
             } catch {
                 state.outcomeTotals.errors += 1
                 let message = "PDF receipt write failed: \(error.localizedDescription)"
+                let expectedPDFPath = URL(fileURLWithPath: receiptWriter.sink.path, isDirectory: false)
+                    .deletingPathExtension()
+                    .appendingPathExtension("summary.pdf")
+                    .path
                 state.rememberError("[finalize] \(message)")
+                emit(.errorRecorded(phase: .finalize, message: message, paths: [expectedPDFPath]))
                 logger.warn("receipt_pdf_write_failed", metadata: [
                     "session_id": context.sessionID,
                     "error": message,

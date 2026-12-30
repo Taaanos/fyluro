@@ -230,11 +230,23 @@ final class LauncherHIGMainWindowTests: XCTestCase {
         let ejectSecondary = LauncherContentView.completionSecondaryActions(for: freshVM)
         let ejectPrimary = LauncherContentView.completionPrimaryAction(for: freshVM)
         XCTAssertEqual(ejectSecondary.map(\.title), ["Eject Card", "Import Another Card"])
+        XCTAssertEqual(ejectSecondary.first(where: { $0.title == "Import Another Card" })?.isEnabled, true)
         LauncherHIGTestHarness.assertResultActionBarSingleRow(
             secondaryActions: ejectSecondary,
             primaryAction: ejectPrimary,
             context: "Complete (fresh with Eject Card)"
         )
+
+        // KI-19: "Import Another Card" is disabled while ejecting on both fresh and idempotent screens.
+        freshVM.ejectState = .ejecting(volumePath: "/Volumes/SD_CARD", volumeName: "SD_CARD")
+        let ejectingFreshSecondary = LauncherContentView.completionSecondaryActions(for: freshVM)
+        XCTAssertEqual(ejectingFreshSecondary.first(where: { $0.title == "Ejecting…" })?.isEnabled, false)
+        XCTAssertEqual(ejectingFreshSecondary.first(where: { $0.title == "Import Another Card" })?.isEnabled, false)
+
+        rerunVM.ejectState = .ejecting(volumePath: "/Volumes/SD_CARD", volumeName: "SD_CARD")
+        let ejectingRerunPrimary = LauncherContentView.completionPrimaryAction(for: rerunVM)
+        XCTAssertEqual(ejectingRerunPrimary.title, "Import Another Card")
+        XCTAssertFalse(ejectingRerunPrimary.isEnabled)
 
         let heightWithEjectReady = freshHost.measuredFittingSize.height
         freshVM.ejectState = .ejected(volumeName: "SD_CARD")

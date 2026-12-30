@@ -299,4 +299,29 @@ final class LauncherFailureAndWarningPresentationTests: XCTestCase {
         )
         XCTAssertEqual(viewModel.resultRouteStatus, .completeWithWarnings)
     }
+
+    func testFinalizeOnlyWarningUsesFinalizeCopyAndHandlesEmptyPaths() {
+        let viewModel = makeIsolatedViewModel()
+        viewModel.runState = .succeeded(idempotentRerun: false)
+        viewModel.finalizedCommittedCount = 2
+        viewModel.receiptErrors = [
+            ReceiptErrorItem(
+                eventIndex: 1,
+                phase: .finalize,
+                message: "Failed to remove staging session directory: symlink not allowed",
+                paths: []
+            ),
+        ]
+
+        XCTAssertTrue(viewModel.hasRecordedErrors)
+        XCTAssertEqual(viewModel.completionTitle, "Import Completed With Warnings")
+        XCTAssertEqual(viewModel.resultRouteStatus, .completeWithWarnings)
+        XCTAssertEqual(viewModel.completionWarningTitle, "1 finalize warning")
+        XCTAssertEqual(viewModel.completionWarningEntries.count, 1)
+        XCTAssertEqual(viewModel.completionWarningEntries.first?.path, "finalize")
+        XCTAssertEqual(
+            viewModel.completionOutcomeText,
+            "2 files are verified in your library. 1 finalize warning was recorded."
+        )
+    }
 }
