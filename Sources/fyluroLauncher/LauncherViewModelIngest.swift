@@ -235,9 +235,6 @@ extension LauncherViewModel {
             _ = recordCurrentFilePath(path)
             updateRunningStatus()
 
-        case .receiptLineAppended:
-            break
-
         case let .errorRecorded(phase, message, paths):
             let item = ReceiptErrorItem(
                 eventIndex: seenErrorEventIndexes.count + 1,

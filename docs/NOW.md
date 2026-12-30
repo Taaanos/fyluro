@@ -9,8 +9,7 @@ None. All recent feature and overhaul stories are merged to `main`.
 
 ## Up Next
 
-1. **`ST-30` — Scan memory, receipt event overhead, FD cache, and AVFoundation polish** (covers `KI-21` to `KI-23` plus early return in `AVFoundationVideoMetadataExtractor.loadAVMetadata`). Cuts scan memory spikes on large cards and removes unused main-thread receipt traffic during imports.
-2. **`v1.0.0` release prep** — Align sibling `fyluro-site` (`content/docs/`) user docs for `ST-20` (custom paths), `ST-24` (path-scheme guard), `ST-25` (pre-copy duplicate skip), and `ST-2` (safe volume eject). Run T2/T3 tests, verify signed `Fyluro.app` eject on real removable media, and update `VERSION` and `CHANGELOG.md`.
+1. **`v1.0.0` release prep** — Align sibling `fyluro-site` (`content/docs/`) user docs for `ST-20` (custom paths), `ST-24` (path-scheme guard), `ST-25` (pre-copy duplicate skip), and `ST-2` (safe volume eject). Run T2/T3 tests, verify signed `Fyluro.app` eject on real removable media, and update `VERSION` and `CHANGELOG.md`.
 
 ## Parked
 
@@ -21,9 +20,7 @@ None. All recent feature and overhaul stories are merged to `main`.
 
 ## Open Bugs
 
-- `KI-21` (`ST-30`, high): `SourceScanner.scan()` lacks an `autoreleasepool` per file (`Sources/FyluroCore/SourceScanner.swift`). Scanning 1,000 small JPEGs spikes memory to 290–424 MB RSS and risks multi-gigabyte RAM use on large cards.
-- `KI-22` (`ST-30`, medium): `IngestSession` still emits `.receiptLineAppended` for every receipt line even though `LauncherViewModel` ignores it (`Sources/FyluroEngine/IngestSession.swift`, `Sources/FyluroEngine/ReceiptWriter.swift`, `Sources/fyluroLauncher/LauncherViewModelIngest.swift`). Large imports waste tens of thousands of string allocations and main-thread wakeups.
-- `KI-23` (`ST-30`, low): `DirectoryFDLRUCache` leaks open descriptors when `capacity == 0` (`Sources/FyluroEngine/PreCopyDuplicateChecker.swift`). Enforce `capacity >= 1` or borrow descriptors through a closure scope.
+None.
 
 Owner-deferred gaps (full notes in [legacy-bugs-log.md](archive/reports/legacy-bugs-log.md)):
 

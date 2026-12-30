@@ -36,7 +36,6 @@ public enum IngestEvent: Sendable {
     case fileVerified(path: String)
     case fileCommitted(path: String, finalPath: String)
     case duplicateSkipped(path: String)
-    case receiptLineAppended(line: String)
     case errorRecorded(phase: IngestPhase, message: String, paths: [String])
     case finished(IngestSessionResult)
 }

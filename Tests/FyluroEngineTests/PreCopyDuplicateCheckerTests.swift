@@ -72,6 +72,31 @@ final class PreCopyDuplicateCheckerTests: XCTestCase {
         XCTAssertEqual(countOpenFileDescriptors(), baselineFDs)
     }
 
+    func testDirectoryFDLRUCacheClampsZeroCapacityAndClosesAllDescriptors() throws {
+        let opener = SafeDestinationFileOpener(destinationRoot: destRoot)
+        let cache = DirectoryFDLRUCache(capacity: 0)
+        let baselineFDs = countOpenFileDescriptors()
+
+        XCTAssertEqual(cache.capacity, 1)
+
+        for index in 0..<3 {
+            let dir = destRoot.appendingPathComponent("zero-\(index)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            XCTAssertNotNil(try cache.openDirectory(at: ["zero-\(index)"], using: opener))
+            XCTAssertLessThanOrEqual(cache.openDescriptorCount, 1)
+        }
+
+        for index in 0..<3 {
+            let fd = try cache.openOrCreateDirectory(at: ["zero-created", "d\(index)"], using: opener)
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            XCTAssertLessThanOrEqual(cache.openDescriptorCount, 1)
+        }
+
+        cache.closeAll()
+        XCTAssertEqual(cache.openDescriptorCount, 0)
+        XCTAssertEqual(countOpenFileDescriptors(), baselineFDs)
+    }
+
     func testHeadProbeRejectsDifferentHeadWithoutReadingTail() throws {
         let size = 128 * 1024
         let sourceBytes = makePatternData(size: size, seedByte: 0x11)

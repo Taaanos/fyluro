@@ -32,7 +32,7 @@ final class DirectoryFDLRUCache {
     private var recencyOrder: [[String]] = []
 
     init(capacity: Int) {
-        self.capacity = max(0, capacity)
+        self.capacity = max(1, capacity)
     }
 
     deinit {
@@ -65,10 +65,6 @@ final class DirectoryFDLRUCache {
         }
 
         let openedFD = try fileOpener.openExistingDirectory(atRelativeComponents: components)
-        if capacity == 0 {
-            return openedFD
-        }
-
         if let fd = openedFD {
             store(.open(fd), for: components)
         } else {
@@ -89,10 +85,6 @@ final class DirectoryFDLRUCache {
         let openedFD = try fileOpener.openOrCreateDirectory(atRelativeComponents: components)
         // Drop all cached misses so newly created paths, ancestors, and case/Unicode aliases are rechecked.
         clearMissingEntries()
-
-        if capacity == 0 {
-            return openedFD
-        }
 
         store(.open(openedFD), for: components)
         return openedFD
@@ -166,7 +158,7 @@ struct PreCopyDuplicateChecker {
             self.hardwareVerification = hardwareVerification
             self.headProbeBytes = max(1, headProbeBytes)
             self.streamBufferBytes = max(1, streamBufferBytes)
-            self.directoryCacheCapacity = max(0, directoryCacheCapacity)
+            self.directoryCacheCapacity = max(1, directoryCacheCapacity)
             self.maxCollisionSuffix = max(0, maxCollisionSuffix)
             self.physicalDiskRelation = physicalDiskRelation
         }

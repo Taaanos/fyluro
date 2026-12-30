@@ -34,21 +34,21 @@ private final class SimulationEventCollector: @unchecked Sendable {
 private final class SimulationMutationTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var externalWrites: [IngestInvariantOracle.ExternalLibraryWrite] = []
-    private var plannedTargets: [(sourcePath: String, finalPath: String)] = []
+    private var receiptPath: String?
     private var cancelTriggered = false
     private var collisionTriggered = false
     private var copyStartedCount = 0
     private var verifiedCount = 0
     private var committedCount = 0
 
-    func setPlannedTargets(_ targets: [(sourcePath: String, finalPath: String)]) {
+    func setReceiptPath(_ path: String) {
         lock.lock(); defer { lock.unlock() }
-        plannedTargets = targets
+        receiptPath = path
     }
 
-    func firstPlannedTarget() -> (sourcePath: String, finalPath: String)? {
+    func currentReceiptPath() -> String? {
         lock.lock(); defer { lock.unlock() }
-        return plannedTargets.first
+        return receiptPath
     }
 
     func nextCopyStartedCount() -> Int {
@@ -724,28 +724,47 @@ final class IngestSimulationTests: XCTestCase {
         session.eventObserver = { [weak session] event in
             collector.record(event)
 
-            // Capture planned final paths from the PLAN_COMPUTED receipt line so we can
-            // inject a realistic TOCTOU collision right before commit starts.
-            if case let .receiptLineAppended(line) = event,
-               line.contains("\"event_type\":\"PLAN_COMPUTED\""),
-               let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-               let data = obj["data"] as? [String: Any],
-               let files = data["files"] as? [[String: Any]] {
-                let parsed: [(String, String)] = files.compactMap { entry in
-                    guard (entry["outcome"] as? String) == "stage_and_commit",
-                          let rel = entry["path"] as? String,
-                          let finalPath = entry["final_path"] as? String else {
-                        return nil
-                    }
-                    let srcPath = card.sourceURL.appendingPathComponent(rel, isDirectory: false).path
-                    return (srcPath, finalPath)
-                }
-                tracker.setPlannedTargets(parsed)
+            if case let .sessionStarted(_, receiptPath, _) = event {
+                tracker.setReceiptPath(receiptPath)
             }
 
             // Inject concurrent external destination write right before commit runs.
+            // PLAN_COMPUTED is flushed to the receipt at the end of plan, so read it from disk.
             if raceMode != .none, case .phaseChanged(.commit) = event, tracker.claimCollision() {
-                if let target = tracker.firstPlannedTarget() {
+                let candidateReceiptPaths = [
+                    tracker.currentReceiptPath(),
+                    URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+                        .appendingPathComponent("fyluro/_ingest_receipts/\(request.sessionID).ndjson", isDirectory: false)
+                        .path,
+                ].compactMap { $0 }
+
+                var firstTarget: (sourcePath: String, finalPath: String)?
+                for path in candidateReceiptPaths where firstTarget == nil {
+                    guard let content = try? String(contentsOfFile: path, encoding: .utf8) else {
+                        continue
+                    }
+                    for line in content.split(separator: "\n") where line.contains("\"event_type\":\"PLAN_COMPUTED\"") {
+                        guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                              let data = obj["data"] as? [String: Any],
+                              let files = data["files"] as? [[String: Any]] else {
+                            continue
+                        }
+                        firstTarget = files.compactMap { entry -> (String, String)? in
+                            guard (entry["outcome"] as? String) == "stage_and_commit",
+                                  let rel = entry["path"] as? String,
+                                  let finalPath = entry["final_path"] as? String else {
+                                return nil
+                            }
+                            let srcPath = card.sourceURL.appendingPathComponent(rel, isDirectory: false).path
+                            return (srcPath, finalPath)
+                        }.first
+                        if firstTarget != nil {
+                            break
+                        }
+                    }
+                }
+
+                if let target = firstTarget {
                     let targetURL = URL(fileURLWithPath: target.finalPath, isDirectory: false)
                     let dirURL = targetURL.deletingLastPathComponent()
                     let payload: Data

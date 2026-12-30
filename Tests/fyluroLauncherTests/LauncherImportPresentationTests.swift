@@ -232,7 +232,7 @@ final class LauncherImportPresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testReceiptPipelineSuppressesRedundantPublishedNotificationsAndIgnoresReceiptLineAppended() {
+    func testReceiptPipelineSuppressesRedundantPublishedNotifications() {
         let viewModel = LauncherViewModel(workspaceNotificationCenter: NotificationCenter())
         viewModel.runState = .running(stopRequested: false)
 
@@ -241,11 +241,6 @@ final class LauncherImportPresentationTests: XCTestCase {
             changeCount += 1
         }
         defer { cancellable.cancel() }
-
-        // Unused receipt line events must not publish to SwiftUI.
-        viewModel.apply(.receiptLineAppended(line: "{\"event\":\"FILE_COPIED\"}"))
-        viewModel.apply(.receiptLineAppended(line: "{\"event\":\"FILE_VERIFIED\"}"))
-        XCTAssertEqual(changeCount, 0)
 
         // First phase/path/status writes publish; identical repeats do not.
         viewModel.recordPhase(.copy)

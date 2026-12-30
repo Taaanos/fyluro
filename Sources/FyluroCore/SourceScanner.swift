@@ -116,165 +116,174 @@ public struct SourceScanner {
             traversal: traversal
         )
 
-        while let url = enumerator.nextObject() as? URL {
-            if shouldCancel() {
-                throw SourceScannerError.cancelled
-            }
-            do {
-                let resourceValues = try url.resourceValues(forKeys: SourceScannerTraversal.resourceKeys)
-                let traversalDecision = try traversal.evaluate(
-                    url: url,
-                    resourceValues: resourceValues,
-                    rootContext: rootContext
-                )
-
-                switch traversalDecision {
-                case .skip:
-                    continue
-                case .skipDirectory:
-                    enumerator.skipDescendants()
-                    continue
-                case let .skipSymbolicLink(relativePath):
-                    // The enumerator does not follow symlinks, so the link target
-                    // is never traversed. (We must not call skipDescendants() here:
-                    // the enumerator does not treat the symlink as the current
-                    // subdirectory, so it would skip the symlink's *parent*
-                    // directory's remaining children.) Just record the skip.
-                    traversal.recordSymbolicLinkSkippedWarning(
-                        relativePath: relativePath,
-                        warnings: &warnings
+        while true {
+            let shouldContinue = try autoreleasepool { () throws -> Bool in
+                guard let url = enumerator.nextObject() as? URL else {
+                    return false
+                }
+                if shouldCancel() {
+                    throw SourceScannerError.cancelled
+                }
+                do {
+                    let resourceValues = try url.resourceValues(forKeys: SourceScannerTraversal.resourceKeys)
+                    let traversalDecision = try traversal.evaluate(
+                        url: url,
+                        resourceValues: resourceValues,
+                        rootContext: rootContext
                     )
-                    continue
-                case let .include(resolvedURL, relativePath):
-                    guard resourceValues.isReadable != false else {
-                        errors.append(ScanErrorRecord(path: url.path, message: "File is not readable"))
-                        continue
-                    }
 
-                    filesChecked += 1
-                    currentRelativePath = relativePath
+                    switch traversalDecision {
+                    case .skip:
+                        return true
+                    case .skipDirectory:
+                        enumerator.skipDescendants()
+                        return true
+                    case let .skipSymbolicLink(relativePath):
+                        // The enumerator does not follow symlinks, so the link target
+                        // is never traversed. (We must not call skipDescendants() here:
+                        // the enumerator does not treat the symlink as the current
+                        // subdirectory, so it would skip the symlink's *parent*
+                        // directory's remaining children.) Just record the skip.
+                        traversal.recordSymbolicLinkSkippedWarning(
+                            relativePath: relativePath,
+                            warnings: &warnings
+                        )
+                        return true
+                    case let .include(resolvedURL, relativePath):
+                        guard resourceValues.isReadable != false else {
+                            errors.append(ScanErrorRecord(path: url.path, message: "File is not readable"))
+                            return true
+                        }
 
-                    let fileSize = resourceValues.fileSize.map(Int64.init)
-                    if let fileSize {
-                        bytesChecked += fileSize
-                    }
+                        filesChecked += 1
+                        currentRelativePath = relativePath
 
-                    guard let mediaType = traversal.detectMediaType(for: resolvedURL) else {
+                        let fileSize = resourceValues.fileSize.map(Int64.init)
                         if let fileSize {
-                            traversal.maybeRecordUnknownLargeSkippedFileWarning(
+                            bytesChecked += fileSize
+                        }
+
+                        guard let mediaType = traversal.detectMediaType(for: resolvedURL) else {
+                            if let fileSize {
+                                traversal.maybeRecordUnknownLargeSkippedFileWarning(
+                                    relativePath: relativePath,
+                                    fileSize: fileSize,
+                                    warnings: &warnings
+                                )
+                            }
+                            emitProgressIfNeeded()
+                            return true
+                        }
+
+                        if mediaType == .audio {
+                            let siblings = siblingURLs(forDirectory: resolvedURL.deletingLastPathComponent())
+                            if traversal.hasVideoSiblingPairing(for: resolvedURL, siblingURLs: siblings) {
+                                // Video-companion audio (e.g. a DJI Pocket 3 WAV):
+                                // not a standalone candidate -- it will be picked
+                                // up as a sidecar when its paired video is scanned.
+                                emitProgressIfNeeded()
+                                return true
+                            }
+                        }
+
+                        guard let fileSize else {
+                            errors.append(ScanErrorRecord(path: url.path, message: "Unable to read file size"))
+                            emitProgressIfNeeded()
+                            return true
+                        }
+
+                        let mtime = resourceValues.contentModificationDate ?? Date(timeIntervalSince1970: 0)
+                        let creationDate = resourceValues.creationDate
+
+                        // The forced-missing-capture-date test hook must never be
+                        // shadowed by a cache entry resolved without it (preview
+                        // scans never set it), so bypass the cache entirely for
+                        // those paths -- both read and write.
+                        let bypassMetadataCache = forcedMissingCaptureDateRelativePaths.contains(relativePath)
+                        let fingerprint = CachedFileFingerprint(sizeBytes: fileSize, mtime: mtime)
+                        let cachedSnapshot: CachedFileMetadataSnapshot? = bypassMetadataCache
+                            ? nil
+                            : metadataCache?.priorSnapshot(forPath: resolvedURL.path, fingerprint: fingerprint)
+                                .flatMap { $0.isReusable(for: mediaType) ? $0 : nil }
+
+                        let metadata: (photoMetadata: PhotoMetadata?, videoMetadata: VideoMetadata?, audioMetadata: AudioMetadata?)
+                        if let cachedSnapshot {
+                            metadata = (cachedSnapshot.photoMetadata, cachedSnapshot.videoMetadata, cachedSnapshot.audioMetadata)
+                        } else {
+                            let videoSiblings: [URL]? = mediaType == .video
+                                ? siblingURLs(forDirectory: resolvedURL.deletingLastPathComponent())
+                                : nil
+                            metadata = metadataResolver.resolve(
+                                mediaType: mediaType,
+                                fileURL: resolvedURL,
                                 relativePath: relativePath,
-                                fileSize: fileSize,
-                                warnings: &warnings
+                                fallbackMtime: mtime,
+                                mode: mode,
+                                siblingURLs: videoSiblings
                             )
                         }
-                        emitProgressIfNeeded()
-                        continue
-                    }
+                        let sidecars = try sidecarDiscovery.discover(
+                            for: resolvedURL,
+                            siblingURLCache: &siblingURLCache
+                        )
 
-                    if mediaType == .audio {
-                        let siblings = siblingURLs(forDirectory: resolvedURL.deletingLastPathComponent())
-                        if traversal.hasVideoSiblingPairing(for: resolvedURL, siblingURLs: siblings) {
-                            // Video-companion audio (e.g. a DJI Pocket 3 WAV):
-                            // not a standalone candidate -- it will be picked
-                            // up as a sidecar when its paired video is scanned.
-                            emitProgressIfNeeded()
-                            continue
-                        }
-                    }
-
-                    guard let fileSize else {
-                        errors.append(ScanErrorRecord(path: url.path, message: "Unable to read file size"))
-                        emitProgressIfNeeded()
-                        continue
-                    }
-
-                    let mtime = resourceValues.contentModificationDate ?? Date(timeIntervalSince1970: 0)
-                    let creationDate = resourceValues.creationDate
-
-                    // The forced-missing-capture-date test hook must never be
-                    // shadowed by a cache entry resolved without it (preview
-                    // scans never set it), so bypass the cache entirely for
-                    // those paths -- both read and write.
-                    let bypassMetadataCache = forcedMissingCaptureDateRelativePaths.contains(relativePath)
-                    let fingerprint = CachedFileFingerprint(sizeBytes: fileSize, mtime: mtime)
-                    let cachedSnapshot: CachedFileMetadataSnapshot? = bypassMetadataCache
-                        ? nil
-                        : metadataCache?.priorSnapshot(forPath: resolvedURL.path, fingerprint: fingerprint)
-                            .flatMap { $0.isReusable(for: mediaType) ? $0 : nil }
-
-                    let metadata: (photoMetadata: PhotoMetadata?, videoMetadata: VideoMetadata?, audioMetadata: AudioMetadata?)
-                    if let cachedSnapshot {
-                        metadata = (cachedSnapshot.photoMetadata, cachedSnapshot.videoMetadata, cachedSnapshot.audioMetadata)
-                    } else {
-                        let videoSiblings: [URL]? = mediaType == .video
-                            ? siblingURLs(forDirectory: resolvedURL.deletingLastPathComponent())
-                            : nil
-                        metadata = metadataResolver.resolve(
-                            mediaType: mediaType,
-                            fileURL: resolvedURL,
+                        let candidate = MediaCandidate(
+                            absolutePath: resolvedURL.path,
                             relativePath: relativePath,
-                            fallbackMtime: mtime,
-                            mode: mode,
-                            siblingURLs: videoSiblings
+                            mediaType: mediaType,
+                            sizeBytes: fileSize,
+                            mtime: mtime,
+                            creationDate: creationDate,
+                            photoMetadata: metadata.photoMetadata,
+                            videoMetadata: metadata.videoMetadata,
+                            audioMetadata: metadata.audioMetadata,
+                            sidecars: sidecars
                         )
-                    }
-                    let sidecars = try sidecarDiscovery.discover(
-                        for: resolvedURL,
-                        siblingURLCache: &siblingURLCache
-                    )
+                        candidates.append(candidate)
+                        if !bypassMetadataCache {
+                            metadataCache?.record(
+                                CachedFileMetadataSnapshot(
+                                    fingerprint: fingerprint,
+                                    photoMetadata: candidate.photoMetadata,
+                                    videoMetadata: candidate.videoMetadata,
+                                    audioMetadata: candidate.audioMetadata
+                                ),
+                                forPath: candidate.absolutePath
+                            )
+                        }
+                        let cameraInference = cameraLabeler.infer(for: candidate)
+                        cameraInferencesByPath[candidate.absolutePath] = cameraInference
+                        cameraLabelCounts[cameraInference.cameraLabel, default: 0] += 1
 
-                    let candidate = MediaCandidate(
-                        absolutePath: resolvedURL.path,
-                        relativePath: relativePath,
-                        mediaType: mediaType,
-                        sizeBytes: fileSize,
-                        mtime: mtime,
-                        creationDate: creationDate,
-                        photoMetadata: metadata.photoMetadata,
-                        videoMetadata: metadata.videoMetadata,
-                        audioMetadata: metadata.audioMetadata,
-                        sidecars: sidecars
-                    )
-                    candidates.append(candidate)
-                    if !bypassMetadataCache {
-                        metadataCache?.record(
-                            CachedFileMetadataSnapshot(
-                                fingerprint: fingerprint,
-                                photoMetadata: candidate.photoMetadata,
-                                videoMetadata: candidate.videoMetadata,
-                                audioMetadata: candidate.audioMetadata
-                            ),
-                            forPath: candidate.absolutePath
-                        )
-                    }
-                    let cameraInference = cameraLabeler.infer(for: candidate)
-                    cameraInferencesByPath[candidate.absolutePath] = cameraInference
-                    cameraLabelCounts[cameraInference.cameraLabel, default: 0] += 1
+                        switch mediaType {
+                        case .photo:
+                            photoCount += 1
+                            photoBytes += fileSize
+                        case .video:
+                            videoCount += 1
+                            videoBytes += fileSize
+                        case .audio:
+                            audioCount += 1
+                            audioBytes += fileSize
+                        }
 
-                    switch mediaType {
-                    case .photo:
-                        photoCount += 1
-                        photoBytes += fileSize
-                    case .video:
-                        videoCount += 1
-                        videoBytes += fileSize
-                    case .audio:
-                        audioCount += 1
-                        audioBytes += fileSize
-                    }
+                        if traversal.isInTypicalMediaLocation(relativePath: relativePath) {
+                            filesInTypicalLocations += 1
+                        }
 
-                    if traversal.isInTypicalMediaLocation(relativePath: relativePath) {
-                        filesInTypicalLocations += 1
+                        let detectedMediaCount = photoCount + videoCount + audioCount
+                        let reachedCandidateMilestone = detectedMediaCount == 1 || detectedMediaCount % 10 == 0
+                        emitProgressIfNeeded(force: reachedCandidateMilestone)
                     }
-
-                    let detectedMediaCount = photoCount + videoCount + audioCount
-                    let reachedCandidateMilestone = detectedMediaCount == 1 || detectedMediaCount % 10 == 0
-                    emitProgressIfNeeded(force: reachedCandidateMilestone)
+                } catch let sourceError as SourceScannerError {
+                    throw sourceError
+                } catch {
+                    errors.append(ScanErrorRecord(path: url.path, message: error.localizedDescription))
                 }
-            } catch let sourceError as SourceScannerError {
-                throw sourceError
-            } catch {
-                errors.append(ScanErrorRecord(path: url.path, message: error.localizedDescription))
+                return true
+            }
+            if !shouldContinue {
+                break
             }
         }
 

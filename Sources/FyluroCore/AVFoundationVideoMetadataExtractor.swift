@@ -267,6 +267,10 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
         var cameraMake: String?
         var cameraModel: String?
         var cameraSerial: String?
+
+        var hasAllFields: Bool {
+            captureDateTime != nil && cameraMake != nil && cameraModel != nil && cameraSerial != nil
+        }
     }
 
     private func loadAVMetadataSynchronously(from fileURL: URL, parser: VideoCreationDateParser) -> LoadedAVMetadata {
@@ -291,12 +295,18 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
 
         if let commonMetadata = try? await asset.load(.commonMetadata) {
             await consumeMetadataItems(commonMetadata, parser: parser, into: &result)
+            if result.hasAllFields {
+                return result
+            }
         }
 
         let formats = (try? await asset.load(.availableMetadataFormats)) ?? []
         for format in formats {
             if let items = try? await asset.loadMetadata(for: format) {
                 await consumeMetadataItems(items, parser: parser, into: &result)
+                if result.hasAllFields {
+                    return result
+                }
             }
         }
 
@@ -309,6 +319,9 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
         into result: inout LoadedAVMetadata
     ) async {
         for item in items {
+            if result.hasAllFields {
+                return
+            }
             if result.captureDateTime == nil,
                isCreationDateItem(item),
                let date = await dateValue(from: item, parser: parser)

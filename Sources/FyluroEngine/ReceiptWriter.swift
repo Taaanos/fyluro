@@ -109,8 +109,6 @@ final class ReceiptWriter {
     private var unflushedLines: [Data] = []
     private var lastFlushAt: Date
 
-    var onLineAppended: ((String) -> Void)?
-
     init(
         destRoot: URL,
         sessionID: String,
@@ -223,87 +221,68 @@ final class ReceiptWriter {
         data: [String: Any],
         flushPolicy: ReceiptFlushPolicy = .immediate
     ) throws {
-        let lineObserver: ((String) -> Void)?
-        let lineData: Data
-
         lock.lock()
-        do {
-            let now = nowProvider()
-            let nextEventIndex = eventIndex + 1
-            let payload: [String: Any] = [
-                "session_id": sessionID,
-                "event_index": nextEventIndex,
-                "timestamp": isoFormatter.string(from: now),
-                "event_type": eventType.rawValue,
-                "phase": phase.rawValue,
-                "data": data,
-            ]
+        defer { lock.unlock() }
 
-            guard JSONSerialization.isValidJSONObject(payload),
-                  var encoded = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
-                lock.unlock()
-                throw ReceiptWriterError.encodeFailed
-            }
-            encoded.append(0x0A)
-            lineData = encoded
+        let now = nowProvider()
+        let nextEventIndex = eventIndex + 1
+        let payload: [String: Any] = [
+            "session_id": sessionID,
+            "event_index": nextEventIndex,
+            "timestamp": isoFormatter.string(from: now),
+            "event_type": eventType.rawValue,
+            "phase": phase.rawValue,
+            "data": data,
+        ]
 
-            let shouldFlush: Bool
-            let useFullSync: Bool
-            switch flushPolicy {
-            case .immediate:
-                shouldFlush = true
-                useFullSync = false
-            case .periodic:
-                shouldFlush = now.timeIntervalSince(lastFlushAt) >= periodicFlushInterval
-                useFullSync = false
-            case .deferred:
-                shouldFlush = false
-                useFullSync = false
-            case .fullSync:
-                shouldFlush = true
-                useFullSync = true
-            }
+        guard JSONSerialization.isValidJSONObject(payload),
+              var encoded = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
+            throw ReceiptWriterError.encodeFailed
+        }
+        encoded.append(0x0A)
+        let lineData = encoded
 
-            let pendingStartCount = unflushedLines.count
-            do {
-                try injectDestinationAppendFailureIfNeeded(nextEventIndex: nextEventIndex)
-                try appender.append(lineData)
-                unflushedLines.append(lineData)
-                if shouldFlush {
-                    try appender.flush(fullSync: useFullSync)
-                    unflushedLines.removeAll(keepingCapacity: true)
-                    lastFlushAt = now
-                }
-                eventIndex = nextEventIndex
-            } catch {
-                guard sink.kind == .destination else {
-                    lock.unlock()
-                    throw error
-                }
-                if unflushedLines.count == pendingStartCount {
-                    unflushedLines.append(lineData)
-                }
-                try switchToFallbackAndReplayUnflushed(
-                    reason: "destination_receipt_append_failed",
-                    fullSync: useFullSync,
-                    now: now
-                )
-                eventIndex = nextEventIndex
-            }
-
-            lineObserver = onLineAppended
-            lock.unlock()
-        } catch {
-            lock.unlock()
-            throw error
+        let shouldFlush: Bool
+        let useFullSync: Bool
+        switch flushPolicy {
+        case .immediate:
+            shouldFlush = true
+            useFullSync = false
+        case .periodic:
+            shouldFlush = now.timeIntervalSince(lastFlushAt) >= periodicFlushInterval
+            useFullSync = false
+        case .deferred:
+            shouldFlush = false
+            useFullSync = false
+        case .fullSync:
+            shouldFlush = true
+            useFullSync = true
         }
 
-        if let lineObserver {
-            var lineForObserver = lineData
-            lineForObserver.removeLast() // strip trailing newline
-            if let line = String(data: lineForObserver, encoding: .utf8) {
-                lineObserver(line)
+        let pendingStartCount = unflushedLines.count
+        do {
+            try injectDestinationAppendFailureIfNeeded(nextEventIndex: nextEventIndex)
+            try appender.append(lineData)
+            unflushedLines.append(lineData)
+            if shouldFlush {
+                try appender.flush(fullSync: useFullSync)
+                unflushedLines.removeAll(keepingCapacity: true)
+                lastFlushAt = now
             }
+            eventIndex = nextEventIndex
+        } catch {
+            guard sink.kind == .destination else {
+                throw error
+            }
+            if unflushedLines.count == pendingStartCount {
+                unflushedLines.append(lineData)
+            }
+            try switchToFallbackAndReplayUnflushed(
+                reason: "destination_receipt_append_failed",
+                fullSync: useFullSync,
+                now: now
+            )
+            eventIndex = nextEventIndex
         }
     }
 

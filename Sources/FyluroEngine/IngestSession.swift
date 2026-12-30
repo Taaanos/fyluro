@@ -252,9 +252,6 @@ public final class IngestSession: @unchecked Sendable {
             fileOpenerHooks: destinationFileOpenerHooks,
             injectedDestinationAppendFailureAtEventIndex: faultInjection.receiptFailDestinationAppendAtEventIndex
         )
-        receiptWriter.onLineAppended = { [weak self] line in
-            self?.emit(.receiptLineAppended(line: line))
-        }
 
         let sleepAssertion = idleSleepAssertionManager.acquire(
             reason: "Fyluro ingest \(context.sessionID)",
