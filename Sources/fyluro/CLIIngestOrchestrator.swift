@@ -40,14 +40,18 @@ extension FyluroCLI {
         )
 
         let dryRunProgressReporter = dryRun ? CLIDryRunProgressReporter() : nil
+        let eventObserver: (@Sendable (IngestEvent) -> Void)?
+        if let dryRunProgressReporter {
+            eventObserver = { event in
+                dryRunProgressReporter.handle(event)
+            }
+        } else {
+            eventObserver = nil
+        }
         let session = IngestSession(
             request: request,
             logger: logger,
-            eventObserver: dryRunProgressReporter.map { reporter in
-                { event in
-                    reporter.handle(event)
-                }
-            }
+            eventObserver: eventObserver
         )
         let signalCoordinator = CLISignalCoordinator(
             onFirstSignal: { sig in

@@ -538,17 +538,23 @@ extension LauncherViewModel {
                 }
             }
             let result = await withTaskCancellationHandler {
-                await Task.detached(priority: .utility) {
-                    Result {
-                        try scanner.scan(
-                            sourcePath: trimmedSourcePath,
-                            mode: .preview,
-                            metadataCache: newMetadataCache,
-                            shouldCancel: { cancelToken.shouldCancel() },
-                            progress: onProgress
-                        )
+                // Run blocking filesystem and AVFoundation scan work off the cooperative
+                // pool to avoid starving it with the synchronous AVFoundation bridge
+                // (matching IngestSession.begin).
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .utility).async {
+                        let outcome = Result {
+                            try scanner.scan(
+                                sourcePath: trimmedSourcePath,
+                                mode: .preview,
+                                metadataCache: newMetadataCache,
+                                shouldCancel: { cancelToken.shouldCancel() },
+                                progress: onProgress
+                            )
+                        }
+                        continuation.resume(returning: outcome)
                     }
-                }.value
+                }
             } onCancel: {
                 cancelToken.cancel()
             }

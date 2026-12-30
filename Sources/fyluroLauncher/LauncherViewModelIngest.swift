@@ -50,7 +50,7 @@ extension LauncherViewModel {
                     self.failureReason = error.localizedDescription
                 }
             }
-            await self?.finishRunIfNeeded()
+            self?.finishRunIfNeeded()
         }
         startThroughputTicker()
     }

@@ -1,6 +1,7 @@
 import Foundation
 #if canImport(AVFoundation)
 import AVFoundation
+import os
 #endif
 
 public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
@@ -224,39 +225,17 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
 
     private func extractMetadata(from fileURL: URL, siblingURLs: [URL]?) -> VideoMetadataSnapshot {
         #if canImport(AVFoundation)
-            let asset = AVURLAsset(url: fileURL)
-            var captureDateTime: Date?
-            var cameraMake: String?
-            var cameraModel: String?
-            var cameraSerial: String?
-
-            consumeMetadataItems(
-                asset.commonMetadata,
-                captureDateTime: &captureDateTime,
-                cameraMake: &cameraMake,
-                cameraModel: &cameraModel,
-                cameraSerial: &cameraSerial
-            )
-
-            for format in asset.availableMetadataFormats {
-                consumeMetadataItems(
-                    asset.metadata(forFormat: format),
-                    captureDateTime: &captureDateTime,
-                    cameraMake: &cameraMake,
-                    cameraModel: &cameraModel,
-                    cameraSerial: &cameraSerial
-                )
-            }
+            let loaded = loadAVMetadataSynchronously(from: fileURL, parser: parser)
 
             let primarySnapshot = VideoMetadataSnapshot(
-                captureDateTime: captureDateTime,
-                captureDateSource: captureDateTime == nil ? nil : .creationTime,
-                cameraMake: cameraMake,
-                cameraModel: cameraModel,
-                cameraSerial: cameraSerial,
-                cameraMakeSource: cameraMake == nil ? nil : .avMetadataMake,
-                cameraModelSource: cameraModel == nil ? nil : .avMetadataModel,
-                cameraSerialSource: cameraSerial == nil ? nil : .avMetadataSerial,
+                captureDateTime: loaded.captureDateTime,
+                captureDateSource: loaded.captureDateTime == nil ? nil : .creationTime,
+                cameraMake: loaded.cameraMake,
+                cameraModel: loaded.cameraModel,
+                cameraSerial: loaded.cameraSerial,
+                cameraMakeSource: loaded.cameraMake == nil ? nil : .avMetadataMake,
+                cameraModelSource: loaded.cameraModel == nil ? nil : .avMetadataModel,
+                cameraSerialSource: loaded.cameraSerial == nil ? nil : .avMetadataSerial,
                 cameraMakeSelectionRule: "av_metadata_direct",
                 cameraModelSelectionRule: "av_metadata_direct",
                 cameraSerialSelectionRule: "av_metadata_direct"
@@ -283,30 +262,72 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
     }
 
     #if canImport(AVFoundation)
-    private func consumeMetadataItems(
+    private struct LoadedAVMetadata: Sendable {
+        var captureDateTime: Date?
+        var cameraMake: String?
+        var cameraModel: String?
+        var cameraSerial: String?
+    }
+
+    private func loadAVMetadataSynchronously(from fileURL: URL, parser: VideoCreationDateParser) -> LoadedAVMetadata {
+        // Bridge AVFoundation's macOS 13+ async metadata APIs into the synchronous
+        // extractor protocol. Production callers run scanning on dedicated threads
+        // (CLI, IngestSession.begin, and launcher DispatchQueue) so waiting here
+        // does not starve the Swift-concurrency cooperative pool.
+        let resultLock = OSAllocatedUnfairLock<LoadedAVMetadata>(initialState: LoadedAVMetadata())
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached {
+            let loaded = await Self.loadAVMetadata(from: fileURL, parser: parser)
+            resultLock.withLock { $0 = loaded }
+            semaphore.signal()
+        }
+        semaphore.wait()
+        return resultLock.withLock { $0 }
+    }
+
+    private static func loadAVMetadata(from fileURL: URL, parser: VideoCreationDateParser) async -> LoadedAVMetadata {
+        let asset = AVURLAsset(url: fileURL)
+        var result = LoadedAVMetadata()
+
+        if let commonMetadata = try? await asset.load(.commonMetadata) {
+            await consumeMetadataItems(commonMetadata, parser: parser, into: &result)
+        }
+
+        let formats = (try? await asset.load(.availableMetadataFormats)) ?? []
+        for format in formats {
+            if let items = try? await asset.loadMetadata(for: format) {
+                await consumeMetadataItems(items, parser: parser, into: &result)
+            }
+        }
+
+        return result
+    }
+
+    private static func consumeMetadataItems(
         _ items: [AVMetadataItem],
-        captureDateTime: inout Date?,
-        cameraMake: inout String?,
-        cameraModel: inout String?,
-        cameraSerial: inout String?
-    ) {
+        parser: VideoCreationDateParser,
+        into result: inout LoadedAVMetadata
+    ) async {
         for item in items {
-            if captureDateTime == nil, isCreationDateItem(item), let date = dateValue(from: item) {
-                captureDateTime = date
+            if result.captureDateTime == nil,
+               isCreationDateItem(item),
+               let date = await dateValue(from: item, parser: parser)
+            {
+                result.captureDateTime = date
             }
-            if cameraMake == nil, isMakeItem(item) {
-                cameraMake = sanitize(item.stringValue)
+            if result.cameraMake == nil, isMakeItem(item) {
+                result.cameraMake = sanitize((try? await item.load(.stringValue)) ?? nil)
             }
-            if cameraModel == nil, isModelItem(item) {
-                cameraModel = sanitize(item.stringValue)
+            if result.cameraModel == nil, isModelItem(item) {
+                result.cameraModel = sanitize((try? await item.load(.stringValue)) ?? nil)
             }
-            if cameraSerial == nil, isSerialItem(item) {
-                cameraSerial = sanitize(item.stringValue)
+            if result.cameraSerial == nil, isSerialItem(item) {
+                result.cameraSerial = sanitize((try? await item.load(.stringValue)) ?? nil)
             }
         }
     }
 
-    private func isCreationDateItem(_ item: AVMetadataItem) -> Bool {
+    private static func isCreationDateItem(_ item: AVMetadataItem) -> Bool {
         if item.commonKey?.rawValue.lowercased() == "creationdate" {
             return true
         }
@@ -325,7 +346,7 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
         return false
     }
 
-    private func isMakeItem(_ item: AVMetadataItem) -> Bool {
+    private static func isMakeItem(_ item: AVMetadataItem) -> Bool {
         if let commonKey = item.commonKey?.rawValue.lowercased(), commonKey == "make" {
             return true
         }
@@ -333,7 +354,7 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
         return keyContainsAny(item, fragments: ["make", "manufacturer"])
     }
 
-    private func isModelItem(_ item: AVMetadataItem) -> Bool {
+    private static func isModelItem(_ item: AVMetadataItem) -> Bool {
         if let commonKey = item.commonKey?.rawValue.lowercased(), commonKey == "model" {
             return true
         }
@@ -341,11 +362,11 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
         return keyContainsAny(item, fragments: ["model"])
     }
 
-    private func isSerialItem(_ item: AVMetadataItem) -> Bool {
+    private static func isSerialItem(_ item: AVMetadataItem) -> Bool {
         keyContainsAny(item, fragments: ["serial"])
     }
 
-    private func keyContainsAny(_ item: AVMetadataItem, fragments: [String]) -> Bool {
+    private static func keyContainsAny(_ item: AVMetadataItem, fragments: [String]) -> Bool {
         if let identifier = item.identifier?.rawValue.lowercased(),
            fragments.contains(where: { identifier.contains($0) }) {
             return true
@@ -359,7 +380,7 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
         return false
     }
 
-    private func sanitize(_ value: String?) -> String? {
+    private static func sanitize(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty
         else {
@@ -368,12 +389,12 @@ public struct AVFoundationVideoMetadataExtractor: VideoMetadataExtracting {
         return trimmed
     }
 
-    private func dateValue(from item: AVMetadataItem) -> Date? {
-        if let date = item.dateValue {
+    private static func dateValue(from item: AVMetadataItem, parser: VideoCreationDateParser) async -> Date? {
+        if let date = (try? await item.load(.dateValue)) ?? nil {
             return date
         }
 
-        if let raw = item.stringValue {
+        if let raw = (try? await item.load(.stringValue)) ?? nil {
             return parser.parse(raw)
         }
 

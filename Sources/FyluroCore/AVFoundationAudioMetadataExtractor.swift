@@ -1,6 +1,7 @@
 import Foundation
 #if canImport(AVFoundation)
 import AVFoundation
+import os
 #endif
 
 /// Extracts audio capture-date metadata. Tries AVFoundation's metadata-item
@@ -42,36 +43,60 @@ public struct AVFoundationAudioMetadataExtractor: AudioMetadataExtracting {
 
     private func avMetadataCreationDate(from fileURL: URL) -> Date? {
         #if canImport(AVFoundation)
-        let asset = AVURLAsset(url: fileURL)
-
-        if let date = creationDate(in: asset.commonMetadata) {
-            return date
+        // Bridge AVFoundation's macOS 13+ async metadata APIs into the synchronous
+        // extractor protocol. Production callers run scanning on dedicated threads
+        // (CLI, IngestSession.begin, and launcher DispatchQueue) so waiting here
+        // does not starve the Swift-concurrency cooperative pool.
+        let resultLock = OSAllocatedUnfairLock<Date?>(initialState: nil)
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached {
+            let date = await Self.loadAVMetadataCreationDate(from: fileURL)
+            resultLock.withLock { $0 = date }
+            semaphore.signal()
         }
-        for format in asset.availableMetadataFormats {
-            if let date = creationDate(in: asset.metadata(forFormat: format)) {
-                return date
-            }
-        }
-        return nil
+        semaphore.wait()
+        return resultLock.withLock { $0 }
         #else
         return nil
         #endif
     }
 
     #if canImport(AVFoundation)
-    private func creationDate(in items: [AVMetadataItem]) -> Date? {
-        for item in items where isCreationDateItem(item) {
-            if let date = item.dateValue {
+    private static func loadAVMetadataCreationDate(from fileURL: URL) async -> Date? {
+        let asset = AVURLAsset(url: fileURL)
+
+        if let commonMetadata = try? await asset.load(.commonMetadata),
+           let date = await creationDate(in: commonMetadata)
+        {
+            return date
+        }
+
+        let formats = (try? await asset.load(.availableMetadataFormats)) ?? []
+        for format in formats {
+            if let items = try? await asset.loadMetadata(for: format),
+               let date = await creationDate(in: items)
+            {
                 return date
             }
-            if let raw = item.stringValue, let parsed = VideoCreationDateParser().parse(raw) {
+        }
+        return nil
+    }
+
+    private static func creationDate(in items: [AVMetadataItem]) async -> Date? {
+        for item in items where isCreationDateItem(item) {
+            if let date = (try? await item.load(.dateValue)) ?? nil {
+                return date
+            }
+            if let raw = (try? await item.load(.stringValue)) ?? nil,
+               let parsed = VideoCreationDateParser().parse(raw)
+            {
                 return parsed
             }
         }
         return nil
     }
 
-    private func isCreationDateItem(_ item: AVMetadataItem) -> Bool {
+    private static func isCreationDateItem(_ item: AVMetadataItem) -> Bool {
         if item.commonKey?.rawValue.lowercased() == "creationdate" {
             return true
         }
