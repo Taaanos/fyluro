@@ -307,4 +307,34 @@ This release focuses on storage safety, a more native macOS UI, sandboxing, and 
 - **Explicit state machines:** Replaced implicit state transitions with explicit algebraic types to narrow the space for state bugs.
 - **Deterministic simulation testing:** Added a seeded simulation suite that verifies the core invariants (`I-1` to `I-10`), alongside synthetic E2E fixtures for clean clones and HIG layout snapshot tests.
 
+## [1.0.0] - 2026-12-31
+
+First stable release. Organize your archive into any folder layout you want while protecting existing libraries from accidental layout mismatches. Re-importing a card skips verified duplicates without writing redundant data to your drive. Large imports run faster, use less memory, and store ~90–95% smaller receipts. When an import finishes verified, you can safely eject the source card right from the app or CLI.
+
+### Custom folder layouts and archive protection
+
+- **Custom folder templates:** Build your own folder layout in **Settings > Paths** from date, camera, media type, and RAW/Non-RAW tokens. Save, pin, import, and export templates as JSON, and check the live **Planned Folder Tree** before importing.
+- **Archive folder-scheme guard:** Fyluro reads your destination's latest receipt before any write. If your selected layout differs from the archive (or receipts are unreadable), Fyluro warns you so you can match the archive or override for that run.
+- **CLI path-scheme options:** Added `--path-chronological`, `--path-no-camera`, `--path-split-raw`, and `--allow-path-scheme-change` for scripted workflows.
+
+### Faster re-imports and duplicate verification
+
+- **Pre-copy duplicate skip:** Fyluro verifies matching files by live `F_NOCACHE` SHA-256 before copying and skips confirmed duplicates. Re-importing a card writes zero redundant bytes to your drive while still finishing **VERIFIED**.
+- **Changed-library-file warning:** If an existing library file changed since an earlier receipt, Fyluro logs a `LIBRARY_FILE_HASH_CHANGED` warning and saves the new copy with a conflict suffix instead of trusting the altered file.
+- **Live plan progress and free space:** Setup shows available destination space, and `Checking existing files…` reports live duplicate-check progress.
+
+### Safe source card eject
+
+- **One-click and automatic eject:** Click **Eject Card** after a verified import with zero failed files, or turn on **Settings > General > Eject card automatically after verified import** (off by default). Fyluro never writes to the card, never forces an unmount, and never ejects internal drives or a disk shared with the destination.
+- **CLI `--eject` flag:** Added `--eject` to the CLI with the same safety rules and clear `stderr` warnings if a volume is busy.
+
+### Data integrity, speed, and polish
+
+- **Active-import guards:** Fyluro warns before quitting or closing during an import and blocks overlapping runs targeting the same destination folder.
+- **Hardened storage safety:** Extended `O_NOFOLLOW` containment across staging, receipts, PDF export, and cleanup, flushed all staged files before verification, and hardened cross-volume commits.
+- **Faster, lighter imports:** Reused I/O buffers, preallocated large staging files, cached directory descriptors, streamed receipt inspection, reduced scan memory, and made source scans cancellable per file.
+- **Leaner ingest receipts:** NDJSON receipts are now ~90–95% smaller on large imports while PDF summaries stay unchanged. Receipts write faster, use less drive space, and speed up future archive and duplicate checks.
+- **On-demand diagnostic logs:** Added **Help > Export Logs…** to export recent in-memory app and engine logs as `.ndjson` without writing routine log files to disk.
+- **Accuracy fixes:** Tracked every distinct camera model code per inventory row, unified EXIF and video date parsing across DST gaps, excluded mounted disk images from CLI auto-detection, and fixed `/private` commit paths and long Film Mode filenames.
+
 <!-- release-sections -->
