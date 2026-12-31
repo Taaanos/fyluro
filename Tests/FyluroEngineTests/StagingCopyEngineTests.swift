@@ -889,7 +889,11 @@ final class StagingCopyEngineTests: XCTestCase {
     }
 
     func testRealAPFSPreallocationAtThresholdCopiesAndVerifiesCleanly() throws {
-        let bytes = Data((0..<(128 * 1_024)).map { UInt8(($0 * 29 + 11) % 251) })
+        let count = 128 * 1_024
+        let byteArray: [UInt8] = (0..<count).map { index in
+            UInt8((index * 29 + 11) % 251)
+        }
+        let bytes = Data(byteArray)
         let sourcePath = try writeSourceFile(named: "RAW_LARGE.DNG", bytes: bytes)
         let stagingPath = tempRoot
             .appendingPathComponent("_ingest_staging", isDirectory: true)
