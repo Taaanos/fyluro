@@ -729,39 +729,35 @@ final class IngestSimulationTests: XCTestCase {
             }
 
             // Inject concurrent external destination write right before commit runs.
-            // PLAN_COMPUTED is flushed to the receipt at the end of plan, so read it from disk.
+            // PLAN_COMPUTED no longer dumps per-file entries into the receipt (ST-29), so compute
+            // the first stage_and_commit target in memory via the shared preparation service.
             if raceMode != .none, case .phaseChanged(.commit) = event, tracker.claimCollision() {
-                let candidateReceiptPaths = [
-                    tracker.currentReceiptPath(),
-                    URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-                        .appendingPathComponent("fyluro/_ingest_receipts/\(request.sessionID).ndjson", isDirectory: false)
-                        .path,
-                ].compactMap { $0 }
-
-                var firstTarget: (sourcePath: String, finalPath: String)?
-                for path in candidateReceiptPaths where firstTarget == nil {
-                    guard let content = try? String(contentsOfFile: path, encoding: .utf8) else {
-                        continue
-                    }
-                    for line in content.split(separator: "\n") where line.contains("\"event_type\":\"PLAN_COMPUTED\"") {
-                        guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                              let data = obj["data"] as? [String: Any],
-                              let files = data["files"] as? [[String: Any]] else {
-                            continue
+                let plannerService = IngestPreparationService(
+                    sourceScanner: SourceScanner(
+                        forcedMissingCaptureDateRelativePaths: faultInjection.forceMissingCaptureDateRelativePaths,
+                        cameraLabeler: CameraLabeler.forRun(usingUserCatalog: request.useCameraCatalog)
+                    ),
+                    cameraLabeler: CameraLabeler.forRun(usingUserCatalog: request.useCameraCatalog),
+                    destinationPathPlanner: DestinationPathPlanner(pathScheme: request.pathScheme)
+                )
+                let firstTarget: (sourcePath: String, finalPath: String)?
+                if let prep = try? plannerService.prepare(
+                    sourceRoot: card.sourceURL,
+                    destRoot: card.destURL,
+                    sessionID: request.sessionID,
+                    filmModeOverride: request.filmModeOverride
+                ), let plan = prep.plan {
+                    firstTarget = plan.files.compactMap { planned -> (String, String)? in
+                        guard planned.disposition == .stageAndCommit else {
+                            return nil
                         }
-                        firstTarget = files.compactMap { entry -> (String, String)? in
-                            guard (entry["outcome"] as? String) == "stage_and_commit",
-                                  let rel = entry["path"] as? String,
-                                  let finalPath = entry["final_path"] as? String else {
-                                return nil
-                            }
-                            let srcPath = card.sourceURL.appendingPathComponent(rel, isDirectory: false).path
-                            return (srcPath, finalPath)
-                        }.first
-                        if firstTarget != nil {
-                            break
+                        if FileManager.default.fileExists(atPath: planned.finalPath) {
+                            return nil
                         }
-                    }
+                        return (planned.candidate.absolutePath, planned.finalPath)
+                    }.first
+                } else {
+                    firstTarget = nil
                 }
 
                 if let target = firstTarget {
@@ -1289,7 +1285,7 @@ final class IngestSimulationTests: XCTestCase {
             timestamp: "2026-12-26T09:00:00Z",
             scheme: schemeB,
             dryRun: false,
-            extraLines: [syntheticReceiptLine(eventType: "FILE_COPIED", data: [:])],
+            extraLines: [syntheticReceiptLine(eventType: "VERIFY_COMPLETED", phase: "verify", data: ["copied_count": 1, "verified_count": 1])],
             mtime: Date(timeIntervalSince1970: 1_766_739_600)
         )
         XCTAssertEqual(ArchivePathSchemeInspector().inspect(destinationURL: card.destURL).resolution, .noEvidence)
@@ -1303,7 +1299,7 @@ final class IngestSimulationTests: XCTestCase {
             scheme: schemeB,
             dryRun: false,
             extraLines: [
-                syntheticReceiptLine(eventType: "FILE_COMMITTED", data: ["executed": true]),
+                syntheticReceiptLine(eventType: "FILE_COMMITTED", data: ["verified": true]),
                 Data("{\"event_type\":\"FILE_COMMIT".utf8),
             ],
             mtime: Date(timeIntervalSince1970: 1_766_739_900)
@@ -1323,7 +1319,7 @@ final class IngestSimulationTests: XCTestCase {
             timestamp: "2026-12-26T10:00:00Z",
             scheme: schemeB,
             dryRun: false,
-            extraLines: [syntheticReceiptLine(eventType: "FILE_COMMITTED", data: ["executed": true])],
+            extraLines: [syntheticReceiptLine(eventType: "FILE_COMMITTED", data: ["verified": true])],
             mtime: Date(timeIntervalSince1970: 1_766_743_200)
         )
         try writeSyntheticReceipt(
@@ -1332,7 +1328,7 @@ final class IngestSimulationTests: XCTestCase {
             timestamp: "2026-12-26T10:00:00Z",
             scheme: schemeA,
             dryRun: false,
-            extraLines: [syntheticReceiptLine(eventType: "FILE_COMMITTED", data: ["executed": true])],
+            extraLines: [syntheticReceiptLine(eventType: "FILE_COMMITTED", data: ["verified": true])],
             mtime: Date(timeIntervalSince1970: 1_766_743_260)
         )
         if case let .detected(latestScheme, _, sessionID, _, hasMultiple) = ArchivePathSchemeInspector().inspect(destinationURL: card.destURL).resolution {
@@ -1515,13 +1511,13 @@ final class IngestSimulationTests: XCTestCase {
         return session
     }
 
-    private func syntheticReceiptLine(eventType: String, sessionID: String = "s", timestamp: String = "2026-12-26T08:00:00Z", data: [String: Any]) -> Data {
+    private func syntheticReceiptLine(eventType: String, sessionID: String = "s", timestamp: String = "2026-12-26T08:00:00Z", phase: String = "commit", data: [String: Any]) -> Data {
         let payload: [String: Any] = [
             "session_id": sessionID,
             "event_index": 1,
             "timestamp": timestamp,
             "event_type": eventType,
-            "phase": "commit",
+            "phase": phase,
             "data": data,
         ]
         return try! JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
@@ -1538,8 +1534,9 @@ final class IngestSimulationTests: XCTestCase {
         let scheme = ImportPathScheme.default
         let largeBlob = String(repeating: "x", count: 270_000)
         let paddingEvent = syntheticReceiptLine(
-            eventType: "SCAN_PROGRESS",
+            eventType: "SCAN_WARNING",
             sessionID: "pad",
+            phase: "scan",
             data: ["blob": String(repeating: "p", count: 140_000)]
         )
 
@@ -1612,7 +1609,7 @@ final class IngestSimulationTests: XCTestCase {
             dryRun: false,
             extraLines: [
                 paddingEvent,
-                syntheticReceiptLine(eventType: "FILE_COMMITTED", sessionID: "large-crashed", data: ["executed": true]),
+                syntheticReceiptLine(eventType: "FILE_COMMITTED", sessionID: "large-crashed", data: ["verified": true]),
                 Data("{\"event_type\":\"FILE_COMMIT".utf8),
             ],
             mtime: Date(timeIntervalSince1970: 1_766_923_200)

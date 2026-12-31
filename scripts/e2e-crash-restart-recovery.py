@@ -37,7 +37,10 @@ def extract_retained_staging_session(receipt_path: Path, dest: Path) -> Optional
         staging_path = data.get("staging_path")
         if not isinstance(staging_path, str):
             continue
-        staging_file = Path(staging_path).resolve()
+        staging_file = Path(staging_path)
+        if not staging_file.is_absolute():
+            staging_file = dest / staging_file
+        staging_file = staging_file.resolve()
         if not staging_file.is_relative_to(staging_root):
             continue
         relative = staging_file.relative_to(staging_root)
@@ -85,10 +88,10 @@ def run_crash_and_recover(binary: Path, source: Path, scenario_root: Path) -> No
     crash_receipt_content = receipt_path.read_text(encoding="utf-8", errors="ignore")
     if '"event_type":"SESSION_STARTED"' not in crash_receipt_content:
         raise AssertionError("crash run receipt missing SESSION_STARTED")
-    if '"event_type":"FILE_VERIFIED"' not in crash_receipt_content:
-        raise AssertionError("crash run receipt missing FILE_VERIFIED")
-    if '"event_type":"FILE_COMMIT_STARTED"' in crash_receipt_content:
-        raise AssertionError("crash run should not reach FILE_COMMIT_STARTED")
+    if '"event_type":"VERIFY_COMPLETED"' not in crash_receipt_content:
+        raise AssertionError("crash run receipt missing VERIFY_COMPLETED")
+    if '"event_type":"COMMIT_STARTED"' in crash_receipt_content:
+        raise AssertionError("crash run should not reach COMMIT_STARTED")
     parse_ndjson_events(receipt_path)
 
     expected_file_count = len(source_before)
@@ -115,9 +118,9 @@ def run_crash_and_recover(binary: Path, source: Path, scenario_root: Path) -> No
 
     recovery_events = parse_ndjson_events(Path(recovery_summary["receipt"]["path"]))
     committed_final_paths = {
-        str(Path(event["data"]["final_path"]).resolve().relative_to(dest.resolve()))
+        event["data"]["final_path"]
         for event in recovery_events
-        if event["event_type"] == "FILE_COMMITTED" and event["data"].get("status") == "committed"
+        if event["event_type"] == "FILE_COMMITTED" and event["data"].get("verified") is True
     }
     on_disk = library_files(dest)
     if set(on_disk) != committed_final_paths or len(on_disk) != expected_file_count:

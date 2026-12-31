@@ -215,7 +215,9 @@ extension LauncherAppE2ETests {
             ]
 
             for candidate in pathCandidates where !candidate.isEmpty {
-                let normalized = URL(fileURLWithPath: candidate).standardizedFileURL.path
+                let normalized = candidate.hasPrefix("/")
+                    ? URL(fileURLWithPath: candidate).standardizedFileURL.path
+                    : destination.appendingPathComponent(candidate, isDirectory: false).standardizedFileURL.path
                 guard normalized.hasPrefix(stagingRoot + "/") else {
                     continue
                 }

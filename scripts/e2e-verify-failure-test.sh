@@ -68,13 +68,12 @@ receipt_path="$(print -r -- "$final_json" | jq -r '.receipt.path // empty')"
 [[ -f "$receipt_path" ]] || release_die "receipt file not found: $receipt_path"
 
 jq -e -s '
-    any(.[]; .event_type == "FILE_VERIFY_STARTED")
-    and any(.[]; .event_type == "FILE_VERIFIED" and .data.hash_match == false and .data.outcome == "failed"
-                 and (.data.hash_sha256_source != .data.hash_sha256_staging))
-    and any(.[]; .event_type == "ERROR" and .phase == "verify")
-    and ([.[] | select(.event_type == "FILE_COMMIT_STARTED" or .event_type == "FILE_COMMITTED")] | length) == 0
+    any(.[]; .event_type == "ERROR" and .phase == "verify"
+             and .data.hash_match == false
+             and (.data.hash_sha256_source != .data.hash_sha256_staging))
+    and ([.[] | select(.event_type == "VERIFY_COMPLETED" or .event_type == "COMMIT_STARTED" or .event_type == "FILE_COMMITTED")] | length) == 0
     and (([.[] | select(.event_type == "SUMMARY")] | last) as $s | $s != null and $s.data.verified_ok == false)
-' "$receipt_path" >/dev/null || release_die "receipt is not valid NDJSON with a failed FILE_VERIFIED (hash_match=false), a verify ERROR, no commit events and SUMMARY.verified_ok=false"
+' "$receipt_path" >/dev/null || release_die "receipt is not valid NDJSON with a verify ERROR (hash_match=false), no verify-complete or commit events and SUMMARY.verified_ok=false"
 
 library_count="$(e2e_count_library_files "$dest_path")"
 [[ "$library_count" == "0" ]] || release_die "expected zero committed library files after verify failure, found $library_count"

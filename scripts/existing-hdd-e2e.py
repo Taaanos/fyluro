@@ -265,27 +265,19 @@ def plan_files(
     env_overrides: Optional[Dict[str, str]] = None,
 ) -> Tuple[Dict[str, str], Dict[str, str]]:
     dest = scratch_root / "planning-dest"
-    dry_run_args = list(extra_args or []) + ["--dry-run"]
-    summary = run_fyluro(binary, source, dest, extra_args=dry_run_args, env_overrides=env_overrides)
+    summary = run_fyluro(binary, source, dest, extra_args=extra_args, env_overrides=env_overrides)
     receipt_path = Path(summary["receipt"]["path"])
     plan_mapping: Dict[str, str] = {}
     source_hashes: Dict[str, str] = {}
 
     for event in parse_ndjson_events(receipt_path):
-        if event["event_type"] == "PLAN_COMPUTED":
-            for file_entry in event["data"]["files"]:
-                final_relative = Path(file_entry["final_path"]).relative_to(dest)
-                plan_mapping[file_entry["path"]] = str(final_relative)
-        if event["event_type"] == "SCAN_FILE_LIST":
-            for file_entry in event["data"]["files"]:
-                source_path = source / file_entry["path"]
-                source_hashes[file_entry["path"]] = sha256_file(source_path)
+        if event["event_type"] == "FILE_COMMITTED":
+            data = event["data"]
+            plan_mapping[data["path"]] = data["final_path"]
+            source_hashes[data["path"]] = data["hash_sha256"]
 
     if not plan_mapping:
-        raise AssertionError(f"missing PLAN_COMPUTED event for {source}")
-
-    for source_relative in plan_mapping.keys():
-        source_hashes.setdefault(source_relative, sha256_file(source / source_relative))
+        raise AssertionError(f"missing FILE_COMMITTED events in planning run for {source}")
 
     shutil.rmtree(dest, ignore_errors=True)
     return plan_mapping, source_hashes
@@ -331,11 +323,11 @@ def assert_event_presence(
     expected_duplicates: int,
     expected_conflicts: int,
 ) -> None:
-    required = ["SESSION_STARTED", "SCAN_SUMMARY", "CAMERA_LABEL_DETECTED", "PLAN_COMPUTED", "SESSION_FINISHED"]
+    required = ["SESSION_STARTED", "SCAN_SUMMARY", "CAMERA_LABEL_DETECTED", "PLAN_COMPUTED", "SUMMARY", "SESSION_FINISHED"]
     if expected_copied > 0:
-        required.extend(["DIR_CREATED", "FILE_COPY_STARTED", "FILE_COPIED", "FILE_VERIFY_STARTED", "FILE_VERIFIED"])
+        required.append("VERIFY_COMPLETED")
     if expected_committed > 0:
-        required.extend(["FILE_COMMIT_STARTED", "FILE_COMMITTED"])
+        required.extend(["COMMIT_STARTED", "FILE_COMMITTED"])
     if expected_duplicates > 0:
         required.append("DUPLICATE_SKIPPED")
     if expected_conflicts > 0:

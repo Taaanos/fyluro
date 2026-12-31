@@ -2,18 +2,47 @@ import Foundation
 import FyluroCore
 
 extension IngestSession {
+    func buildPerFileOutcomes(
+        destinationPlan: DestinationPathPlanner.Plan?,
+        commitResultsBySourcePath: [String: StagingCommitEngine.FileResult]
+    ) -> [PDFReceiptFileOutcome] {
+        destinationPlan?.files.map { planned in
+            // The commit engine performs its own authoritative, commit-time duplicate
+            // check (against whatever now exists at the destination), which can
+            // disagree with the plan-time prediction below. Prefer that result when
+            // available so PDF output matches totals_by_outcome.
+            if let commitResult = commitResultsBySourcePath[planned.candidate.absolutePath] {
+                return PDFReceiptFileOutcome(
+                    path: commitResult.relativePath,
+                    mediaType: planned.candidate.mediaType.rawValue,
+                    outcome: commitResult.disposition.rawValue,
+                    finalPath: commitResult.finalPath,
+                    collisionSuffix: commitResult.disposition == .duplicateNotCopied ? nil : commitResult.collisionSuffix
+                )
+            }
+
+            return PDFReceiptFileOutcome(
+                path: planned.candidate.relativePath,
+                mediaType: planned.candidate.mediaType.rawValue,
+                outcome: planned.disposition.rawValue,
+                finalPath: planned.finalPath,
+                collisionSuffix: planned.collisionSuffix
+            )
+        } ?? []
+    }
+
     func buildSummaryData(
         finalStatus: String,
         dryRun: Bool,
         commitStageCompleted: Bool,
         scanSummary: ScanSummary?,
         destinationPlan: DestinationPathPlanner.Plan?,
+        destinationRootPath: String,
         cardAssessment: CameraCardAssessment?,
         outcomeTotals: ReceiptOutcomeTotals,
         bytesCheckedExisting: Int64 = 0,
         libraryFileHashChangedWarnings: [LibraryFileHashChangedWarning] = [],
         touchedPaths: ReceiptTouchedPaths,
-        commitResultsBySourcePath: [String: StagingCommitEngine.FileResult] = [:],
         receiptWriter: ReceiptWriter,
         pdfSummaryPath: String?,
         phaseTimings: PhaseTimingTracker,
@@ -34,73 +63,13 @@ extension IngestSession {
             ] as [String: Any]
         }
         let bytesProcessed = (scanSummary?.photoBytes ?? 0) + (scanSummary?.videoBytes ?? 0) + (scanSummary?.audioBytes ?? 0)
-        let candidateFileCount = scanSummary?.candidates.count ?? 0
         let plannedFileCount = destinationPlan?.files.count ?? 0
-        let totalDurationMs = phaseTimingsPayload.reduce(0) { partial, payload in
-            partial + ((payload["milliseconds"] as? Int) ?? 0)
-        }
 
         let cameraLabels = cardAssessment?.distribution.map { entry in
             [
                 "label": entry.cameraLabel,
                 "file_count": entry.fileCount,
             ] as [String: Any]
-        } ?? []
-
-        let perFileOutcomes = destinationPlan?.files.map { planned -> [String: Any] in
-            // The commit engine performs its own authoritative, commit-time duplicate
-            // check (against whatever now exists at the destination), which can
-            // disagree with the plan-time prediction below. Prefer that result when
-            // available so per_file_outcomes matches totals_by_outcome.
-            if let commitResult = commitResultsBySourcePath[planned.candidate.absolutePath] {
-                var payload: [String: Any] = [
-                    "path": commitResult.relativePath,
-                    "source_path": commitResult.sourcePath,
-                    "media_type": planned.candidate.mediaType.rawValue,
-                    "outcome": commitResult.disposition.rawValue,
-                    "final_path": commitResult.finalPath,
-                    "executed": true,
-                ]
-                payload["staging_path"] = commitResult.stagingPath
-                if commitResult.disposition == .duplicateNotCopied {
-                    payload["duplicate_of_path"] = commitResult.finalPath
-                } else if let collisionSuffix = commitResult.collisionSuffix {
-                    payload["collision_suffix"] = collisionSuffix
-                }
-                return payload
-            }
-
-            let executed: Bool
-            if dryRun {
-                executed = false
-            } else if planned.disposition == .duplicateNotCopied {
-                executed = false
-            } else if let stagingPath = planned.stagingPath {
-                executed = touchedPaths.hasWrittenStagingFile(stagingPath) || touchedPaths.hasMoveFromStaging(stagingPath)
-            } else {
-                executed = false
-            }
-
-            var payload: [String: Any] = [
-                "path": planned.candidate.relativePath,
-                "source_path": planned.candidate.absolutePath,
-                "media_type": planned.candidate.mediaType.rawValue,
-                "outcome": planned.disposition.rawValue,
-                "final_path": planned.finalPath,
-                "executed": executed,
-            ]
-
-            if let stagingPath = planned.stagingPath {
-                payload["staging_path"] = stagingPath
-            }
-            if let duplicateOfPath = planned.duplicateOfPath {
-                payload["duplicate_of_path"] = duplicateOfPath
-            }
-            if let collisionSuffix = planned.collisionSuffix {
-                payload["collision_suffix"] = collisionSuffix
-            }
-
-            return payload
         } ?? []
 
         var summary: [String: Any] = [
@@ -133,23 +102,17 @@ extension IngestSession {
             "receipt_sink_transitions": receiptWriter.sinkTransitions.map(\.payload),
             "touched_paths": touchedPaths.payload(with: receiptWriter),
             "planned_file_count": plannedFileCount,
-            "analysis": [
-                "total_duration_ms": totalDurationMs,
-                "total_size_bytes": bytesProcessed,
-                "candidate_file_count": candidateFileCount,
-                "planned_file_count": plannedFileCount,
-                "phase_timings_ms": phaseTimingsPayload,
-            ],
-            "per_file_outcomes": perFileOutcomes,
             "pdf_summary_path": pdfSummaryPath ?? "not_written",
-            "resume_hook": receiptWriter.resumeHook(),
             "film_mode": FilmModeOverride.receiptPayload(
                 for: filmModeOverride,
                 exifAppliedCount: filmModeExifApplied,
                 exifSkippedCount: filmModeExifSkipped
             ),
         ]
-        for (key, value) in LibraryFileHashChangedWarning.summaryReceiptFields(for: libraryFileHashChangedWarnings) {
+        for (key, value) in LibraryFileHashChangedWarning.summaryReceiptFields(
+            for: libraryFileHashChangedWarnings,
+            destinationRoot: destinationRootPath
+        ) {
             summary[key] = value
         }
         for (key, value) in pathSchemePreflightNotice.receiptPayload {

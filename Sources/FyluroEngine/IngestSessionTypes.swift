@@ -49,6 +49,20 @@ struct IngestSessionContext {
         useCameraCatalog = request.useCameraCatalog
         hardwareVerification = request.hardwareVerification
     }
+
+    func relativeToSource(_ path: String) -> String {
+        guard path.hasPrefix("/") else {
+            return path
+        }
+        return LibraryPathNormalizer.relativePath(of: path, under: sourceURL.path) ?? path
+    }
+
+    func relativeToDestination(_ path: String) -> String {
+        guard path.hasPrefix("/") else {
+            return path
+        }
+        return LibraryPathNormalizer.relativePath(of: path, under: destinationURL.path) ?? path
+    }
 }
 
 enum IngestRunOutcome {

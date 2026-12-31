@@ -33,19 +33,12 @@ enum ReceiptWriterError: Error {
 
 enum ReceiptEventType: String {
     case sessionStarted = "SESSION_STARTED"
-    case scanProgress = "SCAN_PROGRESS"
     case scanSummary = "SCAN_SUMMARY"
     case scanWarning = "SCAN_WARNING"
-    case scanFileList = "SCAN_FILE_LIST"
     case cameraLabelDetected = "CAMERA_LABEL_DETECTED"
-    case planProgress = "PLAN_PROGRESS"
     case planComputed = "PLAN_COMPUTED"
-    case dirCreated = "DIR_CREATED"
-    case fileCopyStarted = "FILE_COPY_STARTED"
-    case fileCopied = "FILE_COPIED"
-    case fileVerifyStarted = "FILE_VERIFY_STARTED"
-    case fileVerified = "FILE_VERIFIED"
-    case fileCommitStarted = "FILE_COMMIT_STARTED"
+    case verifyCompleted = "VERIFY_COMPLETED"
+    case commitStarted = "COMMIT_STARTED"
     case fileCommitted = "FILE_COMMITTED"
     case duplicateSkipped = "DUPLICATE_SKIPPED"
     case conflictRenamed = "CONFLICT_RENAMED"
@@ -194,25 +187,6 @@ final class ReceiptWriter {
             let kind: ReceiptSink.Kind = path == destinationPath ? .destination : .localFallback
             return ReceiptSink(kind: kind, path: path)
         }
-    }
-
-    func resumeHook() -> [String: Any] {
-        lock.lock()
-        let currentEventIndex = eventIndex
-        let currentSink = sink
-        let paths = sinkPathHistory.map { path in
-            let kind: ReceiptSink.Kind = path == destinationPath ? .destination : .localFallback
-            return ReceiptSink(kind: kind, path: path)
-        }
-        lock.unlock()
-
-        return [
-            "session_id": sessionID,
-            "last_event_index": currentEventIndex,
-            "receipt_paths": paths.map { ["kind": $0.kind.rawValue, "path": $0.path] },
-            "active_receipt_path": currentSink.path,
-            "active_receipt_sink": currentSink.kind.rawValue,
-        ]
     }
 
     func append(

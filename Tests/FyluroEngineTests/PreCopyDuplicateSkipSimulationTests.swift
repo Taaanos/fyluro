@@ -61,7 +61,7 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: second.result.stagingSessionPath))
 
         let events = try ReceiptTestHelpers.readReceiptEvents(atPath: second.result.receiptPath)
-        XCTAssertTrue(events.contains { ($0["event_type"] as? String) == "PLAN_PROGRESS" })
+        XCTAssertFalse(events.contains { ($0["event_type"] as? String) == "PLAN_PROGRESS" })
         let summary = try XCTUnwrap(events.last { ($0["event_type"] as? String) == "SUMMARY" }?["data"] as? [String: Any])
         XCTAssertEqual(summary["verified_ok"] as? Bool, true)
         XCTAssertEqual(summary["bytes_checked_existing"] as? Int64, Int64(payloadA.count + payloadB.count))
@@ -69,8 +69,9 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
         XCTAssertEqual(dupEvents.count, 2)
         for dup in dupEvents {
             let data = try XCTUnwrap(dup["data"] as? [String: Any])
-            XCTAssertNotNil(data["hash_sha256_source"] as? String)
-            XCTAssertNotNil(data["duplicate_of_path"] as? String)
+            XCTAssertNotNil(data["hash_sha256"] as? String)
+            let dupPath = try XCTUnwrap(data["duplicate_of_path"] as? String)
+            XCTAssertFalse(dupPath.hasPrefix("/"))
         }
     }
 
@@ -269,7 +270,7 @@ final class PreCopyDuplicateSkipSimulationTests: XCTestCase {
         XCTAssertEqual(dryRun.result.counts.duplicateNotCopied, 1)
         XCTAssertEqual(dryRun.result.bytesCheckedExisting, Int64(payload.count))
         let dryEvents = try ReceiptTestHelpers.readReceiptEvents(atPath: dryRun.result.receiptPath)
-        XCTAssertTrue(dryEvents.contains { ($0["event_type"] as? String) == "PLAN_PROGRESS" })
+        XCTAssertFalse(dryEvents.contains { ($0["event_type"] as? String) == "PLAN_PROGRESS" })
 
         var sessionToCancel: IngestSession?
         let request = makeRequest(sessionID: "sim-plan-cancel", dryRun: false)

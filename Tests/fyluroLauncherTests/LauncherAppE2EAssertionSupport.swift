@@ -23,28 +23,34 @@ extension LauncherAppE2ETests {
         XCTAssertTrue(phases.contains(expectedPhase), "\(label): expected ERROR phase \(expectedPhase), got \(phases)")
     }
 
-    func assertCommittedFileMtimePreservation(summaryData: [String: Any], label: String) throws {
+    func assertCommittedFileMtimePreservation(
+        events: [[String: Any]],
+        summaryData: [String: Any],
+        source: URL,
+        destination: URL,
+        label: String
+    ) throws {
         let expectedCommittedCount = intValue(totalsByOutcome(from: summaryData)["committed"])
         XCTAssertGreaterThan(expectedCommittedCount, 0, "\(label): expected committed files in summary")
 
-        let outcomes = arrayValue(summaryData["per_file_outcomes"])
         var compared = 0
-        for outcomeValue in outcomes {
-            guard let outcome = outcomeValue as? [String: Any] else {
-                continue
-            }
-            guard stringValue(outcome["outcome"]) == "committed",
-                  boolValue(outcome["executed"]) == true else {
+        for event in events where stringValue(event["event_type"]) == "FILE_COMMITTED" && stringValue(event["phase"]) == "commit" {
+            let data = dictionaryValue(event["data"])
+            guard boolValue(data["verified"]) == true else {
                 continue
             }
 
-            let sourcePath = stringValue(outcome["source_path"])
-            let finalPath = stringValue(outcome["final_path"])
-            guard !sourcePath.isEmpty, !finalPath.isEmpty else {
-                XCTFail("\(label): committed outcome missing source_path or final_path")
+            let relativeSource = stringValue(data["path"])
+            let relativeFinal = stringValue(data["final_path"])
+            guard !relativeSource.isEmpty, !relativeFinal.isEmpty else {
+                XCTFail("\(label): committed event missing path or final_path")
                 continue
             }
+            XCTAssertFalse(relativeSource.hasPrefix("/"), "\(label): FILE_COMMITTED path must be relative")
+            XCTAssertFalse(relativeFinal.hasPrefix("/"), "\(label): FILE_COMMITTED final_path must be relative")
 
+            let sourcePath = source.appendingPathComponent(relativeSource, isDirectory: false).path
+            let finalPath = destination.appendingPathComponent(relativeFinal, isDirectory: false).path
             let sourceAttributes = try FileManager.default.attributesOfItem(atPath: sourcePath)
             let finalAttributes = try FileManager.default.attributesOfItem(atPath: finalPath)
             guard let sourceMTime = sourceAttributes[.modificationDate] as? Date,
@@ -65,11 +71,14 @@ extension LauncherAppE2ETests {
         let destinationPath = destination.standardizedFileURL.path
         let touched = dictionaryValue(summaryData["touched_paths"])
         XCTAssertFalse(touched.isEmpty, "\(label): touched_paths must not be empty")
+        XCTAssertEqual(
+            Set(touched.keys),
+            ["created_directories", "deleted_paths", "written_receipt_files"],
+            "\(label): touched_paths must contain only lean keys"
+        )
 
         let pathKeys = [
             "created_directories",
-            "written_staging_files",
-            "written_final_files",
             "written_receipt_files",
             "deleted_paths",
         ]
@@ -79,33 +88,19 @@ extension LauncherAppE2ETests {
             let paths = stringArray(touched[key])
             totalCheckedPaths += paths.count
             let allowReceiptFailoverTemp = (key == "written_receipt_files")
-            for path in paths {
+            for rawPath in paths {
+                let path = rawPath.hasPrefix("/")
+                    ? rawPath
+                    : destination.appendingPathComponent(rawPath, isDirectory: false).path
                 XCTAssertTrue(
                     isPathAllowedByDestinationConstraint(
                         path,
                         destinationPath: destinationPath,
                         allowReceiptFailoverTemp: allowReceiptFailoverTemp
                     ),
-                    "\(label): touched path escaped destination constraints (\(key)): \(path)"
+                    "\(label): touched path escaped destination constraints (\(key)): \(rawPath)"
                 )
             }
-        }
-
-        for moveValue in arrayValue(touched["move_operations"]) {
-            guard let move = moveValue as? [String: Any] else {
-                continue
-            }
-            let fromPath = stringValue(move["from"])
-            let toPath = stringValue(move["to"])
-            totalCheckedPaths += 2
-            XCTAssertTrue(
-                isPathAllowedByDestinationConstraint(fromPath, destinationPath: destinationPath),
-                "\(label): move.from escaped destination constraints: \(fromPath)"
-            )
-            XCTAssertTrue(
-                isPathAllowedByDestinationConstraint(toPath, destinationPath: destinationPath),
-                "\(label): move.to escaped destination constraints: \(toPath)"
-            )
         }
 
         XCTAssertGreaterThan(totalCheckedPaths, 0, "\(label): expected non-empty touched_paths")

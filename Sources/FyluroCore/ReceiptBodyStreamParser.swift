@@ -220,8 +220,8 @@ public struct ReceiptBodyStreamParser: Sendable {
         switch lineParser.finish() {
         case .valid(let line):
             switch line.eventType {
-            case .fileCommitStarted, .fileCommitted:
-                if line.phase == .commit, line.dataExecuted == .trueValue {
+            case .commitStarted, .fileCommitted:
+                if line.phase == .commit {
                     sawCommitEvent = true
                 }
             case .summary:
@@ -265,7 +265,7 @@ public struct ReceiptBodyStreamParser: Sendable {
 
     private enum EventTypeKind: UInt8, Sendable {
         case absent
-        case fileCommitStarted
+        case commitStarted
         case fileCommitted
         case summary
         case sessionFinished
@@ -277,16 +277,9 @@ public struct ReceiptBodyStreamParser: Sendable {
         case commit
     }
 
-    private enum BoolFieldValue: UInt8, Sendable {
-        case absent
-        case trueValue
-        case falseValue
-    }
-
     private struct ExtractedLine: Sendable {
         let eventType: EventTypeKind
         let phase: PhaseKind
-        let dataExecuted: BoolFieldValue
         let dataStatus: ParsedStatus
         let sawTotalsByOutcomeObject: Bool
         let totalsCommitted: Int?
@@ -370,13 +363,12 @@ public struct ReceiptBodyStreamParser: Sendable {
         private static let keyEventType: [UInt8] = Array("event_type".utf8)
         private static let keyPhase: [UInt8] = Array("phase".utf8)
         private static let keyData: [UInt8] = Array("data".utf8)
-        private static let keyExecuted: [UInt8] = Array("executed".utf8)
         private static let keyStatus: [UInt8] = Array("status".utf8)
         private static let keyTotalsByOutcome: [UInt8] = Array("totals_by_outcome".utf8)
         private static let keyCommitted: [UInt8] = Array("committed".utf8)
         private static let keyDuplicateNotCopied: [UInt8] = Array("duplicate_not_copied".utf8)
 
-        private static let valueFileCommitStarted: [UInt8] = Array("FILE_COMMIT_STARTED".utf8)
+        private static let valueCommitStarted: [UInt8] = Array("COMMIT_STARTED".utf8)
         private static let valueFileCommitted: [UInt8] = Array("FILE_COMMITTED".utf8)
         private static let valueSummary: [UInt8] = Array("SUMMARY".utf8)
         private static let valueSessionFinished: [UInt8] = Array("SESSION_FINISHED".utf8)
@@ -412,7 +404,6 @@ public struct ReceiptBodyStreamParser: Sendable {
             case eventType
             case phase
             case data
-            case dataExecuted
             case dataStatus
             case totalsByOutcome
             case totalsCommitted
@@ -422,7 +413,6 @@ public struct ReceiptBodyStreamParser: Sendable {
         // Extracted fields for the current line.
         private var eventType: EventTypeKind = .absent
         private var phase: PhaseKind = .other
-        private var dataExecuted: BoolFieldValue = .absent
         private var dataStatus: ParsedStatus = .absent
         private var sawTotalsByOutcomeObject = false
         private var totalsCommitted: Int?
@@ -460,7 +450,6 @@ public struct ReceiptBodyStreamParser: Sendable {
 
             eventType = .absent
             phase = .other
-            dataExecuted = .absent
             dataStatus = .absent
             sawTotalsByOutcomeObject = false
             totalsCommitted = nil
@@ -694,7 +683,6 @@ public struct ReceiptBodyStreamParser: Sendable {
                 return .valid(ExtractedLine(
                     eventType: eventType,
                     phase: phase,
-                    dataExecuted: dataExecuted,
                     dataStatus: dataStatus,
                     sawTotalsByOutcomeObject: sawTotalsByOutcomeObject,
                     totalsCommitted: totalsCommitted,
@@ -736,13 +724,10 @@ public struct ReceiptBodyStreamParser: Sendable {
             case .phase:
                 phase = .other
             case .data:
-                dataExecuted = .absent
                 dataStatus = .absent
                 sawTotalsByOutcomeObject = false
                 totalsCommitted = nil
                 totalsDuplicateNotCopied = nil
-            case .dataExecuted:
-                dataExecuted = .absent
             case .dataStatus:
                 dataStatus = .absent
             case .totalsByOutcome:
@@ -786,7 +771,7 @@ public struct ReceiptBodyStreamParser: Sendable {
                 case .eventType: strTarget = .eventType
                 case .phase: strTarget = .phase
                 case .dataStatus: strTarget = .dataStatus
-                case .none, .data, .dataExecuted, .totalsByOutcome, .totalsCommitted, .totalsDuplicateNotCopied:
+                case .none, .data, .totalsByOutcome, .totalsCommitted, .totalsDuplicateNotCopied:
                     strTarget = .none
                 }
                 beginString(target: strTarget, isObjectKey: false)
@@ -795,18 +780,12 @@ public struct ReceiptBodyStreamParser: Sendable {
                 literalKind = .trueLiteral
                 literalIndex = 1
                 captureTarget = .none
-                if target == .dataExecuted {
-                    pendingTarget = .dataExecuted
-                }
                 state = .inLiteral
 
             case 0x66: // 'f'
                 literalKind = .falseLiteral
                 literalIndex = 1
                 captureTarget = .none
-                if target == .dataExecuted {
-                    pendingTarget = .dataExecuted
-                }
                 state = .inLiteral
 
             case 0x6E: // 'n'
@@ -840,7 +819,7 @@ public struct ReceiptBodyStreamParser: Sendable {
             case .totalsDuplicateNotCopied:
                 captureTarget = .totalsDuplicateNotCopied
                 appendCaptureByte(byte, limit: Self.maxNumberCaptureBytes)
-            case .none, .eventType, .phase, .data, .dataExecuted, .dataStatus, .totalsByOutcome:
+            case .none, .eventType, .phase, .data, .dataStatus, .totalsByOutcome:
                 captureTarget = .none
             }
             state = .inNumber
@@ -1031,8 +1010,8 @@ public struct ReceiptBodyStreamParser: Sendable {
             case .eventType:
                 if captureOverflow {
                     eventType = .other
-                } else if captureBytes == Self.valueFileCommitStarted {
-                    eventType = .fileCommitStarted
+                } else if captureBytes == Self.valueCommitStarted {
+                    eventType = .commitStarted
                 } else if captureBytes == Self.valueFileCommitted {
                     eventType = .fileCommitted
                 } else if captureBytes == Self.valueSummary {
@@ -1071,7 +1050,6 @@ public struct ReceiptBodyStreamParser: Sendable {
                 if captureBytes == Self.keyPhase { return .phase }
                 if captureBytes == Self.keyData { return .data }
             } else if stack.count == 2 && scope == .dataObject {
-                if captureBytes == Self.keyExecuted { return .dataExecuted }
                 if captureBytes == Self.keyStatus { return .dataStatus }
                 if captureBytes == Self.keyTotalsByOutcome { return .totalsByOutcome }
             } else if stack.count == 3 && scope == .totalsByOutcomeObject {
@@ -1189,20 +1167,7 @@ public struct ReceiptBodyStreamParser: Sendable {
         }
 
         private mutating func finishLiteral() {
-            let target = pendingTarget
             pendingTarget = .none
-
-            if target == .dataExecuted {
-                switch literalKind {
-                case .trueLiteral:
-                    dataExecuted = .trueValue
-                case .falseLiteral:
-                    dataExecuted = .falseValue
-                case .nullLiteral:
-                    dataExecuted = .absent
-                }
-            }
-
             state = .afterValue
         }
 

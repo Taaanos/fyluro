@@ -593,15 +593,15 @@ final class PreCopyDuplicateCheckerTests: XCTestCase {
 
         for (offset, entry) in entries.enumerated() {
             let phase = entry.eventType == "FILE_COMMITTED" ? "commit" : "plan"
+            let relativeFinalPath = LibraryPathNormalizer.relativePath(of: entry.finalPath, under: destRoot.path) ?? entry.finalPath
             var data: [String: Any] = [
-                "final_path": entry.finalPath,
-                "hash_sha256_source": entry.hash,
+                "hash_sha256": entry.hash,
             ]
             if entry.eventType == "FILE_COMMITTED" {
-                data["executed"] = true
-                data["outcome"] = "committed"
+                data["final_path"] = relativeFinalPath
+                data["verified"] = true
             } else {
-                data["duplicate_of_path"] = entry.finalPath
+                data["duplicate_of_path"] = relativeFinalPath
             }
             lines.append(try JSONSerialization.data(withJSONObject: [
                 "session_id": sessionID,

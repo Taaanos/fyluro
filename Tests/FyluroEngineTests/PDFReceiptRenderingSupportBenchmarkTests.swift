@@ -106,7 +106,6 @@ final class PDFReceiptRenderingSupportBenchmarkTests: XCTestCase {
             "unknown_camera_file_count": 0,
             "camera_labels": [["label": hostileLabel, "file_count": 1]],
             "date_range": ["start": "unknown", "end": "unknown"],
-            "per_file_outcomes": [],
         ]
 
         let (time, producedURL) = try Self.measure {

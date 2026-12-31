@@ -98,7 +98,7 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
         // Aborted with committed > 0 qualifies (I-7).
         let abortedWithCommit = joinLines([
             makeEventLine(eventType: "SESSION_STARTED", data: ["path_scheme": scheme, "dry_run": false]),
-            makeEventLine(eventType: "FILE_COMMITTED", phase: "commit", data: ["executed": true]),
+            makeEventLine(eventType: "FILE_COMMITTED", phase: "commit", data: ["verified": true]),
             makeEventLine(eventType: "SUMMARY", data: ["status": "aborted", "totals_by_outcome": ["committed": 1, "duplicate_not_copied": 0]]),
             makeEventLine(eventType: "SESSION_FINISHED", data: ["status": "aborted"]),
         ])
@@ -151,10 +151,10 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
             .parsed(ReceiptBodyImpact(qualifiesAsLibraryEvidence: true, crashedWithCommit: false))
         )
 
-        // Crashed with executed commit-phase FILE_COMMITTED and truncated trailing line qualifies.
+        // Crashed with commit-phase FILE_COMMITTED and truncated trailing line qualifies.
         let crashedWithCommit = joinLines([
             makeEventLine(eventType: "SESSION_STARTED", data: ["path_scheme": scheme, "dry_run": false]),
-            makeEventLine(eventType: "FILE_COMMITTED", phase: "commit", data: ["executed": true]),
+            makeEventLine(eventType: "FILE_COMMITTED", phase: "commit", data: ["verified": true]),
             Data("{\"event_type\":\"FILE_COMMIT".utf8),
         ])
         XCTAssertEqual(
@@ -162,49 +162,48 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
             .parsed(ReceiptBodyImpact(qualifiesAsLibraryEvidence: true, crashedWithCommit: true))
         )
 
-        // Crashed with executed commit-phase FILE_COMMIT_STARTED qualifies.
+        // Crashed with commit-phase COMMIT_STARTED qualifies.
         let crashedCommitStarted = joinLines([
             makeEventLine(eventType: "SESSION_STARTED", data: ["path_scheme": scheme, "dry_run": false]),
-            makeEventLine(eventType: "FILE_COMMIT_STARTED", phase: "commit", data: ["executed": true]),
+            makeEventLine(eventType: "COMMIT_STARTED", phase: "commit", data: ["file_count": 3]),
         ])
         XCTAssertEqual(
             ReceiptPathSchemeParser.parseReceiptBody(crashedCommitStarted),
             .parsed(ReceiptBodyImpact(qualifiesAsLibraryEvidence: true, crashedWithCommit: true))
         )
 
-        // Crashed with plan-time or non-executed commit events does not qualify (ADR-012).
+        // Crashed with plan-phase commit events or VERIFY_COMPLETED does not qualify.
         let crashedPlanTimeCommit = joinLines([
             makeEventLine(eventType: "SESSION_STARTED", data: ["path_scheme": scheme, "dry_run": false]),
-            makeEventLine(eventType: "FILE_COMMITTED", phase: "plan", data: ["executed": false]),
+            makeEventLine(eventType: "FILE_COMMITTED", phase: "plan", data: [:]),
         ])
         XCTAssertEqual(
             ReceiptPathSchemeParser.parseReceiptBody(crashedPlanTimeCommit),
             .parsed(ReceiptBodyImpact(qualifiesAsLibraryEvidence: false, crashedWithCommit: false))
         )
 
-        let crashedCommitNotExecuted = joinLines([
+        let crashedVerifyCompleted = joinLines([
             makeEventLine(eventType: "SESSION_STARTED", data: ["path_scheme": scheme, "dry_run": false]),
-            makeEventLine(eventType: "FILE_COMMITTED", phase: "commit", data: ["executed": false]),
-            makeEventLine(eventType: "FILE_COMMIT_STARTED", phase: "commit", data: [:]),
+            makeEventLine(eventType: "VERIFY_COMPLETED", phase: "verify", data: ["copied_count": 2, "verified_count": 2]),
         ])
         XCTAssertEqual(
-            ReceiptPathSchemeParser.parseReceiptBody(crashedCommitNotExecuted),
+            ReceiptPathSchemeParser.parseReceiptBody(crashedVerifyCompleted),
             .parsed(ReceiptBodyImpact(qualifiesAsLibraryEvidence: false, crashedWithCommit: false))
         )
 
-        let crashedPlanPhaseExecutedTrue = joinLines([
+        let crashedCommitNotCommitPhase = joinLines([
             makeEventLine(eventType: "SESSION_STARTED", data: ["path_scheme": scheme, "dry_run": false]),
-            makeEventLine(eventType: "FILE_COMMITTED", phase: "plan", data: ["executed": true]),
+            makeEventLine(eventType: "COMMIT_STARTED", phase: "plan", data: [:]),
         ])
         XCTAssertEqual(
-            ReceiptPathSchemeParser.parseReceiptBody(crashedPlanPhaseExecutedTrue),
+            ReceiptPathSchemeParser.parseReceiptBody(crashedCommitNotCommitPhase),
             .parsed(ReceiptBodyImpact(qualifiesAsLibraryEvidence: false, crashedWithCommit: false))
         )
 
         // Crashed before commit does not qualify.
         let crashedBeforeCommit = joinLines([
             makeEventLine(eventType: "SESSION_STARTED", data: ["path_scheme": scheme, "dry_run": false]),
-            makeEventLine(eventType: "FILE_COPIED", data: [:]),
+            makeEventLine(eventType: "SCAN_SUMMARY", phase: "scan", data: [:]),
         ])
         XCTAssertEqual(
             ReceiptPathSchemeParser.parseReceiptBody(crashedBeforeCommit),
@@ -421,19 +420,17 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
             // Unicode escapes in keys and values, plus surrogate pairs and multi-byte UTF-8.
             joinLines([
                 header,
-                Data(#"{"\u0065vent_type":"FILE_\u0043OMMITTED","ph\u0061se":"commit","note":"café \uD83D\uDCF7 \u00E9","data":{"ex\u0065cuted":true}}"#.utf8),
+                Data(#"{"\u0065vent_type":"FILE_\u0043OMMITTED","ph\u0061se":"commit","note":"café \uD83D\uDCF7 \u00E9","data":{"verified":true}}"#.utf8),
             ]),
             // Nested decoy keys inside extra objects must not leak into outer scopes.
             joinLines([
                 header,
-                Data(#"{"event_type":"FILE_COMMITTED","phase":"commit","data":{"extra":{"executed":true},"executed":false}}"#.utf8),
                 Data(#"{"event_type":"SUMMARY","data":{"status":"aborted","totals_by_outcome":{"nested":{"committed":99},"committed":0,"duplicate_not_copied":3}}}"#.utf8),
                 Data(#"{"event_type":"SESSION_FINISHED","data":{"status":"aborted"}}"#.utf8),
             ]),
-            // Numeric executed (not bool) and boolean committed (not int) must be ignored.
+            // Boolean committed (not int) must be ignored.
             joinLines([
                 header,
-                Data(#"{"event_type":"FILE_COMMITTED","phase":"commit","data":{"executed":1}}"#.utf8),
                 Data(#"{"event_type":"SUMMARY","data":{"status":"completed","totals_by_outcome":{"committed":true,"duplicate_not_copied":false}}}"#.utf8),
                 Data(#"{"event_type":"SESSION_FINISHED","data":{"status":"completed"}}"#.utf8),
             ]),
@@ -450,7 +447,7 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
                 Data(#"{"event_type":"SUMMARY","data":{"status":"completed","totals_by_outcome":{"committed":2,"duplicate_not_copied":0}}}"#.utf8),
             ]),
             // CRLF line endings, blank lines, and trailing truncated line.
-            Data(String(decoding: header, as: UTF8.self).appending("\r\n\r\n{\"event_type\":\"FILE_COMMITTED\",\"phase\":\"commit\",\"data\":{\"executed\":true}}\r\n\r\n{\"trunc").utf8),
+            Data(String(decoding: header, as: UTF8.self).appending("\r\n\r\n{\"event_type\":\"FILE_COMMITTED\",\"phase\":\"commit\",\"data\":{\"verified\":true}}\r\n\r\n{\"trunc").utf8),
             // Corrupt line after SESSION_FINISHED must be unreadable even as final line.
             joinLines([
                 header,
@@ -460,21 +457,21 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
             // Missing event_type before SESSION_FINISHED as last line is treated as truncated tail.
             joinLines([
                 header,
-                Data(#"{"event_type":"FILE_COMMITTED","phase":"commit","data":{"executed":true}}"#.utf8),
+                Data(#"{"event_type":"FILE_COMMITTED","phase":"commit","data":{"verified":true}}"#.utf8),
                 Data(#"{"phase":"commit"}"#.utf8),
             ]),
             // Missing event_type followed by another non-empty line is unreadable.
             joinLines([
                 header,
                 Data(#"{"phase":"commit"}"#.utf8),
-                Data(#"{"event_type":"FILE_COPIED","phase":"copy","data":{}}"#.utf8),
+                Data(#"{"event_type":"VERIFY_COMPLETED","phase":"verify","data":{}}"#.utf8),
             ]),
         ]
 
         // Generate 200 deterministic synthetic receipts.
         var rng = SplitMix64RNG(seed: 0x0101_2026)
-        let eventTypes = ["SCAN_PROGRESS", "FILE_COPIED", "FILE_COMMIT_STARTED", "FILE_COMMITTED", "SUMMARY", "SESSION_FINISHED"]
-        let phases = ["scan", "copy", "commit", "finalize"]
+        let eventTypes = ["SCAN_SUMMARY", "VERIFY_COMPLETED", "COMMIT_STARTED", "FILE_COMMITTED", "SUMMARY", "SESSION_FINISHED"]
+        let phases = ["scan", "verify", "commit", "finalize"]
         let statuses = ["completed", "aborted", "other"]
 
         for _ in 0..<200 {
@@ -504,13 +501,8 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
                 let eventType = eventTypes[rng.nextInt(upperBound: eventTypes.count)]
                 let phase = phases[rng.nextInt(upperBound: phases.count)]
                 var data: [String: Any] = ["note": "café-\(rng.nextInt(upperBound: 999))"]
-                if eventType == "FILE_COMMITTED" || eventType == "FILE_COMMIT_STARTED" {
-                    switch rng.nextInt(upperBound: 4) {
-                    case 0: data["executed"] = true
-                    case 1: data["executed"] = false
-                    case 2: data["executed"] = 1
-                    default: break
-                    }
+                if eventType == "FILE_COMMITTED" {
+                    data["verified"] = true
                 } else if eventType == "SUMMARY" {
                     if rng.nextInt(upperBound: 5) != 0 {
                         data["status"] = statuses[rng.nextInt(upperBound: statuses.count)]
@@ -558,8 +550,7 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
         // Duplicate keys follow last-wins semantics across all chunk sizes.
         let duplicateKeysReceipt = joinLines([
             header,
-            Data(#"{"event_type":"FILE_COMMITTED","phase":"commit","data":{"executed":true},"phase":"plan"}"#.utf8),
-            Data(#"{"event_type":"FILE_COMMITTED","phase":"commit","data":{"executed":true},"data":{}}"#.utf8),
+            Data(#"{"event_type":"FILE_COMMITTED","phase":"commit","data":{"verified":true},"phase":"plan"}"#.utf8),
             Data(#"{"event_type":"SUMMARY","data":{"totals_by_outcome":{"committed":4},"status":"completed"},"data":{"totals_by_outcome":{"committed":0},"status":"aborted"}}"#.utf8),
             Data(#"{"event_type":"SESSION_FINISHED","data":{"status":"aborted"}}"#.utf8),
         ])
@@ -733,10 +724,9 @@ final class ArchivePathSchemeEvidenceTests: XCTestCase {
                     }
                     return .unreadable(reason: "missing event_type in receipt line")
                 }
-                if eventType == "FILE_COMMIT_STARTED" || eventType == "FILE_COMMITTED" {
+                if eventType == "COMMIT_STARTED" || eventType == "FILE_COMMITTED" {
                     let phase = dictionary["phase"] as? String
-                    let executed = strictBool((dictionary["data"] as? [String: Any])?["executed"])
-                    if phase == "commit" && executed == true {
+                    if phase == "commit" {
                         sawCommitEvent = true
                     }
                 } else if eventType == "SUMMARY",

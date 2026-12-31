@@ -122,14 +122,21 @@ final class LauncherAppE2ECustomTemplateTests: XCTestCase {
         XCTAssertEqual(sessionStarted["path_scheme"] as? String, customScheme.receiptPathSchemeString)
         XCTAssertEqual(summaryData["path_scheme"] as? String, customScheme.receiptPathSchemeString)
 
-        let touchedPaths = try XCTUnwrap(summaryData["touched_paths"] as? [String: Any])
-        let writtenFinal = try XCTUnwrap(touchedPaths["written_final_files"] as? [String])
-        XCTAssertTrue(writtenFinal.contains(where: { $0.hasSuffix("/2026/2026-05-28/unknown-camera/Photos/RAW/E2E_RAW.CR3") }))
-        XCTAssertTrue(writtenFinal.contains(where: { $0.hasSuffix("/2026/2026-05-28/unknown-camera/Photos/Non-RAW/E2E_STD.JPG") }))
-        XCTAssertTrue(writtenFinal.contains(where: { $0.hasSuffix("/2026/2026-05-28/ilce-7cm2/Videos/E2E_KNOWN.MP4") }))
-        XCTAssertTrue(writtenFinal.contains(where: { $0.hasSuffix("/2026/2026-05-28/ilce-7cm2/Videos/E2E_KNOWNM01.XML") }))
-        XCTAssertTrue(writtenFinal.contains(where: { $0.hasSuffix("/2026/2026-05-28/audio/REC001.WAV") }))
-        XCTAssertTrue(writtenFinal.contains(where: { $0.hasSuffix("/_unsorted/unknown-camera/Photos/Non-RAW/E2E_UNSORTED.JPG") }))
+        let committedFinalPaths = events.compactMap { event -> String? in
+            guard (event["event_type"] as? String) == "FILE_COMMITTED",
+                  (event["phase"] as? String) == "commit",
+                  let data = event["data"] as? [String: Any],
+                  (data["verified"] as? Bool) == true else {
+                return nil
+            }
+            return data["final_path"] as? String
+        }
+        XCTAssertTrue(committedFinalPaths.contains("2026/2026-05-28/unknown-camera/Photos/RAW/E2E_RAW.CR3"))
+        XCTAssertTrue(committedFinalPaths.contains("2026/2026-05-28/unknown-camera/Photos/Non-RAW/E2E_STD.JPG"))
+        XCTAssertTrue(committedFinalPaths.contains("2026/2026-05-28/ilce-7cm2/Videos/E2E_KNOWN.MP4"))
+        XCTAssertTrue(committedFinalPaths.contains("2026/2026-05-28/ilce-7cm2/Videos/E2E_KNOWNM01.XML"))
+        XCTAssertTrue(committedFinalPaths.contains("2026/2026-05-28/audio/REC001.WAV"))
+        XCTAssertTrue(committedFinalPaths.contains("_unsorted/unknown-camera/Photos/Non-RAW/E2E_UNSORTED.JPG"))
 
         // Confirm source card bytes remain untouched (I-1).
         for (relativePath, expectedData) in sourceFiles {
@@ -215,9 +222,15 @@ final class LauncherAppE2ECustomTemplateTests: XCTestCase {
         XCTAssertEqual(viewModel.uiState, .success)
 
         let events = try ReceiptTestHelpers.readReceiptEvents(atPath: viewModel.receiptPath)
-        let summaryData = try XCTUnwrap(events.first(where: { $0["event_type"] as? String == "SUMMARY" })?["data"] as? [String: Any])
-        let touchedPaths = try XCTUnwrap(summaryData["touched_paths"] as? [String: Any])
-        let writtenFinal = try XCTUnwrap(touchedPaths["written_final_files"] as? [String])
-        XCTAssertTrue(writtenFinal.contains(where: { $0.hasSuffix("/2026/2026-05-01/pentax-k1000/Photos/FILM001.JPG") }))
+        let committedFinalPaths = events.compactMap { event -> String? in
+            guard (event["event_type"] as? String) == "FILE_COMMITTED",
+                  (event["phase"] as? String) == "commit",
+                  let data = event["data"] as? [String: Any],
+                  (data["verified"] as? Bool) == true else {
+                return nil
+            }
+            return data["final_path"] as? String
+        }
+        XCTAssertTrue(committedFinalPaths.contains("2026/2026-05-01/pentax-k1000/Photos/FILM001.JPG"))
     }
 }

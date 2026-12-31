@@ -36,7 +36,6 @@ final class PDFReceiptExporterTests: XCTestCase {
             "unknown_camera_file_count": 0,
             "camera_labels": [],
             "date_range": ["start": "unknown", "end": "unknown"],
-            "per_file_outcomes": [],
         ]
 
         let url = try PDFReceiptExporter(destinationRoot: tempRoot).write(
@@ -68,21 +67,18 @@ final class PDFReceiptExporterTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let sessionID = "0A1B2C3D-4E5F-6789-ABCD-EF0123456789"
-        let outcomes: [[String: Any]] = (0..<120).map { index in
-            [
-                "path": "DCIM/100/IMG_\(index).JPG",
-                "source_path": "/source/DCIM/100/IMG_\(index).JPG",
-                "media_type": "photo",
-                "outcome": "committed",
-                "executed": true,
-                "final_path": "/dest/2023/202311/camera-\(index)/Photos/IMG_\(index)-1.JPG",
-                "collision_suffix": "-1",
-            ]
+        let outcomes: [PDFReceiptFileOutcome] = (0..<120).map { index in
+            PDFReceiptFileOutcome(
+                path: "DCIM/100/IMG_\(index).JPG",
+                mediaType: "photo",
+                outcome: "committed",
+                finalPath: "/dest/2023/202311/camera-\(index)/Photos/IMG_\(index)-1.JPG",
+                collisionSuffix: 1
+            )
         }
         let summaryData: [String: Any] = [
             "totals_by_outcome": ["copied": 120, "verified": 120, "committed": 120, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
             "path_scheme": "YYYY/YYYYMM/<Camera>/<Photos|Videos>/<filename> ; _unsorted/<Camera>/<Photos|Videos>/<filename>",
-            "per_file_outcomes": outcomes,
         ]
         let scan = ScanSummary(
             candidates: [],
@@ -109,7 +105,8 @@ final class PDFReceiptExporterTests: XCTestCase {
             failurePhase: nil,
             failureReason: nil,
             summary: summaryData,
-            scanSummary: scan
+            scanSummary: scan,
+            perFileOutcomes: outcomes
         )
 
         let document = try XCTUnwrap(PDFDocument(url: url))
@@ -127,26 +124,23 @@ final class PDFReceiptExporterTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        var outcomes: [[String: Any]] = []
+        var outcomes: [PDFReceiptFileOutcome] = []
         for index in 0..<2_000 {
-            var entry: [String: Any] = [
-                "path": "DCIM/\(index / 100)/IMG_\(index).JPG",
-                "media_type": "photo",
-                "outcome": "committed",
-                "executed": true,
-                "final_path": "/dest/2023/202311/camera-\(index / 5)/Photos/IMG_\(index)-1.JPG",
-            ]
-            if index < 300 { entry["collision_suffix"] = "-1" }
-            outcomes.append(entry)
+            outcomes.append(PDFReceiptFileOutcome(
+                path: "DCIM/\(index / 100)/IMG_\(index).JPG",
+                mediaType: "photo",
+                outcome: "committed",
+                finalPath: "/dest/2023/202311/camera-\(index / 5)/Photos/IMG_\(index)-1.JPG",
+                collisionSuffix: index < 300 ? 1 : nil
+            ))
         }
         for index in 0..<400 {
-            outcomes.append([
-                "path": "DCIM/dup/IMG_\(index).JPG",
-                "media_type": "photo",
-                "outcome": "duplicate_not_copied",
-                "executed": true,
-                "final_path": "/dest/2022/202201/camera-old/Photos/IMG_\(index).JPG",
-            ])
+            outcomes.append(PDFReceiptFileOutcome(
+                path: "DCIM/dup/IMG_\(index).JPG",
+                mediaType: "photo",
+                outcome: "duplicate_not_copied",
+                finalPath: "/dest/2022/202201/camera-old/Photos/IMG_\(index).JPG"
+            ))
         }
         let summaryData: [String: Any] = [
             "totals_by_outcome": [
@@ -154,7 +148,6 @@ final class PDFReceiptExporterTests: XCTestCase {
                 "duplicate_not_copied": 400, "conflicts_renamed": 300, "errors": 230,
             ],
             "path_scheme": "YYYY/YYYYMM/<Camera>/<Photos|Videos>/<filename> ; _unsorted/<Camera>/<Photos|Videos>/<filename>",
-            "per_file_outcomes": outcomes,
         ]
         let scan = ScanSummary(
             candidates: [],
@@ -178,7 +171,8 @@ final class PDFReceiptExporterTests: XCTestCase {
             failurePhase: nil,
             failureReason: nil,
             summary: summaryData,
-            scanSummary: scan
+            scanSummary: scan,
+            perFileOutcomes: outcomes
         )
 
         let document = try XCTUnwrap(PDFDocument(url: url))
@@ -203,28 +197,25 @@ final class PDFReceiptExporterTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let outcomes: [[String: Any]] = [
-            [
-                "path": "DCIM/100MSDCF/DSC00001.JPG",
-                "media_type": "photo",
-                "outcome": "committed",
-                "executed": true,
-                "final_path": "/Volumes/Jubi/Archive/2026/202611/ilce-7cm2/Photos/Non-RAW/DSC00001.JPG",
-            ],
-            [
-                "path": "DCIM/100MSDCF/DSC00002.ARW",
-                "media_type": "photo",
-                "outcome": "committed",
-                "executed": true,
-                "final_path": "/Volumes/Jubi/Archive/2026/202611/ilce-7cm2/Photos/RAW/DSC00002.ARW",
-            ],
-            [
-                "path": "PRIVATE/M4ROOT/CLIP/C0001.MP4",
-                "media_type": "video",
-                "outcome": "committed",
-                "executed": true,
-                "final_path": "/Volumes/Jubi/Archive/2026/202611/ilce-7cm2/Videos/C0001.MP4",
-            ],
+        let outcomes: [PDFReceiptFileOutcome] = [
+            PDFReceiptFileOutcome(
+                path: "DCIM/100MSDCF/DSC00001.JPG",
+                mediaType: "photo",
+                outcome: "committed",
+                finalPath: "/Volumes/Jubi/Archive/2026/202611/ilce-7cm2/Photos/Non-RAW/DSC00001.JPG"
+            ),
+            PDFReceiptFileOutcome(
+                path: "DCIM/100MSDCF/DSC00002.ARW",
+                mediaType: "photo",
+                outcome: "committed",
+                finalPath: "/Volumes/Jubi/Archive/2026/202611/ilce-7cm2/Photos/RAW/DSC00002.ARW"
+            ),
+            PDFReceiptFileOutcome(
+                path: "PRIVATE/M4ROOT/CLIP/C0001.MP4",
+                mediaType: "video",
+                outcome: "committed",
+                finalPath: "/Volumes/Jubi/Archive/2026/202611/ilce-7cm2/Videos/C0001.MP4"
+            ),
         ]
         let summaryData: [String: Any] = [
             "totals_by_outcome": ["copied": 3, "verified": 3, "committed": 3, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
@@ -234,7 +225,6 @@ final class PDFReceiptExporterTests: XCTestCase {
             "unknown_camera_file_count": 0,
             "camera_labels": [["label": "ilce-7cm2", "file_count": 3]],
             "date_range": ["start": "2026-11-22T11:36:24Z", "end": "2026-11-23T19:51:06Z"],
-            "per_file_outcomes": outcomes,
         ]
         let scan = ScanSummary(
             candidates: [],
@@ -258,7 +248,8 @@ final class PDFReceiptExporterTests: XCTestCase {
             failurePhase: nil,
             failureReason: nil,
             summary: summaryData,
-            scanSummary: scan
+            scanSummary: scan,
+            perFileOutcomes: outcomes
         )
 
         let document = try XCTUnwrap(PDFDocument(url: url))
@@ -281,7 +272,8 @@ final class PDFReceiptExporterTests: XCTestCase {
             failurePhase: nil,
             failureReason: nil,
             summary: summaryData,
-            scanSummary: scan
+            scanSummary: scan,
+            perFileOutcomes: outcomes
         )
         let dryRunDoc = try XCTUnwrap(PDFDocument(url: dryRunURL))
         let dryRunText = (0..<dryRunDoc.pageCount).compactMap { dryRunDoc.page(at: $0)?.string }.joined(separator: "\n")
@@ -338,15 +330,6 @@ final class PDFReceiptExporterTests: XCTestCase {
             ],
             "bytes_processed": 10_000_000,
             "bytes_checked_existing": 7_000_000,
-            "per_file_outcomes": [
-                [
-                    "path": "DCIM/DUP.JPG",
-                    "media_type": "photo",
-                    "outcome": "duplicate_not_copied",
-                    "executed": true,
-                    "final_path": "/dest/2026/DUP.JPG",
-                ],
-            ],
         ]
         let copyFailedReport = builder.build(input: PDFReceiptReportInput(
             sessionID: "aborted-copy",
@@ -360,7 +343,15 @@ final class PDFReceiptExporterTests: XCTestCase {
             failurePhase: "copy",
             failureReason: "Disk full",
             summary: copyFailedSummary,
-            scanSummary: scan
+            scanSummary: scan,
+            perFileOutcomes: [
+                PDFReceiptFileOutcome(
+                    path: "DCIM/DUP.JPG",
+                    mediaType: "photo",
+                    outcome: "duplicate_not_copied",
+                    finalPath: "/dest/2026/DUP.JPG"
+                ),
+            ]
         ))
 
         let alreadyMetric = copyFailedReport.metrics.first { $0.label == "Already in library" }
@@ -384,7 +375,6 @@ final class PDFReceiptExporterTests: XCTestCase {
                 "errors": 1,
             ],
             "bytes_processed": 0,
-            "per_file_outcomes": [],
         ]
         let scanFailedReport = builder.build(input: PDFReceiptReportInput(
             sessionID: "aborted-scan",
@@ -437,7 +427,6 @@ final class PDFReceiptExporterTests: XCTestCase {
             summary: [
                 "totals_by_outcome": ["copied": 1, "verified": 1, "committed": 1, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
                 "bytes_processed": 4096,
-                "per_file_outcomes": [],
             ],
             scanSummary: scan
         ))
@@ -466,7 +455,6 @@ final class PDFReceiptExporterTests: XCTestCase {
                         "receipt_session_id": "prior-sess",
                     ],
                 ],
-                "per_file_outcomes": [],
             ],
             scanSummary: scan
         ))
@@ -506,7 +494,6 @@ final class PDFReceiptExporterTests: XCTestCase {
                 summary: [
                     "totals_by_outcome": ["copied": 1, "verified": 1, "committed": 1, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
                     "date_range": ["start": start, "end": end],
-                    "per_file_outcomes": [],
                 ],
                 scanSummary: scan
             ))
@@ -584,25 +571,23 @@ final class PDFReceiptExporterTests: XCTestCase {
                         "receipt_session_id": "prior-1",
                     ],
                 ],
-                "per_file_outcomes": [
-                    [
-                        "path": "DCIM/IMG_0001.JPG",
-                        "media_type": "photo",
-                        "outcome": "committed",
-                        "executed": true,
-                        "final_path": "/private/var/folders/xx/dest/2026/202611/cam/Photos/IMG_0001-1.JPG",
-                        "collision_suffix": "-1",
-                    ],
-                    [
-                        "path": "DCIM/IMG_0002.JPG",
-                        "media_type": "photo",
-                        "outcome": "failed",
-                        "executed": false,
-                        "final_path": "/private/var/folders/xx/dest/2026/202611/cam/Photos/IMG_0002.JPG",
-                    ],
-                ],
             ],
-            scanSummary: scan
+            scanSummary: scan,
+            perFileOutcomes: [
+                PDFReceiptFileOutcome(
+                    path: "DCIM/IMG_0001.JPG",
+                    mediaType: "photo",
+                    outcome: "committed",
+                    finalPath: "/private/var/folders/xx/dest/2026/202611/cam/Photos/IMG_0001-1.JPG",
+                    collisionSuffix: 1
+                ),
+                PDFReceiptFileOutcome(
+                    path: "DCIM/IMG_0002.JPG",
+                    mediaType: "photo",
+                    outcome: "failed",
+                    finalPath: "/private/var/folders/xx/dest/2026/202611/cam/Photos/IMG_0002.JPG"
+                ),
+            ]
         ))
         XCTAssertEqual(report1.landed.first?.folder, "2026/202611/cam/Photos")
         XCTAssertEqual(report1.renamed.first?.finalPath, "2026/202611/cam/Photos/IMG_0001-1.JPG")
@@ -629,17 +614,16 @@ final class PDFReceiptExporterTests: XCTestCase {
             failureReason: nil,
             summary: [
                 "totals_by_outcome": ["copied": 1, "verified": 1, "committed": 1, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
-                "per_file_outcomes": [
-                    [
-                        "path": "DCIM/IMG_0003.JPG",
-                        "media_type": "photo",
-                        "outcome": "committed",
-                        "executed": true,
-                        "final_path": "/tmp/dest/2026/202611/cam/Photos/IMG_0003.JPG",
-                    ],
-                ],
             ],
-            scanSummary: scan
+            scanSummary: scan,
+            perFileOutcomes: [
+                PDFReceiptFileOutcome(
+                    path: "DCIM/IMG_0003.JPG",
+                    mediaType: "photo",
+                    outcome: "committed",
+                    finalPath: "/tmp/dest/2026/202611/cam/Photos/IMG_0003.JPG"
+                ),
+            ]
         ))
         XCTAssertEqual(report2.landed.first?.folder, "2026/202611/cam/Photos")
 
@@ -657,17 +641,16 @@ final class PDFReceiptExporterTests: XCTestCase {
             failureReason: nil,
             summary: [
                 "totals_by_outcome": ["copied": 1, "verified": 1, "committed": 1, "duplicate_not_copied": 0, "conflicts_renamed": 0, "errors": 0],
-                "per_file_outcomes": [
-                    [
-                        "path": "DCIM/IMG_0004.JPG",
-                        "media_type": "photo",
-                        "outcome": "committed",
-                        "executed": true,
-                        "final_path": "/private/tmp/dest-other/2026/Photos/IMG_0004.JPG",
-                    ],
-                ],
             ],
-            scanSummary: scan
+            scanSummary: scan,
+            perFileOutcomes: [
+                PDFReceiptFileOutcome(
+                    path: "DCIM/IMG_0004.JPG",
+                    mediaType: "photo",
+                    outcome: "committed",
+                    finalPath: "/private/tmp/dest-other/2026/Photos/IMG_0004.JPG"
+                ),
+            ]
         ))
         XCTAssertEqual(report3.landed.first?.folder, "/private/tmp/dest-other/2026/Photos")
     }
@@ -685,7 +668,7 @@ final class PDFReceiptExporterTests: XCTestCase {
             candidates: [], photoCount: 0, videoCount: 0, photoBytes: 0, videoBytes: 0,
             filesInTypicalLocations: 0, filesOutsideTypicalLocations: 0, errors: []
         )
-        let summaryData: [String: Any] = ["totals_by_outcome": [:], "per_file_outcomes": []]
+        let summaryData: [String: Any] = ["totals_by_outcome": [:]]
         let exporter = PDFReceiptExporter(destinationRoot: destRoot)
 
         // _ingest_receipts symlink.
@@ -798,7 +781,7 @@ final class PDFReceiptExporterTests: XCTestCase {
             candidates: [], photoCount: 0, videoCount: 0, photoBytes: 0, videoBytes: 0,
             filesInTypicalLocations: 0, filesOutsideTypicalLocations: 0, errors: []
         )
-        let summaryData: [String: Any] = ["totals_by_outcome": [:], "per_file_outcomes": []]
+        let summaryData: [String: Any] = ["totals_by_outcome": [:]]
         let exporter = PDFReceiptExporter(destinationRoot: destRoot, fallbackRoot: fallbackRoot)
 
         let fallbackReceiptPath = fallbackRoot

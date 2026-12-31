@@ -65,7 +65,7 @@ def verify_graceful_signal(binary: Path, source: Path, sig: int, sig_name: str) 
 
         events = parse_ndjson_events(receipt_path)
         event_types = [event.get("event_type") for event in events]
-        for required in ("SESSION_STARTED", "FILE_VERIFIED", "ERROR", "SUMMARY", "SESSION_FINISHED"):
+        for required in ("SESSION_STARTED", "VERIFY_COMPLETED", "ERROR", "SUMMARY", "SESSION_FINISHED"):
             if required not in event_types:
                 raise AssertionError(f"{sig_name}: receipt missing {required}; got {event_types}")
 

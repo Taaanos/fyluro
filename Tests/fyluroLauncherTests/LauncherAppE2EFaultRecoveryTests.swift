@@ -45,7 +45,7 @@ extension LauncherAppE2ETests {
         )
         XCTAssertEqual(commitFailure.viewModel.uiState, .failure)
         assertErrorPhaseExists(commitFailure.receiptEvents, expectedPhase: "commit", label: "E2E-015-commit")
-        XCTAssertTrue(eventTypes(in: commitFailure.receiptEvents).contains("FILE_COMMIT_STARTED"))
+        XCTAssertTrue(eventTypes(in: commitFailure.receiptEvents).contains("COMMIT_STARTED"))
 
         let preflightSpaceFailure = try runLauncherImport(
             source: source,
@@ -59,8 +59,12 @@ extension LauncherAppE2ETests {
         XCTAssertTrue(preflightSpaceFailure.viewModel.failureReason.contains("insufficient free space"))
         assertErrorPhaseExists(preflightSpaceFailure.receiptEvents, expectedPhase: "copy", label: "E2E-034")
         XCTAssertFalse(
-            eventTypes(in: preflightSpaceFailure.receiptEvents).contains("FILE_COPY_STARTED"),
-            "E2E-034 should abort before any copy work begins"
+            eventTypes(in: preflightSpaceFailure.receiptEvents).contains("VERIFY_COMPLETED"),
+            "E2E-034 should abort before any copy/verify work begins"
+        )
+        XCTAssertFalse(
+            eventTypes(in: preflightSpaceFailure.receiptEvents).contains("COMMIT_STARTED"),
+            "E2E-034 should abort before any commit work begins"
         )
 
         let receiptFailover = try runLauncherImport(
@@ -87,7 +91,8 @@ extension LauncherAppE2ETests {
         )
         XCTAssertEqual(verifyFailure.viewModel.uiState, .failure)
         assertErrorPhaseExists(verifyFailure.receiptEvents, expectedPhase: "verify", label: "E2E-018")
-        XCTAssertFalse(eventTypes(in: verifyFailure.receiptEvents).contains("FILE_COMMIT_STARTED"), "E2E-018 should stop before commit")
+        XCTAssertFalse(eventTypes(in: verifyFailure.receiptEvents).contains("COMMIT_STARTED"), "E2E-018 should stop before commit")
+        XCTAssertFalse(eventTypes(in: verifyFailure.receiptEvents).contains("FILE_COMMITTED"), "E2E-018 should stop before commit")
     }
 
     func testAppE2ECrashRestartRecoveryAndStopFlow() throws {
@@ -116,7 +121,7 @@ extension LauncherAppE2ETests {
             guard let text = try? String(contentsOfFile: receiptPath, encoding: .utf8) else {
                 return false
             }
-            return text.contains("\"event_type\":\"FILE_VERIFIED\"") && !text.contains("\"event_type\":\"FILE_COMMIT_STARTED\"")
+            return text.contains("\"event_type\":\"VERIFY_COMPLETED\"") && !text.contains("\"event_type\":\"COMMIT_STARTED\"")
         }, "Timed out waiting for pre-commit verified state before stop")
 
         recoveryViewModel.stopIngest()

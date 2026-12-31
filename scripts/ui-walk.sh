@@ -1106,19 +1106,15 @@ if finished.get("receipt_sink") != "destination":
 if finished.get("candidate_count") != expected_count:
     fail(f"SESSION_FINISHED candidate_count is {finished.get('candidate_count')!r}, expected {expected_count}")
 
-verified_events = [ev for ev in receipt_events if ev.get("event_type") == "FILE_VERIFIED"]
-if len(verified_events) != expected_count:
-    fail(f"FILE_VERIFIED count is {len(verified_events)}, expected {expected_count}")
-for ev in verified_events:
-    data = ev.get("data", {})
-    if data.get("hash_match") is not True:
-        fail(f"FILE_VERIFIED hash_match is not True for {data.get('path')}")
-    if data.get("hash_sha256_source") != data.get("hash_sha256_staging"):
-        fail(f"FILE_VERIFIED source/staging hash mismatch for {data.get('path')}")
+verify_completed_events = [ev for ev in receipt_events if ev.get("event_type") == "VERIFY_COMPLETED"]
+if len(verify_completed_events) != 1:
+    fail(f"VERIFY_COMPLETED count is {len(verify_completed_events)}, expected 1")
+if verify_completed_events[0].get("data", {}).get("verified_count") != expected_count:
+    fail(f"VERIFY_COMPLETED verified_count is {verify_completed_events[0].get('data', {}).get('verified_count')}, expected {expected_count}")
 
 committed_events = [
     ev for ev in receipt_events
-    if ev.get("event_type") == "FILE_COMMITTED" and ev.get("data", {}).get("status") == "committed"
+    if ev.get("event_type") == "FILE_COMMITTED" and ev.get("data", {}).get("verified") is True
 ]
 if len(committed_events) != expected_count:
     fail(f"committed FILE_COMMITTED count is {len(committed_events)}, expected {expected_count}")
@@ -1138,7 +1134,10 @@ if not pdf_path.is_file() or pdf_path.stat().st_size <= 0:
 source_by_abs = {str((source_root / rel).resolve()): meta["sha256"] for rel, meta in source_files.items()}
 for ev in committed_events:
     data = ev.get("data", {})
-    final_path = Path(data.get("final_path", "")).resolve()
+    rel_final = data.get("final_path", "")
+    if rel_final.startswith("/"):
+        fail(f"FILE_COMMITTED final_path must be relative: {rel_final}")
+    final_path = (dest_root / rel_final).resolve()
     try:
         final_path.relative_to(dest_root)
     except ValueError:
@@ -1152,13 +1151,16 @@ for ev in committed_events:
     if not final_path.is_file():
         fail(f"committed file missing on disk: {final_path}")
     actual_hash = sha256_file(final_path)
-    recorded_hash = data.get("hash_sha256_source")
+    recorded_hash = data.get("hash_sha256")
     if actual_hash != recorded_hash:
         fail(f"library file hash mismatch for {final_path}: actual={actual_hash}, recorded={recorded_hash}")
-    src_abs = str(Path(data.get("source_path", "")).resolve())
+    rel_src = data.get("path", "")
+    if rel_src.startswith("/"):
+        fail(f"FILE_COMMITTED path must be relative: {rel_src}")
+    src_abs = str((source_root / rel_src).resolve())
     expected_src_hash = source_by_abs.get(src_abs)
     if expected_src_hash is None:
-        fail(f"committed source_path not in pre-launch snapshot: {src_abs}")
+        fail(f"committed source path not in pre-launch snapshot: {src_abs}")
     if actual_hash != expected_src_hash:
         fail(f"library file does not match source snapshot for {final_path}")
 

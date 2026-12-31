@@ -27,7 +27,13 @@ extension LauncherAppE2ETests {
             XCTAssertFalse(firstRun.viewModel.receiptPath.isEmpty)
             assertReceiptLifecycle(firstRun.receiptEvents, label: "\(fixture.label)-first-pass")
             assertDestinationConstrainedWrites(summaryData: firstRun.summaryData, destination: destination, label: "\(fixture.label)-first-pass")
-            try assertCommittedFileMtimePreservation(summaryData: firstRun.summaryData, label: "\(fixture.label)-first-pass")
+            try assertCommittedFileMtimePreservation(
+                events: firstRun.receiptEvents,
+                summaryData: firstRun.summaryData,
+                source: source,
+                destination: destination,
+                label: "\(fixture.label)-first-pass"
+            )
 
             let rerun = try runLauncherImport(
                 source: source,

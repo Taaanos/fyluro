@@ -202,9 +202,9 @@ final class SafeReceiptDirectoryReaderTests: XCTestCase {
                 "event_type": "FILE_COMMITTED",
                 "phase": "commit",
                 "data": [
-                    "executed": true,
+                    "verified": true,
                     "final_path": finalPath,
-                    "hash_sha256_source": hash,
+                    "hash_sha256": hash,
                 ],
             ],
             [

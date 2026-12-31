@@ -105,10 +105,9 @@ final class LibraryReceiptHashEvidenceTests: XCTestCase {
                 "phase": "commit",
                 "timestamp": "2026-07-01T10:00:00Z",
                 "data": [
-                    "executed": true,
-                    "outcome": "committed",
-                    "final_path": "/Volumes/Lib/1998/199807/cam/Photos/IMG.\(ext)",
-                    "hash_sha256_source": validHash,
+                    "verified": true,
+                    "final_path": "1998/199807/cam/Photos/IMG.\(ext)",
+                    "hash_sha256": validHash,
                 ],
             ])
             XCTAssertNil(
@@ -124,10 +123,9 @@ final class LibraryReceiptHashEvidenceTests: XCTestCase {
                 "phase": "commit",
                 "timestamp": "2026-07-01T10:00:00Z",
                 "data": [
-                    "executed": true,
-                    "outcome": "committed",
-                    "final_path": "/Volumes/Lib/1998/199807/cam/Photos/IMG.\(ext)",
-                    "hash_sha256_source": validHash,
+                    "verified": true,
+                    "final_path": "1998/199807/cam/Photos/IMG.\(ext)",
+                    "hash_sha256": validHash,
                 ],
             ])
             let parsed = LibraryReceiptHashParser.parseFileHashEventLine(line, session: filmSession)
@@ -153,10 +151,9 @@ final class LibraryReceiptHashEvidenceTests: XCTestCase {
             "phase": "commit",
             "timestamp": "2026-07-01T10:00:00Z",
             "data": [
-                "executed": true,
-                "outcome": "committed",
-                "final_path": "/dest/2026/A.JPG",
-                "hash_sha256_source": validHashUpper,
+                "verified": true,
+                "final_path": "2026/A.JPG",
+                "hash_sha256": validHashUpper,
             ],
         ])
         XCTAssertNil(LibraryReceiptHashParser.parseFileHashEventLine(validCommitLine, session: drySession))
@@ -178,9 +175,8 @@ final class LibraryReceiptHashEvidenceTests: XCTestCase {
             "phase": "plan",
             "timestamp": "2026-07-01T10:01:00Z",
             "data": [
-                "duplicate_of_path": "/dest/2026/A-1.JPG",
-                "final_path": "/dest/2026/ignored.JPG",
-                "hash_sha256_source": validHashUpper,
+                "duplicate_of_path": "2026/A-1.JPG",
+                "hash_sha256": validHashUpper,
             ],
         ])
         let parsedDup = LibraryReceiptHashParser.parseFileHashEventLine(dupLine, session: realSession)
@@ -191,22 +187,32 @@ final class LibraryReceiptHashEvidenceTests: XCTestCase {
             try jsonLine([
                 "event_type": "FILE_COMMITTED",
                 "phase": "commit",
-                "data": ["executed": false, "outcome": "committed", "final_path": "/dest/2026/A.JPG", "hash_sha256_source": validHashLower],
+                "data": ["verified": false, "final_path": "2026/A.JPG", "hash_sha256": validHashLower],
+            ]),
+            try jsonLine([
+                "event_type": "FILE_COMMITTED",
+                "phase": "commit",
+                "data": ["final_path": "2026/A.JPG", "hash_sha256": validHashLower],
             ]),
             try jsonLine([
                 "event_type": "FILE_COMMITTED",
                 "phase": "plan",
-                "data": ["executed": true, "outcome": "committed", "final_path": "/dest/2026/A.JPG", "hash_sha256_source": validHashLower],
+                "data": ["verified": true, "final_path": "2026/A.JPG", "hash_sha256": validHashLower],
             ]),
             try jsonLine([
                 "event_type": "FILE_COMMITTED",
                 "phase": "commit",
-                "data": ["executed": true, "outcome": "duplicate_not_copied", "final_path": "/dest/2026/A.JPG", "hash_sha256_source": validHashLower],
+                "data": ["verified": true, "final_path": "/dest/2026/A.JPG", "hash_sha256": validHashLower],
             ]),
             try jsonLine([
                 "event_type": "FILE_COMMITTED",
                 "phase": "commit",
-                "data": ["executed": true, "outcome": "committed", "final_path": "/dest/2026/A.JPG", "hash_sha256_source": "not-a-hash"],
+                "data": ["verified": true, "final_path": "2026/../A.JPG", "hash_sha256": validHashLower],
+            ]),
+            try jsonLine([
+                "event_type": "FILE_COMMITTED",
+                "phase": "commit",
+                "data": ["verified": true, "final_path": "2026/A.JPG", "hash_sha256": "not-a-hash"],
             ]),
             Data("{malformed FILE_COMMITTED".utf8),
         ]
@@ -314,6 +320,10 @@ final class LibraryReceiptHashEvidenceTests: XCTestCase {
         )
         XCTAssertEqual(payload["bytes"] as? Int64, 1234)
         XCTAssertEqual(payload["receipt_session_id"] as? String, "sess-1")
+
+        let relativePayload = warning.receiptPayload(destinationRoot: "/dest")
+        XCTAssertEqual(relativePayload["final_path"] as? String, "2026/A.JPG")
+        XCTAssertNil(relativePayload["source_path"])
 
         XCTAssertTrue(LibraryFileHashChangedWarning.summaryReceiptFields(for: []).isEmpty)
         let manyWarnings = Array(repeating: warning, count: 205)

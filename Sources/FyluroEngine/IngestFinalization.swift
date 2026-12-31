@@ -53,7 +53,7 @@ extension IngestSession {
                     destinationRoot: context.destinationURL,
                     fileOpenerHooks: destinationFileOpenerHooks
                 ).removeIfPresent(path: context.stagingSessionPath) {
-                    state.touchedPaths.addDeletedPath(context.stagingSessionPath)
+                    state.touchedPaths.addDeletedPath(context.relativeToDestination(context.stagingSessionPath))
                     logger.info("staging_session_removed", metadata: [
                         "session_id": context.sessionID,
                         "path": context.stagingSessionPath,
@@ -72,7 +72,7 @@ extension IngestSession {
                 do {
                     try receiptWriter.append(eventType: .error, phase: .finalize, data: [
                         "error": message,
-                        "staging_path": context.stagingSessionPath,
+                        "staging_path": context.relativeToDestination(context.stagingSessionPath),
                     ])
                 } catch {
                     logger.error("receipt_append_failed_after_cleanup_error", metadata: [
@@ -92,12 +92,12 @@ extension IngestSession {
                 commitStageCompleted: currentState.commitStageCompleted,
                 scanSummary: currentState.scanSummary,
                 destinationPlan: currentState.destinationPlan,
+                destinationRootPath: context.destinationURL.path,
                 cardAssessment: currentState.cardAssessment,
                 outcomeTotals: currentState.outcomeTotals,
                 bytesCheckedExisting: currentState.bytesCheckedExisting,
                 libraryFileHashChangedWarnings: currentState.libraryFileHashChangedWarnings,
                 touchedPaths: currentState.touchedPaths,
-                commitResultsBySourcePath: currentState.commitResultsBySourcePath,
                 receiptWriter: receiptWriter,
                 pdfSummaryPath: currentState.pdfSummaryPath,
                 phaseTimings: currentState.phaseTimings,
@@ -128,6 +128,11 @@ extension IngestSession {
                     errors: []
                 )
 
+                let perFileOutcomes = buildPerFileOutcomes(
+                    destinationPlan: state.destinationPlan,
+                    commitResultsBySourcePath: state.commitResultsBySourcePath
+                )
+
                 let pdfURL = try PDFReceiptExporter(
                     destinationRoot: context.destinationURL,
                     fallbackRoot: receiptWriter.fallbackRoot,
@@ -143,7 +148,8 @@ extension IngestSession {
                     failurePhase: state.outcome.failurePhase,
                     failureReason: state.outcome.failureReason,
                     summary: summaryData,
-                    scanSummary: effectiveScanSummary
+                    scanSummary: effectiveScanSummary,
+                    perFileOutcomes: perFileOutcomes
                 )
 
                 state.pdfSummaryPath = pdfURL.path
@@ -205,7 +211,6 @@ extension IngestSession {
             "receipt_sink": receiptWriter.sink.kind.rawValue,
             "summary_event_written": summaryEventWritten,
             "path_scheme": context.pathSchemeString,
-            "resume_hook": receiptWriter.resumeHook(),
         ]
 
         if case let .aborted(failurePhase, failureReason) = state.outcome {

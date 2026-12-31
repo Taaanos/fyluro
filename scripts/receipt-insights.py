@@ -114,7 +114,10 @@ def parse_receipt(path: Path) -> Optional[SessionRecord]:
     data = summary_event.get("data", {})
     totals_outcome = data.get("totals_by_outcome", {})
     totals_media = data.get("totals_by_media_type", {})
-    analysis = data.get("analysis", {})
+    scan_summary_event = next((e for e in events if e.get("event_type") == "SCAN_SUMMARY"), None)
+    scan_candidate_count = int((scan_summary_event or {}).get("data", {}).get("candidate_count", 0))
+    audio_count = int(totals_media.get("audio", 0))
+    phase_timings = data.get("phase_timings_ms", [])
 
     record.photos = int(totals_media.get("photos", 0))
     record.videos = int(totals_media.get("videos", 0))
@@ -124,16 +127,16 @@ def parse_receipt(path: Path) -> Optional[SessionRecord]:
     record.duplicates = int(totals_outcome.get("duplicate_not_copied", 0))
     record.conflicts_renamed = int(totals_outcome.get("conflicts_renamed", 0))
     record.verified = int(totals_outcome.get("verified", 0))
-    record.candidate_count = int(analysis.get("candidate_file_count", record.photos + record.videos))
+    record.candidate_count = scan_candidate_count or (record.photos + record.videos + audio_count)
     record.known_camera_files = int(data.get("known_camera_file_count", 0))
     record.unknown_camera_files = int(data.get("unknown_camera_file_count", 0))
-    record.total_duration_ms = int(analysis.get("total_duration_ms", 0))
+    record.total_duration_ms = sum(int(entry.get("milliseconds", 0)) for entry in phase_timings)
 
     for entry in data.get("camera_labels", []):
         label = str(entry.get("label", "unknown"))
         record.camera_counts[label] = record.camera_counts.get(label, 0) + int(entry.get("file_count", 0))
 
-    for entry in analysis.get("phase_timings_ms", []):
+    for entry in phase_timings:
         phase = str(entry.get("phase", "?"))
         record.phase_timings_ms[phase] = record.phase_timings_ms.get(phase, 0) + int(entry.get("milliseconds", 0))
 

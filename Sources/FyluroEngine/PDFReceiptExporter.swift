@@ -41,7 +41,8 @@ struct PDFReceiptExporter {
         failurePhase: IngestPhase?,
         failureReason: String?,
         summary: [String: Any],
-        scanSummary: ScanSummary
+        scanSummary: ScanSummary,
+        perFileOutcomes: [PDFReceiptFileOutcome] = []
     ) throws -> URL {
         let receiptURL = URL(fileURLWithPath: receiptSink.path, isDirectory: false)
         let outputURL = receiptURL.deletingPathExtension().appendingPathExtension("summary.pdf")
@@ -71,7 +72,8 @@ struct PDFReceiptExporter {
             failurePhase: failurePhase,
             failureReason: failureReason,
             summary: summary,
-            scanSummary: scanSummary
+            scanSummary: scanSummary,
+            perFileOutcomes: perFileOutcomes
         )
 
         let parentDir = try fileOpener.openOrCreateDestinationDirectory(for: outputURL.path)
@@ -121,7 +123,8 @@ struct PDFReceiptExporter {
         failurePhase: IngestPhase?,
         failureReason: String?,
         summary: [String: Any],
-        scanSummary: ScanSummary
+        scanSummary: ScanSummary,
+        perFileOutcomes: [PDFReceiptFileOutcome]
     ) -> ReceiptReport {
         reportBuilder.build(input: PDFReceiptReportInput(
             sessionID: sessionID,
@@ -135,7 +138,8 @@ struct PDFReceiptExporter {
             failurePhase: failurePhase?.rawValue,
             failureReason: failureReason,
             summary: summary,
-            scanSummary: scanSummary
+            scanSummary: scanSummary,
+            perFileOutcomes: perFileOutcomes
         ))
     }
 

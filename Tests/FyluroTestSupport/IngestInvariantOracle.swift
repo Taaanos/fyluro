@@ -387,117 +387,101 @@ public enum IngestInvariantOracle {
             }
         }
 
-        // Every executed commit must follow an executed copy to staging and a passing verification.
-        let expectedStagingPrefix = ctx.destinationRoot.standardizedFileURL.path + "/_ingest_staging/\(ctx.request.sessionID)/"
-        var copiedStagingPaths: Set<String> = []
-        var verifiedStagingPaths: Set<String> = []
-        var executedCopiedCount = 0
-        var executedVerifiedCount = 0
-        var executedCommittedCount = 0
-        var lastVerifiedEventIndex: Int?
+        let removedEventTypes: Set<String> = [
+            "SCAN_PROGRESS",
+            "SCAN_FILE_LIST",
+            "PLAN_PROGRESS",
+            "DIR_CREATED",
+            "FILE_COPY_STARTED",
+            "FILE_COPIED",
+            "FILE_VERIFY_STARTED",
+            "FILE_VERIFIED",
+            "FILE_COMMIT_STARTED",
+        ]
+        var verifyCompletedIndex: Int?
+        var commitStartedIndex: Int?
         var firstCommittedEventIndex: Int?
+        var committedEventCount = 0
 
         for event in receipts {
-            let executed = (event.data["executed"] as? Bool) ?? false
-            guard executed else { continue }
-
+            XCTAssertFalse(
+                removedEventTypes.contains(event.eventType),
+                "\(tag) ST-29 violated: removed event type emitted: \(event.eventType)",
+                file: file,
+                line: line
+            )
             switch event.eventType {
-            case "FILE_COPIED":
-                if (event.data["status"] as? String) == "copied_to_staging" {
-                    guard let stagingPath = event.data["staging_path"] as? String else {
-                        XCTFail("\(tag) I-3 violated: FILE_COPIED missing staging_path", file: file, line: line)
-                        continue
-                    }
-                    let standardizedStaging = URL(fileURLWithPath: stagingPath).standardizedFileURL.path
-                    XCTAssertTrue(
-                        standardizedStaging.hasPrefix(expectedStagingPrefix),
-                        "\(tag) I-3 violated: FILE_COPIED staging_path outside session staging: \(stagingPath)",
-                        file: file,
-                        line: line
-                    )
-                    executedCopiedCount += 1
-                    copiedStagingPaths.insert(stagingPath)
+            case "VERIFY_COMPLETED":
+                XCTAssertEqual(event.phase, "verify", "\(tag) VERIFY_COMPLETED must be in phase verify", file: file, line: line)
+                if let stagingPath = event.data["staging_path"] as? String {
+                    XCTAssertFalse(stagingPath.hasPrefix("/"), "\(tag) VERIFY_COMPLETED staging_path must be relative: \(stagingPath)", file: file, line: line)
+                } else {
+                    XCTFail("\(tag) VERIFY_COMPLETED missing staging_path", file: file, line: line)
                 }
-            case "FILE_VERIFIED":
-                if (event.data["outcome"] as? String) == "verified",
-                   (event.data["hash_match"] as? Bool) == true {
-                    guard let stagingPath = event.data["staging_path"] as? String else {
-                        XCTFail("\(tag) I-3 violated: FILE_VERIFIED missing staging_path", file: file, line: line)
-                        continue
-                    }
-                    let standardizedStaging = URL(fileURLWithPath: stagingPath).standardizedFileURL.path
-                    XCTAssertTrue(
-                        standardizedStaging.hasPrefix(expectedStagingPrefix),
-                        "\(tag) I-3 violated: FILE_VERIFIED staging_path outside session staging: \(stagingPath)",
-                        file: file,
-                        line: line
-                    )
-                    XCTAssertTrue(
-                        copiedStagingPaths.contains(stagingPath),
-                        "\(tag) I-3 violated: FILE_VERIFIED before FILE_COPIED for \(stagingPath)",
-                        file: file,
-                        line: line
-                    )
-                    executedVerifiedCount += 1
-                    lastVerifiedEventIndex = max(lastVerifiedEventIndex ?? event.eventIndex, event.eventIndex)
-                    verifiedStagingPaths.insert(stagingPath)
+                verifyCompletedIndex = event.eventIndex
+            case "COMMIT_STARTED":
+                XCTAssertEqual(event.phase, "commit", "\(tag) COMMIT_STARTED must be in phase commit", file: file, line: line)
+                if let stagingPath = event.data["staging_path"] as? String {
+                    XCTAssertFalse(stagingPath.hasPrefix("/"), "\(tag) COMMIT_STARTED staging_path must be relative: \(stagingPath)", file: file, line: line)
+                } else {
+                    XCTFail("\(tag) COMMIT_STARTED missing staging_path", file: file, line: line)
                 }
+                commitStartedIndex = event.eventIndex
             case "FILE_COMMITTED":
-                if (event.data["status"] as? String) == "committed" {
-                    guard let stagingPath = event.data["staging_path"] as? String else {
-                        XCTFail("\(tag) I-3 violated: FILE_COMMITTED missing staging_path", file: file, line: line)
-                        continue
-                    }
-                    let standardizedStaging = URL(fileURLWithPath: stagingPath).standardizedFileURL.path
-                    XCTAssertTrue(
-                        standardizedStaging.hasPrefix(expectedStagingPrefix),
-                        "\(tag) I-3 violated: FILE_COMMITTED staging_path outside session staging: \(stagingPath)",
-                        file: file,
-                        line: line
-                    )
-                    XCTAssertTrue(
-                        verifiedStagingPaths.contains(stagingPath),
-                        "\(tag) I-3 violated: FILE_COMMITTED without passing FILE_VERIFIED for \(stagingPath)",
-                        file: file,
-                        line: line
-                    )
-                    executedCommittedCount += 1
-                    firstCommittedEventIndex = min(firstCommittedEventIndex ?? event.eventIndex, event.eventIndex)
+                XCTAssertEqual(event.phase, "commit", "\(tag) I-3 violated: FILE_COMMITTED must be in phase commit", file: file, line: line)
+                XCTAssertEqual(event.data["verified"] as? Bool, true, "\(tag) I-5 violated: FILE_COMMITTED must carry verified=true", file: file, line: line)
+                if let relPath = event.data["path"] as? String {
+                    XCTAssertFalse(relPath.hasPrefix("/"), "\(tag) ST-29 violated: FILE_COMMITTED path must be relative: \(relPath)", file: file, line: line)
+                } else {
+                    XCTFail("\(tag) FILE_COMMITTED missing path", file: file, line: line)
                 }
+                if let finalPath = event.data["final_path"] as? String {
+                    XCTAssertFalse(finalPath.hasPrefix("/"), "\(tag) ST-29 violated: FILE_COMMITTED final_path must be relative: \(finalPath)", file: file, line: line)
+                } else {
+                    XCTFail("\(tag) FILE_COMMITTED missing final_path", file: file, line: line)
+                }
+                committedEventCount += 1
+                firstCommittedEventIndex = min(firstCommittedEventIndex ?? event.eventIndex, event.eventIndex)
             default:
                 break
             }
         }
 
         XCTAssertEqual(
-            executedCopiedCount,
-            ctx.result.counts.copied,
-            "\(tag) I-3 violated: executed FILE_COPIED count (\(executedCopiedCount)) != result.counts.copied (\(ctx.result.counts.copied))",
-            file: file,
-            line: line
-        )
-        XCTAssertEqual(
-            executedVerifiedCount,
-            ctx.result.counts.verified,
-            "\(tag) I-3 violated: executed FILE_VERIFIED count (\(executedVerifiedCount)) != result.counts.verified (\(ctx.result.counts.verified))",
-            file: file,
-            line: line
-        )
-        XCTAssertEqual(
-            executedCommittedCount,
+            committedEventCount,
             ctx.result.counts.committed,
-            "\(tag) I-3 violated: executed FILE_COMMITTED count (\(executedCommittedCount)) != result.counts.committed (\(ctx.result.counts.committed))",
+            "\(tag) I-3 violated: FILE_COMMITTED count (\(committedEventCount)) != result.counts.committed (\(ctx.result.counts.committed))",
             file: file,
             line: line
         )
-        if let lastVerified = lastVerifiedEventIndex, let firstCommitted = firstCommittedEventIndex {
-            XCTAssertLessThan(
-                lastVerified,
-                firstCommitted,
-                "\(tag) I-3 violated: FILE_COMMITTED (event \(firstCommitted)) occurred before final FILE_VERIFIED (event \(lastVerified))",
-                file: file,
-                line: line
-            )
+        if ctx.result.counts.committed > 0 {
+            if let verifyIdx = verifyCompletedIndex, let commitStartIdx = commitStartedIndex, let firstCommitIdx = firstCommittedEventIndex {
+                XCTAssertLessThan(
+                    verifyIdx,
+                    commitStartIdx,
+                    "\(tag) I-3 violated: VERIFY_COMPLETED (\(verifyIdx)) must precede COMMIT_STARTED (\(commitStartIdx))",
+                    file: file,
+                    line: line
+                )
+                XCTAssertLessThan(
+                    commitStartIdx,
+                    firstCommitIdx,
+                    "\(tag) I-3 violated: COMMIT_STARTED (\(commitStartIdx)) must precede FILE_COMMITTED (\(firstCommitIdx))",
+                    file: file,
+                    line: line
+                )
+            } else {
+                XCTFail(
+                    "\(tag) I-3 violated: missing VERIFY_COMPLETED (\(String(describing: verifyCompletedIndex))) or COMMIT_STARTED (\(String(describing: commitStartedIndex))) for committed run",
+                    file: file,
+                    line: line
+                )
+            }
+        }
+        if ctx.request.dryRun {
+            XCTAssertNil(verifyCompletedIndex, "\(tag) dry-run must not emit VERIFY_COMPLETED", file: file, line: line)
+            XCTAssertNil(commitStartedIndex, "\(tag) dry-run must not emit COMMIT_STARTED", file: file, line: line)
+            XCTAssertEqual(committedEventCount, 0, "\(tag) dry-run must not emit FILE_COMMITTED", file: file, line: line)
         }
 
         // Copy or verify failures must halt before any file is committed.
@@ -556,18 +540,15 @@ public enum IngestInvariantOracle {
         line: UInt
     ) {
         let committedEvents = executedCommittedEvents(from: receipts)
-        let destRootPath = ctx.destinationRoot.resolvingSymlinksInPath().path
-        let sourceRootPath = ctx.sourceRoot.resolvingSymlinksInPath().path
 
         for event in committedEvents {
-            guard let sourcePath = event.data["source_path"] as? String,
-                  let finalPath = event.data["final_path"] as? String else {
-                XCTFail("\(tag) I-4: committed event missing source_path/final_path", file: file, line: line)
+            guard let sourceRel = event.data["path"] as? String,
+                  let finalRel = event.data["final_path"] as? String else {
+                XCTFail("\(tag) I-4: committed event missing path/final_path", file: file, line: line)
                 continue
             }
-
-            let sourceRel = TreeSnapshot.relative(URL(fileURLWithPath: sourcePath).resolvingSymlinksInPath().path, under: sourceRootPath)
-            let finalRel = TreeSnapshot.relative(URL(fileURLWithPath: finalPath).resolvingSymlinksInPath().path, under: destRootPath)
+            XCTAssertFalse(sourceRel.hasPrefix("/"), "\(tag) I-4/ST-29: path must be relative: \(sourceRel)", file: file, line: line)
+            XCTAssertFalse(finalRel.hasPrefix("/"), "\(tag) I-4/ST-29: final_path must be relative: \(finalRel)", file: file, line: line)
 
             guard let sourceEntry = ctx.sourceAfter.files[sourceRel],
                   case let .file(_, sourceHash?, true) = sourceEntry.kind else {
@@ -634,49 +615,37 @@ public enum IngestInvariantOracle {
         }
 
         if verifiedOK {
-            let sourceRootPath = ctx.sourceRoot.resolvingSymlinksInPath().path
-            for event in receipts where event.eventType == "FILE_VERIFIED" && (event.data["executed"] as? Bool) == true {
-                XCTAssertEqual(event.data["outcome"] as? String, "verified", "\(tag) I-5 violated: failed verify in verified_ok session", file: file, line: line)
-                XCTAssertEqual(event.data["hash_match"] as? Bool, true, "\(tag) I-5 violated: hash_match != true in verified_ok session", file: file, line: line)
-                guard let sourcePath = event.data["source_path"] as? String,
-                      let hashSource = event.data["hash_sha256_source"] as? String,
-                      let hashStaging = event.data["hash_sha256_staging"] as? String else {
-                    XCTFail("\(tag) I-5 violated: FILE_VERIFIED missing source_path or SHA-256 hashes", file: file, line: line)
+            for event in receipts where event.eventType == "FILE_COMMITTED" && event.phase == "commit" {
+                XCTAssertEqual(event.data["verified"] as? Bool, true, "\(tag) I-5 violated: FILE_COMMITTED missing verified=true in verified_ok session", file: file, line: line)
+                guard let sourceRel = event.data["path"] as? String,
+                      let hashRecorded = event.data["hash_sha256"] as? String else {
+                    XCTFail("\(tag) I-5 violated: FILE_COMMITTED missing path or hash_sha256", file: file, line: line)
                     continue
                 }
-                let sourceRel = TreeSnapshot.relative(URL(fileURLWithPath: sourcePath).resolvingSymlinksInPath().path, under: sourceRootPath)
                 guard let sourceEntry = ctx.sourceAfter.files[sourceRel],
                       case let .file(_, actualSourceHash?, true) = sourceEntry.kind else {
                     XCTFail("\(tag) I-5 violated: cannot locate source file \(sourceRel) for hash verification", file: file, line: line)
                     continue
                 }
                 XCTAssertEqual(
-                    hashSource,
+                    hashRecorded,
                     actualSourceHash,
-                    "\(tag) I-5 violated: receipt hash_sha256_source mismatch for \(sourceRel)",
-                    file: file,
-                    line: line
-                )
-                XCTAssertEqual(
-                    hashStaging,
-                    actualSourceHash,
-                    "\(tag) I-5 violated: receipt hash_sha256_staging mismatch for \(sourceRel)",
+                    "\(tag) I-5 violated: receipt hash_sha256 mismatch for \(sourceRel)",
                     file: file,
                     line: line
                 )
             }
 
-            let destRootPath = ctx.destinationRoot.resolvingSymlinksInPath().path
             for event in receipts where event.eventType == "DUPLICATE_SKIPPED" && event.phase == "plan" {
-                guard let sourcePath = event.data["source_path"] as? String,
-                      let duplicateOfPath = event.data["duplicate_of_path"] as? String,
-                      let hashSource = event.data["hash_sha256_source"] as? String,
+                guard let sourceRel = event.data["path"] as? String,
+                      let destRel = event.data["duplicate_of_path"] as? String,
+                      let hashSource = event.data["hash_sha256"] as? String,
                       !hashSource.isEmpty else {
-                    XCTFail("\(tag) I-5 violated: plan DUPLICATE_SKIPPED missing source_path, duplicate_of_path, or hash_sha256_source", file: file, line: line)
+                    XCTFail("\(tag) I-5 violated: plan DUPLICATE_SKIPPED missing path, duplicate_of_path, or hash_sha256", file: file, line: line)
                     continue
                 }
-                let sourceRel = TreeSnapshot.relative(URL(fileURLWithPath: sourcePath).resolvingSymlinksInPath().path, under: sourceRootPath)
-                let destRel = TreeSnapshot.relative(URL(fileURLWithPath: duplicateOfPath).resolvingSymlinksInPath().path, under: destRootPath)
+                XCTAssertFalse(sourceRel.hasPrefix("/"), "\(tag) ST-29: DUPLICATE_SKIPPED path must be relative: \(sourceRel)", file: file, line: line)
+                XCTAssertFalse(destRel.hasPrefix("/"), "\(tag) ST-29: DUPLICATE_SKIPPED duplicate_of_path must be relative: \(destRel)", file: file, line: line)
                 guard let sourceEntry = ctx.sourceAfter.files[sourceRel],
                       case let .file(_, actualSourceHash?, true) = sourceEntry.kind else {
                     XCTFail("\(tag) I-5 violated: cannot locate source file \(sourceRel) for plan DUPLICATE_SKIPPED check", file: file, line: line)
@@ -818,29 +787,21 @@ public enum IngestInvariantOracle {
                 XCTFail("\(tag) I-6 violated: SUMMARY missing totals_by_outcome", file: file, line: line)
             }
 
-            if let perFileOutcomes = summaryEvent?.data["per_file_outcomes"] as? [[String: Any]] {
-                let committedInOutcomes = perFileOutcomes.filter { ($0["outcome"] as? String) == "committed" }.count
-                let duplicatesInOutcomes = perFileOutcomes.filter { ($0["outcome"] as? String) == "duplicate_not_copied" }.count
-                XCTAssertEqual(committedInOutcomes, ctx.result.counts.committed, "\(tag) I-6: per_file_outcomes committed mismatch with totals_by_outcome", file: file, line: line)
-                XCTAssertEqual(duplicatesInOutcomes, ctx.result.counts.duplicateNotCopied, "\(tag) I-6: per_file_outcomes duplicate mismatch with totals_by_outcome", file: file, line: line)
+            XCTAssertNil(summaryEvent?.data["per_file_outcomes"], "\(tag) ST-29: SUMMARY must omit per_file_outcomes", file: file, line: line)
+            XCTAssertNil(summaryEvent?.data["analysis"], "\(tag) ST-29: SUMMARY must omit analysis", file: file, line: line)
+            XCTAssertNil(summaryEvent?.data["resume_hook"], "\(tag) ST-29: SUMMARY must omit resume_hook", file: file, line: line)
+            XCTAssertNil(finishedEvent?.data["resume_hook"], "\(tag) ST-29: SESSION_FINISHED must omit resume_hook", file: file, line: line)
 
-                let renamedInOutcomes = perFileOutcomes.filter { entry in
-                    let hasSuffix = entry["collision_suffix"] != nil && !(entry["collision_suffix"] is NSNull)
-                    let outcome = entry["outcome"] as? String
-                    if ctx.request.dryRun {
-                        return hasSuffix && outcome != "duplicate_not_copied"
-                    }
-                    return hasSuffix && outcome == "committed"
-                }.count
+            if let touched = summaryEvent?.data["touched_paths"] as? [String: Any] {
                 XCTAssertEqual(
-                    renamedInOutcomes,
-                    ctx.result.counts.conflictsRenamed,
-                    "\(tag) I-6: per_file_outcomes renamed count mismatch with totals_by_outcome.conflicts_renamed",
+                    Set(touched.keys),
+                    ["created_directories", "deleted_paths", "written_receipt_files"],
+                    "\(tag) ST-29: SUMMARY.touched_paths must contain only lean keys",
                     file: file,
                     line: line
                 )
             } else {
-                XCTFail("\(tag) I-6 violated: SUMMARY missing per_file_outcomes", file: file, line: line)
+                XCTFail("\(tag) I-6 violated: SUMMARY missing touched_paths", file: file, line: line)
             }
 
             let planTimeCommittedEvents = allEvents.filter {
@@ -852,22 +813,6 @@ public enum IngestInvariantOracle {
                 file: file,
                 line: line
             )
-
-            let planSkippedFinalPaths = Set(
-                allEvents
-                    .filter { $0.eventType == "DUPLICATE_SKIPPED" && $0.phase == "plan" }
-                    .compactMap { $0.data["final_path"] as? String }
-            )
-            if let touched = summaryEvent?.data["touched_paths"] as? [String: Any],
-               let plannedFinalFiles = touched["planned_final_files"] as? [String] {
-                let leakedDuplicates = planSkippedFinalPaths.intersection(plannedFinalFiles)
-                XCTAssertTrue(
-                    leakedDuplicates.isEmpty,
-                    "\(tag) I-6 violated: skipped duplicates leaked into touched_paths.planned_final_files: \(leakedDuplicates.sorted())",
-                    file: file,
-                    line: line
-                )
-            }
 
             if let filmMode = summaryEvent?.data["film_mode"] as? [String: Any] {
                 if ctx.request.filmModeOverride != nil {
@@ -918,11 +863,7 @@ public enum IngestInvariantOracle {
     ) {
         let stagingSessionExists = FileManager.default.fileExists(atPath: ctx.result.stagingSessionPath)
         let currentStagingPrefix = "_ingest_staging/\(ctx.request.sessionID)/"
-        let anyFileReachedStaging = receipts.contains {
-            $0.eventType == "FILE_COPIED"
-                && ($0.data["executed"] as? Bool) == true
-                && ($0.data["status"] as? String) == "copied_to_staging"
-        }
+        let anyFileReachedStaging = ctx.result.counts.copied > 0
 
         if ctx.request.dryRun {
             XCTAssertFalse(stagingSessionExists, "\(tag) I-7/dry-run violated: dry run created staging session folder", file: file, line: line)
@@ -988,18 +929,13 @@ public enum IngestInvariantOracle {
         line: UInt
     ) {
         let committedEvents = executedCommittedEvents(from: receipts)
-        let destRootPath = ctx.destinationRoot.resolvingSymlinksInPath().path
-        let sourceRootPath = ctx.sourceRoot.resolvingSymlinksInPath().path
 
         for event in committedEvents {
-            guard let sourcePath = event.data["source_path"] as? String,
-                  let finalPath = event.data["final_path"] as? String else {
-                XCTFail("\(tag) I-8: committed event missing source_path/final_path", file: file, line: line)
+            guard let sourceRel = event.data["path"] as? String,
+                  let finalRel = event.data["final_path"] as? String else {
+                XCTFail("\(tag) I-8: committed event missing path/final_path", file: file, line: line)
                 continue
             }
-
-            let sourceRel = TreeSnapshot.relative(URL(fileURLWithPath: sourcePath).resolvingSymlinksInPath().path, under: sourceRootPath)
-            let finalRel = TreeSnapshot.relative(URL(fileURLWithPath: finalPath).resolvingSymlinksInPath().path, under: destRootPath)
 
             guard let sourceEntry = ctx.sourceAfter.files[sourceRel] else {
                 XCTFail("\(tag) I-8: cannot locate source file \(sourceRel)", file: file, line: line)
@@ -1153,10 +1089,8 @@ public enum IngestInvariantOracle {
         }
 
         // Verify every committed file path conforms to the snapshotted ImportPathScheme.
-        let destRootPath = ctx.destinationRoot.resolvingSymlinksInPath().path
         for event in executedCommittedEvents(from: receipts) {
-            guard let finalPath = event.data["final_path"] as? String else { continue }
-            let relPath = TreeSnapshot.relative(URL(fileURLWithPath: finalPath).resolvingSymlinksInPath().path, under: destRootPath)
+            guard let relPath = event.data["final_path"] as? String else { continue }
             XCTAssertTrue(
                 matchesPathScheme(relativePath: relPath, scheme: ctx.request.pathScheme),
                 "\(tag) I-10 violated: committed path '\(relPath)' does not match scheme '\(expectedScheme)'",
@@ -1186,8 +1120,8 @@ public enum IngestInvariantOracle {
     private static func executedCommittedEvents(from receipts: [ParsedReceiptEvent]) -> [ParsedReceiptEvent] {
         receipts.filter {
             $0.eventType == "FILE_COMMITTED"
-                && ($0.data["executed"] as? Bool) == true
-                && ($0.data["status"] as? String) == "committed"
+                && $0.phase == "commit"
+                && ($0.data["verified"] as? Bool) == true
         }
     }
 

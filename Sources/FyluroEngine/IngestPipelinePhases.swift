@@ -93,7 +93,6 @@ extension IngestSession {
         try throwIfCancelled(phase: .scan)
         emit(.phaseChanged(.scan))
         state.phaseTimings.begin(.scan)
-        let scanProgressWriteError = ThreadSafeErrorBox()
 
         let scannedPreparation = try preparationService.scan(
             sourceRoot: context.sourceURL,
@@ -102,38 +101,6 @@ extension IngestSession {
                 self?.isCancelled ?? false
             },
             progress: { snapshot in
-                var data: [String: Any] = [
-                    "files_checked": snapshot.filesChecked,
-                    "bytes_checked": snapshot.bytesChecked,
-                    "candidate_count": snapshot.itemCount,
-                    "photos": [
-                        "count": snapshot.photoCount,
-                        "bytes": snapshot.photoBytes,
-                    ],
-                    "videos": [
-                        "count": snapshot.videoCount,
-                        "bytes": snapshot.videoBytes,
-                    ],
-                    "audio": [
-                        "count": snapshot.audioCount,
-                        "bytes": snapshot.audioBytes,
-                    ],
-                ]
-                if let currentRelativePath = snapshot.currentRelativePath, !currentRelativePath.isEmpty {
-                    data["path"] = currentRelativePath
-                }
-
-                do {
-                    try receiptWriter.append(
-                        eventType: .scanProgress,
-                        phase: .scan,
-                        data: data,
-                        flushPolicy: .periodic
-                    )
-                } catch {
-                    scanProgressWriteError.recordIfNeeded(error)
-                }
-
                 self.emit(.scanProgress(
                     filesChecked: snapshot.filesChecked,
                     bytesChecked: snapshot.bytesChecked,
@@ -148,16 +115,14 @@ extension IngestSession {
                 ))
             }
         )
-        if let writeError = scanProgressWriteError.value {
-            throw writeError
-        }
 
         let summary = scannedPreparation.scanSummary
         state.scanSummary = summary
 
         for errorRecord in summary.errors {
+            let relativePath = context.relativeToSource(errorRecord.path)
             state.outcomeTotals.errors += 1
-            state.rememberError("[scan] \(errorRecord.path): \(errorRecord.message)")
+            state.rememberError("[scan] \(relativePath): \(errorRecord.message)")
             logger.error("scan_file_error", metadata: [
                 "session_id": context.sessionID,
                 "path": errorRecord.path,
@@ -165,7 +130,7 @@ extension IngestSession {
             ])
 
             try receiptWriter.append(eventType: .error, phase: .scan, data: [
-                "path": errorRecord.path,
+                "path": relativePath,
                 "error": errorRecord.message,
             ])
 
@@ -208,8 +173,6 @@ extension IngestSession {
             destinationURL: context.destinationURL
         )
         let planEventThrottle = PlanProgressThrottle(minInterval: 0.1, minBytes: 8 * 1_048_576)
-        let planReceiptThrottle = PlanProgressThrottle(minInterval: 0.5, minBytes: 32 * 1_048_576)
-        let planProgressWriteError = ThreadSafeErrorBox()
 
         let priorReceiptHashLookup = ArchiveReceiptHashLookup(
             destinationRoot: context.destinationURL,
@@ -232,28 +195,6 @@ extension IngestSession {
                 self?.isCancelled ?? false
             },
             onProgress: { snapshot in
-                if planReceiptThrottle.shouldEmit(snapshot: snapshot) {
-                    var data: [String: Any] = [
-                        "files_checked": snapshot.filesChecked,
-                        "total_files": snapshot.totalFiles,
-                        "duplicates_found": snapshot.duplicatesFound,
-                        "bytes_checked_existing": snapshot.bytesCheckedExisting,
-                    ]
-                    if let currentPath = snapshot.currentRelativePath, !currentPath.isEmpty {
-                        data["path"] = currentPath
-                    }
-                    do {
-                        try receiptWriter.append(
-                            eventType: .planProgress,
-                            phase: .plan,
-                            data: data,
-                            flushPolicy: .periodic
-                        )
-                    } catch {
-                        planProgressWriteError.recordIfNeeded(error)
-                    }
-                }
-
                 if planEventThrottle.shouldEmit(snapshot: snapshot) {
                     self.emit(.planProgress(
                         filesChecked: snapshot.filesChecked,
@@ -267,9 +208,6 @@ extension IngestSession {
         )
 
         let probeResult = try duplicateChecker.probe(targets: baseTargets)
-        if let writeError = planProgressWriteError.value {
-            throw writeError
-        }
         state.bytesCheckedExisting = probeResult.bytesCheckedExisting
         state.libraryFileHashChangedWarnings = probeResult.libraryFileHashChangedWarnings
 
@@ -287,7 +225,7 @@ extension IngestSession {
             try receiptWriter.append(
                 eventType: .libraryFileHashChanged,
                 phase: .plan,
-                data: warning.receiptPayload,
+                data: warning.receiptPayload(destinationRoot: context.destinationURL.path),
                 flushPolicy: .deferred
             )
         }
@@ -300,7 +238,6 @@ extension IngestSession {
             sourceHashesByPath: probeResult.sourceHashesByPath,
             filmModeOverride: context.filmModeOverride
         )
-        let cameraInferenceByPath = preparation.cameraInferenceByPath
         guard let plan = preparation.plan else {
             throw IngestRuntimeError(phase: .plan, message: "Shared ingest preparation did not produce a destination plan")
         }
@@ -345,44 +282,21 @@ extension IngestSession {
             flushPolicy: .deferred
         )
 
-        let plannedFilesForReceipt = plan.files.map { planned -> [String: Any] in
-            var entry: [String: Any] = [
-                "path": planned.candidate.relativePath,
-                "media_type": planned.candidate.mediaType.rawValue,
-                "camera_label": planned.cameraLabel,
-                "final_path": planned.finalPath,
-                "outcome": planned.disposition.rawValue,
-                "collision_renamed": planned.collisionResolved,
-            ]
-            if let stagingPath = planned.stagingPath {
-                entry["staging_path"] = stagingPath
-            }
-            if let collisionSuffix = planned.collisionSuffix {
-                entry["collision_suffix"] = collisionSuffix
-            }
-            if let duplicateOfPath = planned.duplicateOfPath {
-                entry["duplicate_of_path"] = duplicateOfPath
-            }
-            return entry
-        }
-
+        let relativeDirectoriesToCreate = plan.directoriesToCreate.map(context.relativeToDestination)
         try receiptWriter.append(eventType: .planComputed, phase: .plan, data: [
             "planned_file_count": plan.files.count,
-            "directories_to_create": plan.directoriesToCreate,
-            "directories_to_create_count": plan.directoriesToCreate.count,
+            "directories_to_create": relativeDirectoriesToCreate,
+            "directories_to_create_count": relativeDirectoriesToCreate.count,
             "duplicate_not_copied_count": plan.duplicatesSkipped,
             "conflicts_renamed_count": plan.conflictsRenamed,
             "bytes_checked_existing": state.bytesCheckedExisting,
             "path_scheme": context.pathSchemeString,
-            "files": plannedFilesForReceipt,
         ])
 
-        for directoryPath in plan.directoriesToCreate {
-            state.touchedPaths.addCreatedDirectory(directoryPath)
-            try receiptWriter.append(eventType: .dirCreated, phase: .plan, data: [
-                "path": directoryPath,
-                "status": "planned",
-            ], flushPolicy: .deferred)
+        if !context.dryRun {
+            for directoryPath in relativeDirectoriesToCreate {
+                state.touchedPaths.addCreatedDirectory(directoryPath)
+            }
         }
 
         let processed = try processPlannedFiles(
@@ -399,14 +313,6 @@ extension IngestSession {
         let plannedBySourcePath = Dictionary(uniqueKeysWithValues: plan.files.map { planned in
             (planned.candidate.absolutePath, planned)
         })
-
-        let orderedFiles = buildScanFileListEntries(
-            summary: summary,
-            plan: plan,
-            cameraInferenceByPath: cameraInferenceByPath,
-            preparation: preparation,
-            isoFormatter: isoFormatter
-        )
 
         for candidate in summary.candidates where candidate.mediaType == .video {
             guard let videoMetadata = candidate.videoMetadata, videoMetadata.usedFallback else {
@@ -443,7 +349,7 @@ extension IngestSession {
             ])
 
             try receiptWriter.append(eventType: .scanWarning, phase: .scan, data: [
-                "path": warning.path,
+                "path": context.relativeToSource(warning.path),
                 "category": warning.category.rawValue,
                 "message": warning.message,
                 "extension": warning.fileExtension,
@@ -451,9 +357,7 @@ extension IngestSession {
             ], flushPolicy: .deferred)
         }
 
-        try receiptWriter.append(eventType: .scanFileList, phase: .scan, data: [
-            "files": orderedFiles,
-        ], flushPolicy: .immediate)
+        try receiptWriter.flush()
 
         logger.info("scan_summary", metadata: [
             "session_id": context.sessionID,
@@ -561,19 +465,11 @@ extension IngestSession {
         let copyProgressThrottle = CopyProgressThrottle()
         let verifyProgressThrottle = CopyProgressThrottle()
 
-        let copyStartEventLock = NSLock()
-        var copyStartEventError: Error?
         let verifyInjectionLock = NSLock()
         var verifyInjectionTriggered = false
         var verifyInjectionError: Error?
         let copyFaultInjectionLock = NSLock()
         var copyFaultInjectionCount = 0
-
-        func readCopyStartEventError() -> Error? {
-            copyStartEventLock.lock()
-            defer { copyStartEventLock.unlock() }
-            return copyStartEventError
-        }
 
         func readVerifyInjectionState() -> (triggered: Bool, error: Error?) {
             verifyInjectionLock.lock()
@@ -594,28 +490,6 @@ extension IngestSession {
                 guard case let .started(job) = event else {
                     return
                 }
-
-                copyStartEventLock.lock()
-                defer { copyStartEventLock.unlock() }
-
-                guard copyStartEventError == nil else {
-                    return
-                }
-
-                do {
-                    try receiptWriter.append(eventType: .fileCopyStarted, phase: .copy, data: [
-                        "path": job.relativePath,
-                        "source_path": job.sourcePath,
-                        "staging_path": job.stagingPath,
-                        "final_path": job.finalPath,
-                        "expected_bytes": job.expectedBytes,
-                        "status": "started",
-                        "executed": true,
-                    ], flushPolicy: .periodic)
-                } catch {
-                    copyStartEventError = error
-                }
-
                 self.emit(.fileCopyStarted(path: job.relativePath, expectedBytes: job.expectedBytes))
             },
             onBeforeCopy: { _ in
@@ -700,12 +574,6 @@ extension IngestSession {
                     "fallbacks": fallbacks.map(\.rawValue).joined(separator: ","),
                 ])
             }
-            if let appendError = readCopyStartEventError() {
-                throw IngestRuntimeError(
-                    phase: .copy,
-                    message: "Failed to append FILE_COPY_STARTED event: \(appendError.localizedDescription)"
-                )
-            }
             if injectVerifyCorruption {
                 let injectionState = readVerifyInjectionState()
                 if let error = injectionState.error {
@@ -740,16 +608,14 @@ extension IngestSession {
                 state.phaseTimings.add(.copy, milliseconds: copyPhaseDurationMS)
                 state.phaseTimings.add(.verify, milliseconds: verifyPhaseDurationMS)
 
-                try appendCopyResults(
+                recordCopyResults(
                     partialResults,
-                    receiptWriter: receiptWriter,
-                    touchedPaths: &state.touchedPaths,
                     outcomeTotals: &state.outcomeTotals
                 )
                 try appendCopyFailure(
                     failure,
+                    context: context,
                     receiptWriter: receiptWriter,
-                    touchedPaths: &state.touchedPaths,
                     outcomeTotals: &state.outcomeTotals
                 )
 
@@ -762,12 +628,20 @@ extension IngestSession {
             }
         }
 
-        try appendCopyResults(
+        recordCopyResults(
             copyResults,
-            receiptWriter: receiptWriter,
-            touchedPaths: &state.touchedPaths,
             outcomeTotals: &state.outcomeTotals
         )
+        if !copyResults.isEmpty {
+            let verifiedCount = copyResults.filter { !$0.verificationSkipped && $0.verifiedHashSHA256 != nil }.count
+            let bytesCopied = copyResults.reduce(Int64(0)) { $0 + $1.bytesCopied }
+            try receiptWriter.append(eventType: .verifyCompleted, phase: .verify, data: [
+                "copied_count": copyResults.count,
+                "verified_count": verifiedCount,
+                "bytes_copied": bytesCopied,
+                "staging_path": context.relativeToDestination(context.stagingSessionPath),
+            ])
+        }
         copyPhaseDurationMS += copyResults.reduce(0) { $0 + $1.copyDurationMS }
         verifyPhaseDurationMS += copyResults.reduce(0) { $0 + $1.verifyDurationMS }
         state.phaseTimings.add(.copy, milliseconds: copyPhaseDurationMS)
@@ -824,18 +698,12 @@ extension IngestSession {
         try throwIfCancelled(phase: .commit)
         emit(.phaseChanged(.commit))
         state.phaseTimings.begin(.commit)
-        for job in commitJobs {
-            try receiptWriter.append(eventType: .fileCommitStarted, phase: .commit, data: [
-                "path": job.relativePath,
-                "source_path": job.sourcePath,
-                "staging_path": job.stagingPath,
-                "final_path": job.plannedFinalPath,
-                "planned_final_path": job.plannedFinalPath,
-                "status": "queued",
-                "executed": true,
-            ], flushPolicy: .deferred)
+        if !commitJobs.isEmpty {
+            try receiptWriter.append(eventType: .commitStarted, phase: .commit, data: [
+                "file_count": commitJobs.count,
+                "staging_path": context.relativeToDestination(context.stagingSessionPath),
+            ])
         }
-        try receiptWriter.flush()
 
         var commitFaultInjectionCount = 0
         var filmModeExifAppliedCount = 0
@@ -913,14 +781,15 @@ extension IngestSession {
                 }
                 try appendCommitResults(
                     partialResults,
+                    context: context,
                     receiptWriter: receiptWriter,
-                    touchedPaths: &state.touchedPaths,
                     outcomeTotals: &state.outcomeTotals
                 )
                 try appendCommitFailure(
                     failure,
                     remainingJobs: remaining,
                     committedResults: partialResults,
+                    context: context,
                     receiptWriter: receiptWriter
                 )
 
@@ -938,8 +807,8 @@ extension IngestSession {
         }
         try appendCommitResults(
             commitResults,
+            context: context,
             receiptWriter: receiptWriter,
-            touchedPaths: &state.touchedPaths,
             outcomeTotals: &state.outcomeTotals
         )
 
@@ -982,14 +851,12 @@ extension IngestSession {
                 // to avoid double-counting or counting aborted runs (ROL-6 Section 7, ADR-012).
                 if context.dryRun {
                     state.outcomeTotals.conflictsRenamed += 1
+                    try receiptWriter.append(eventType: .conflictRenamed, phase: .plan, data: [
+                        "path": planned.candidate.relativePath,
+                        "final_path": context.relativeToDestination(planned.finalPath),
+                        "collision_suffix": planned.collisionSuffix ?? 0,
+                    ], flushPolicy: .deferred)
                 }
-                try receiptWriter.append(eventType: .conflictRenamed, phase: .plan, data: [
-                    "path": planned.candidate.relativePath,
-                    "source_path": planned.candidate.absolutePath,
-                    "final_path": planned.finalPath,
-                    "collision_suffix": planned.collisionSuffix ?? 0,
-                    "status": "planned",
-                ], flushPolicy: .deferred)
             }
 
             switch planned.disposition {
@@ -998,13 +865,10 @@ extension IngestSession {
 
                 var duplicateData: [String: Any] = [
                     "path": planned.candidate.relativePath,
-                    "source_path": planned.candidate.absolutePath,
-                    "final_path": planned.finalPath,
-                    "duplicate_of_path": planned.duplicateOfPath ?? planned.finalPath,
-                    "outcome": planned.disposition.rawValue,
+                    "duplicate_of_path": context.relativeToDestination(planned.duplicateOfPath ?? planned.finalPath),
                 ]
                 if let sourceHash = planned.sourceHash {
-                    duplicateData["hash_sha256_source"] = sourceHash
+                    duplicateData["hash_sha256"] = sourceHash
                 }
                 try receiptWriter.append(eventType: .duplicateSkipped, phase: .plan, data: duplicateData, flushPolicy: .deferred)
             case .stageAndCommit:
@@ -1012,10 +876,6 @@ extension IngestSession {
                 guard let stagingPath = planned.stagingPath else {
                     continue
                 }
-
-                state.touchedPaths.addPlannedStagingFile(stagingPath)
-                state.touchedPaths.addPlannedFinalFile(planned.finalPath)
-                state.touchedPaths.addPlannedMove(from: stagingPath, to: planned.finalPath)
 
                 copyJobs.append(StagingCopyEngine.FileJob(
                     relativePath: planned.candidate.relativePath,
@@ -1028,61 +888,6 @@ extension IngestSession {
                     modificationDate: planned.candidate.mtime,
                     creationDate: planned.candidate.creationDate
                 )
-
-                if context.dryRun {
-                    try receiptWriter.append(eventType: .fileCopyStarted, phase: .copy, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "final_path": planned.finalPath,
-                        "status": "planned",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-
-                    try receiptWriter.append(eventType: .fileCopied, phase: .copy, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "final_path": planned.finalPath,
-                        "outcome": "planned_for_copy",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-
-                    try receiptWriter.append(eventType: .fileVerifyStarted, phase: .verify, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "status": "planned",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-
-                    try receiptWriter.append(eventType: .fileVerified, phase: .verify, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "outcome": "pending",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-
-                    try receiptWriter.append(eventType: .fileCommitStarted, phase: .commit, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "final_path": planned.finalPath,
-                        "status": "planned",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-
-                    try receiptWriter.append(eventType: .fileCommitted, phase: .commit, data: [
-                        "path": planned.candidate.relativePath,
-                        "source_path": planned.candidate.absolutePath,
-                        "staging_path": stagingPath,
-                        "final_path": planned.finalPath,
-                        "outcome": planned.disposition.rawValue,
-                        "status": "planned",
-                        "executed": false,
-                    ], flushPolicy: .deferred)
-                }
             }
         }
 

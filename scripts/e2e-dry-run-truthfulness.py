@@ -58,44 +58,36 @@ def assert_dry_run_summary(final_json: dict, receipt_summary: dict) -> None:
         raise AssertionError("dry-run receipt SUMMARY must report committed=0")
 
     touched_paths = receipt_summary.get("touched_paths", {})
-    if touched_paths.get("written_staging_files"):
-        raise AssertionError("dry-run must not write staging files")
-    if touched_paths.get("written_final_files"):
-        raise AssertionError("dry-run must not write final files")
-    if touched_paths.get("move_operations"):
-        raise AssertionError("dry-run must not record executed staging->final moves")
+    if set(touched_paths.keys()) != {"created_directories", "deleted_paths", "written_receipt_files"}:
+        raise AssertionError(f"dry-run touched_paths must contain only lean keys: {sorted(touched_paths.keys())}")
+    if touched_paths.get("created_directories"):
+        raise AssertionError("dry-run must not record created directories")
     if touched_paths.get("deleted_paths"):
         raise AssertionError("dry-run must not delete paths")
 
 
 def assert_dry_run_file_events(events: Sequence[dict], receipt_summary: dict) -> None:
-    expected_planned = receipt_summary["totals_by_outcome"]["planned_stage_and_commit"]
-    # Duplicate-skip FILE_COMMITTED events are plan-time too, so only count stage-and-commit ones.
-    for event_type in (
+    forbidden = {
+        "SCAN_PROGRESS",
+        "SCAN_FILE_LIST",
+        "PLAN_PROGRESS",
+        "DIR_CREATED",
         "FILE_COPY_STARTED",
         "FILE_COPIED",
         "FILE_VERIFY_STARTED",
         "FILE_VERIFIED",
         "FILE_COMMIT_STARTED",
+        "VERIFY_COMPLETED",
+        "COMMIT_STARTED",
         "FILE_COMMITTED",
-    ):
-        matching = [
-            event for event in events
-            if event["event_type"] == event_type
-            and event.get("data", {}).get("outcome") != "duplicate_not_copied"
-        ]
-        if len(matching) != expected_planned:
-            raise AssertionError(f"dry-run expected {expected_planned} {event_type} events, found {len(matching)}")
-        for event in matching:
-            if event.get("data", {}).get("executed") is not False:
-                raise AssertionError(f"dry-run {event_type} event must have executed=false: {event}")
+    }
+    found_forbidden = [event["event_type"] for event in events if event.get("event_type") in forbidden]
+    if found_forbidden:
+        raise AssertionError(f"dry-run emitted forbidden execution/ephemeral events: {sorted(set(found_forbidden))}")
 
-    per_file_outcomes = receipt_summary.get("per_file_outcomes", [])
-    if len(per_file_outcomes) < expected_planned:
-        raise AssertionError("dry-run SUMMARY per_file_outcomes is missing planned files")
-    for entry in per_file_outcomes:
-        if entry.get("executed") is not False:
-            raise AssertionError(f"dry-run per_file_outcomes entry must have executed=false: {entry}")
+    for removed_key in ("per_file_outcomes", "analysis", "resume_hook"):
+        if removed_key in receipt_summary:
+            raise AssertionError(f"dry-run SUMMARY must omit {removed_key}")
 
 
 def assert_only_receipt_written_on_disk(dest: Path) -> None:
@@ -204,8 +196,10 @@ def execute_preseeded_dry_run(binary: Path, source: Path, scenario_root: Path) -
 
     receipt_path = Path(dry_json["receipt"]["path"])
     events = parse_ndjson_events(receipt_path)
-    if not any(event["event_type"] == "PLAN_PROGRESS" for event in events):
-        raise AssertionError("preseeded dry-run receipt missing PLAN_PROGRESS event")
+    if any(event["event_type"] == "PLAN_PROGRESS" for event in events):
+        raise AssertionError("preseeded dry-run receipt must not contain PLAN_PROGRESS event")
+    if not any(event["event_type"] == "DUPLICATE_SKIPPED" for event in events):
+        raise AssertionError("preseeded dry-run receipt missing DUPLICATE_SKIPPED event")
     receipt_summary = summary_event(events)
     if receipt_summary.get("verified_ok") is not False:
         raise AssertionError("preseeded dry-run receipt SUMMARY verified_ok must be false")

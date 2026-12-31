@@ -103,10 +103,10 @@ def wait_for_verified_before_commit(
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         content = receipt_path.read_text(encoding="utf-8", errors="ignore")
-        if '"event_type":"FILE_VERIFIED"' in content and '"event_type":"FILE_COMMIT_STARTED"' not in content:
+        if '"event_type":"VERIFY_COMPLETED"' in content and '"event_type":"COMMIT_STARTED"' not in content:
             return
         time.sleep(poll_interval)
-    raise AssertionError("timed out waiting for FILE_VERIFIED before commit")
+    raise AssertionError("timed out waiting for VERIFY_COMPLETED before commit")
 
 
 def assert_touched_paths(
@@ -114,7 +114,6 @@ def assert_touched_paths(
     dest: Path,
     source: Path,
     *,
-    require_written_final_files: bool = False,
     require_written_receipt_files: bool = False,
 ) -> None:
     touched = summary_payload["touched_paths"]
@@ -122,8 +121,9 @@ def assert_touched_paths(
     source_root = source.resolve()
     receipt_fallback_root = (Path(tempfile.gettempdir()) / "fyluro" / "_ingest_receipts").resolve()
 
-    if require_written_final_files and not touched.get("written_final_files"):
-        raise AssertionError("touched_paths.written_final_files must be non-empty")
+    expected_keys = {"created_directories", "deleted_paths", "written_receipt_files"}
+    if set(touched.keys()) != expected_keys:
+        raise AssertionError(f"touched_paths must contain only {sorted(expected_keys)}, got {sorted(touched.keys())}")
     if require_written_receipt_files and not touched.get("written_receipt_files"):
         raise AssertionError("touched_paths.written_receipt_files must be non-empty")
 
@@ -131,24 +131,13 @@ def assert_touched_paths(
         # Path.is_relative_to compares whole components; startswith would accept "<dest>-sibling".
         return Path(value).resolve().is_relative_to(root)
 
-    for key in [
-        "created_directories",
-        "planned_final_files",
-        "planned_staging_files",
-        "written_final_files",
-        "written_staging_files",
-        "deleted_paths",
-    ]:
+    for key in ["created_directories", "deleted_paths"]:
         for value in touched.get(key, []):
-            if not inside(value, dest_root):
+            resolved = Path(value) if Path(value).is_absolute() else (dest_root / value)
+            if not inside(str(resolved), dest_root):
                 raise AssertionError(f"{key} escaped destination root: {value}")
-            if inside(value, source_root):
+            if inside(str(resolved), source_root):
                 raise AssertionError(f"{key} touched source root: {value}")
-
-    for move_key in ["move_operations", "planned_move_operations"]:
-        for entry in touched.get(move_key, []):
-            if not inside(entry["from"], dest_root) or not inside(entry["to"], dest_root):
-                raise AssertionError(f"{move_key} escaped destination root: {entry}")
 
     for receipt_path in touched.get("written_receipt_files", []):
         if inside(receipt_path, dest_root):

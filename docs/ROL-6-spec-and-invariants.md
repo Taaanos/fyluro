@@ -3,7 +3,7 @@
 Status: Production baseline for implementation
 Owner: Product
 Scope: App-first ingest system (macOS app primary surface; CLI shared engine/complementary interface)
-Last updated: 2026-12-28
+Last updated: 2026-12-31
 
 ## 1) Purpose
 Define non-negotiable behavior for ingesting media from a source card path into a destination mounted filesystem path, with deterministic placement, verification, and forensic traceability.
@@ -365,12 +365,8 @@ Receipt is append-only NDJSON. Each event writes immediately and flushes per the
 - `SCAN_SUMMARY`
 - `CAMERA_LABEL_DETECTED`
 - `PLAN_COMPUTED`
-- `DIR_CREATED`
-- `FILE_COPY_STARTED`
-- `FILE_COPIED`
-- `FILE_VERIFY_STARTED`
-- `FILE_VERIFIED`
-- `FILE_COMMIT_STARTED`
+- `VERIFY_COMPLETED`
+- `COMMIT_STARTED`
 - `FILE_COMMITTED`
 - `DUPLICATE_SKIPPED`
 - `CONFLICT_RENAMED`
@@ -378,8 +374,19 @@ Receipt is append-only NDJSON. Each event writes immediately and flushes per the
 - `SUMMARY`
 - `SESSION_FINISHED`
 
-The engine also writes these events: `SCAN_PROGRESS`, `PLAN_PROGRESS`, `SCAN_WARNING`, `SCAN_FILE_LIST`, `LIBRARY_FILE_HASH_CHANGED`, `VIDEO_METADATA_FALLBACK_USED` and `RECEIPT_PDF_WRITTEN`. A reader must ignore event types it does not know.
-Plan-time `DUPLICATE_SKIPPED` events record `hash_sha256_source` and `duplicate_of_path`. The engine does not emit `FILE_COMMITTED` during `plan`.
+The engine also writes these optional events: `SCAN_WARNING`, `LIBRARY_FILE_HASH_CHANGED`, `VIDEO_METADATA_FALLBACK_USED`, and `RECEIPT_PDF_WRITTEN`. A reader must ignore event types it does not know.
+
+### Path relativity rule
+`SESSION_STARTED.source` and `SESSION_STARTED.destination` are absolute anchor paths. All per-file source paths (`path`), library paths (`final_path`, `duplicate_of_path`, `attempted_final_path`, `directories_to_create`, `created_directories`), and staging paths (`staging_path`, `deleted_paths`) are relative to those anchors. Session-level receipt and PDF paths (`receipt_path`, `receipt_paths`, `receipt_sink_transitions`, `pdf_summary_path`, `written_receipt_files`, and `RECEIPT_PDF_WRITTEN.path`) stay absolute because local temp failover writes outside `destination`.
+
+### Per-event payload rules
+- `VERIFY_COMPLETED` (`phase: "verify"`): emitted once per real run when `copied_count > 0`, after Pass 2 finishes. Carries `copied_count`, `verified_count`, `bytes_copied`, and relative `staging_path`.
+- `COMMIT_STARTED` (`phase: "commit"`): emitted once per real run when files are queued to commit. Carries `file_count` and relative `staging_path`.
+- `FILE_COMMITTED` (`phase: "commit"`): emitted once per committed file only. Carries relative `path`, relative `final_path`, `bytes`, `hash_sha256`, `verified: true`, optional `collision_suffix`, and optional `move_strategy` (omitted when `rename`).
+- `DUPLICATE_SKIPPED` (`phase: "plan"` or `"commit"`): carries relative `path`, relative `duplicate_of_path`, `hash_sha256`, and optional `collision_suffix`. The engine does not emit `FILE_COMMITTED` for duplicates.
+- `CONFLICT_RENAMED` (`phase: "plan"` on dry runs, `phase: "commit"` on real runs): carries relative `path`, relative `final_path`, and `collision_suffix`.
+- `ERROR`: emitted immediately on failure. Copy errors carry relative `path`, `staging_path`, `final_path`, `error`, and available byte/hash fields. Verify errors add `hash_sha256_source`, `hash_sha256_staging`, and `hash_match: false`. Commit errors carry relative `path`, `staging_path`, `attempted_final_path`, `error`, `committed_before_failure_count`, and `remaining_after_failure_count`.
+
 When `LIBRARY_FILE_HASH_CHANGED` warnings occur, `SUMMARY` adds optional fields `library_file_hash_changed_count` and `library_file_hash_changed`.
 
 `SESSION_STARTED` records `max_parallel_copies`, `destination_medium_type` (`rotational_hdd`, `solid_state`, or `unknown`), and `hardware_verification` (`true` or `false`).
@@ -394,7 +401,7 @@ When path-scheme preflight records an override or dry-run warning (Section 11), 
 - On an overridden real run: `path_scheme_override` (`true`) and `previous_path_scheme` (or `unreadable_receipt_count` and `unreadable_receipt_files`).
 - On a dry run with mismatch or unreadable receipts: `path_scheme_mismatch` (`true`) and `archive_path_scheme` (or `unreadable_receipt_count` and `unreadable_receipt_files`).
 
-`SESSION_FINISHED` carries the final status (`completed` or `aborted`), the error count, the active receipt path and sink, and a `resume_hook` with the last event index and all receipt paths. The `resume_hook` is information only. No code resumes a session from it (Section 11).
+`SESSION_FINISHED` carries the final status (`completed` or `aborted`), the error count, and the active receipt path and sink.
 A session that ended by a crash has no `SESSION_FINISHED` event.
 
 ### Required summary fields
@@ -409,12 +416,9 @@ The summary is the data of the `SUMMARY` event.
 - camera inventory summary (per-label distribution with file counts, known/unknown file counts)
 - receipt sink transitions and all receipt paths used (destination and/or local fallback)
 - `touched_paths` containing:
-  - created directories
-  - written staging files
-  - written final files
-  - move operations staging->final
-  - deleted paths (the session staging folder, when the code removed it after a completed run)
-  - `planned_final_files` excludes skipped duplicates
+  - `created_directories` (relative to `destination`)
+  - `deleted_paths` (relative to `destination`; the session staging folder, when the code removed it after a completed run)
+  - `written_receipt_files` (absolute)
 
 ## 11) Verification and commit pipeline contract
 Execution order is fixed:
@@ -467,7 +471,7 @@ The source and the destination must be different folders with no nesting. The ch
 
 #### Path-scheme preflight
 Before starting a session, the engine inspects `<DEST>/_ingest_receipts/*.ndjson` (ignoring hidden entries such as `._*` AppleDouble files).
-- A receipt counts as library evidence only when `dry_run` is `false` and it proves library impact (`committed > 0`, a completed run with `duplicate_not_copied > 0`, or a crashed receipt without `SESSION_FINISHED` that contains `FILE_COMMIT_STARTED` or `FILE_COMMITTED` with `phase == "commit"` and `executed == true`).
+- A receipt counts as library evidence only when `dry_run` is `false` and it proves library impact (`committed > 0`, a completed run with `duplicate_not_copied > 0`, or a crashed receipt without `SESSION_FINISHED` that contains `COMMIT_STARTED` or `FILE_COMMITTED` with `phase == "commit"`).
 - The check compares the chosen `path_scheme` string against the latest qualifying receipt only. Receipts sort by `SESSION_STARTED` `timestamp` descending, breaking ties by file modification time then filename.
 - Unreadable `.ndjson` receipts are never treated as empty. Real runs fail preflight unless overridden. Dry runs warn and proceed.
 - A rejected real run writes nothing: no receipt, no staging folder, and no change to the source (`I-9`).
@@ -479,7 +483,7 @@ Before starting a session, the engine inspects `<DEST>/_ingest_receipts/*.ndjson
 
 #### Dry run
 A dry run does the scan and the plan, and it stops.
-- It writes only the receipt, and the PDF summary when enabled (always in the app; with `--pdf` in the CLI). It creates no staging folder, no library folder and no library file. The receipt events for copy, verify and commit have `executed: false`.
+- It writes only the receipt, and the PDF summary when enabled (always in the app; with `--pdf` in the CLI). It creates no staging folder, no library folder and no library file. It emits no copy, verify, or commit events (`VERIFY_COMPLETED`, `COMMIT_STARTED`, and `FILE_COMMITTED` are omitted).
 - The plan marks duplicates and renames conflicts against the files that already exist in the destination. Dry runs perform live-hash duplicate checks during `plan` (`ADR-012`), and the CLI writes progress to `stderr` so `--json` on `stdout` stays valid.
 - The final status is `completed`. The status label is `DRY RUN (scan+plan)`. It is never `VERIFIED`.
 - The counts for copied, verified and committed are 0. `verified_ok` is false. The idempotency classification is `dry_run_not_applicable`.

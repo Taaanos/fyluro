@@ -72,6 +72,18 @@ public struct LibraryFileHashChangedWarning: Equatable, Sendable {
         ]
     }
 
+    public func receiptPayload(destinationRoot: String) -> [String: Any] {
+        [
+            "path": relativeSourcePath,
+            "final_path": LibraryPathNormalizer.relativePath(of: finalPath, under: destinationRoot) ?? finalPath,
+            "bytes": bytes,
+            "hash_sha256_receipt": receiptHashSHA256,
+            "hash_sha256_disk": diskHashSHA256,
+            "receipt_session_id": receiptSessionID,
+            "message": message,
+        ]
+    }
+
     public static func summaryReceiptFields(for warnings: [LibraryFileHashChangedWarning]) -> [String: Any] {
         guard !warnings.isEmpty else {
             return [:]
@@ -79,6 +91,21 @@ public struct LibraryFileHashChangedWarning: Equatable, Sendable {
         return [
             "library_file_hash_changed_count": warnings.count,
             "library_file_hash_changed": warnings.prefix(maxSummaryPayloadCount).map(\.receiptPayload),
+        ]
+    }
+
+    public static func summaryReceiptFields(
+        for warnings: [LibraryFileHashChangedWarning],
+        destinationRoot: String
+    ) -> [String: Any] {
+        guard !warnings.isEmpty else {
+            return [:]
+        }
+        return [
+            "library_file_hash_changed_count": warnings.count,
+            "library_file_hash_changed": warnings.prefix(maxSummaryPayloadCount).map {
+                $0.receiptPayload(destinationRoot: destinationRoot)
+            },
         ]
     }
 }
@@ -117,6 +144,23 @@ public enum LibraryReceiptHashParser: Sendable {
     public static func normalizedRelativeLibraryPath(directoryComponents: [String], filename: String) -> String {
         let parts = directoryComponents + [filename]
         return normalizedRelativeLibraryPath(parts.joined(separator: "/"))
+    }
+
+    public static func validatedRelativeLibraryPath(_ rawPath: String) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/") else {
+            return nil
+        }
+        let components = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.isEmpty else {
+            return nil
+        }
+        for component in components {
+            if component.isEmpty || component == "." || component == ".." {
+                return nil
+            }
+        }
+        return normalizedRelativeLibraryPath(trimmed)
     }
 
     public static func relativeLibraryPath(finalPath: String, destinationRoot: String) -> String? {
@@ -183,36 +227,21 @@ public enum LibraryReceiptHashParser: Sendable {
         switch eventType {
         case LibraryReceiptFileHash.SourceEventType.fileCommitted.rawValue:
             guard (dictionary["phase"] as? String) == "commit",
-                  ReceiptJSONParsing.strictBool(data["executed"]) == true else {
-                return nil
-            }
-            let isCommitted: Bool
-            if let outcome = data["outcome"] as? String {
-                isCommitted = outcome == "committed"
-            } else {
-                isCommitted = (data["status"] as? String) == "committed"
-            }
-            guard isCommitted,
-                  let finalPath = ReceiptJSONParsing.nonEmptyString(data["final_path"]),
-                  let hash = normalizedSHA256Hex(data["hash_sha256_source"]) else {
+                  ReceiptJSONParsing.strictBool(data["verified"]) == true,
+                  let rawFinalPath = ReceiptJSONParsing.nonEmptyString(data["final_path"]),
+                  let relativePath = validatedRelativeLibraryPath(rawFinalPath),
+                  let hash = normalizedSHA256Hex(data["hash_sha256"]) else {
                 return nil
             }
 
             // Film Mode rewrites writable photo EXIF after verification (I-4), so the
-            // committed on-disk bytes intentionally differ from hash_sha256_source.
+            // committed on-disk bytes intentionally differ from hash_sha256.
             if session.filmModeUsed {
-                let ext = (finalPath as NSString).pathExtension.lowercased()
+                let ext = (rawFinalPath as NSString).pathExtension.lowercased()
                 if FilmModeEligibility.writablePhotoExtensions.contains(ext),
                    !MediaSidecarSupport.transferExtensions.contains(ext) {
                     return nil
                 }
-            }
-
-            guard let relativePath = relativeLibraryPath(
-                finalPath: finalPath,
-                destinationRoot: session.destinationPath
-            ) else {
-                return nil
             }
 
             return LibraryReceiptFileHash(
@@ -224,17 +253,9 @@ public enum LibraryReceiptHashParser: Sendable {
             )
 
         case LibraryReceiptFileHash.SourceEventType.duplicateSkipped.rawValue:
-            guard let hash = normalizedSHA256Hex(data["hash_sha256_source"]) else {
-                return nil
-            }
-            guard let targetPath = ReceiptJSONParsing.nonEmptyString(data["duplicate_of_path"])
-                ?? ReceiptJSONParsing.nonEmptyString(data["final_path"]) else {
-                return nil
-            }
-            guard let relativePath = relativeLibraryPath(
-                finalPath: targetPath,
-                destinationRoot: session.destinationPath
-            ) else {
+            guard let hash = normalizedSHA256Hex(data["hash_sha256"]),
+                  let rawTargetPath = ReceiptJSONParsing.nonEmptyString(data["duplicate_of_path"]),
+                  let relativePath = validatedRelativeLibraryPath(rawTargetPath) else {
                 return nil
             }
 

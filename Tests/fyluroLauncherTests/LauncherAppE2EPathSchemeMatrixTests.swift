@@ -36,8 +36,18 @@ extension LauncherAppE2ETests {
                 XCTAssertEqual(run.viewModel.uiState, .success)
                 XCTAssertEqual(stringValue(run.summaryData["path_scheme"]), expectedPathScheme, "\(fixture.label)-\(scheme.id) path scheme mismatch")
 
-                let touchedPaths = dictionaryValue(run.summaryData["touched_paths"])
-                let writtenFinal = stringArray(touchedPaths["written_final_files"])
+                let writtenFinal = run.receiptEvents.compactMap { event -> String? in
+                    guard stringValue(event["event_type"]) == "FILE_COMMITTED",
+                          stringValue(event["phase"]) == "commit" else {
+                        return nil
+                    }
+                    let data = dictionaryValue(event["data"])
+                    guard boolValue(data["verified"]) == true else {
+                        return nil
+                    }
+                    let rel = stringValue(data["final_path"])
+                    return rel.isEmpty ? nil : destination.appendingPathComponent(rel, isDirectory: false).path
+                }
                 XCTAssertFalse(writtenFinal.isEmpty, "\(fixture.label)-\(scheme.id) should write final files")
                 assertFinalPathsConformToScheme(
                     writtenFinalFiles: writtenFinal,

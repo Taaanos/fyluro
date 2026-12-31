@@ -40,17 +40,16 @@ final class PlanReceiptPlumbingTests: XCTestCase {
         let events = try ReceiptTestHelpers.readReceiptEvents(atPath: result.receiptPath)
         let committed = events.filter {
             ($0["event_type"] as? String) == "FILE_COMMITTED"
-                && (($0["data"] as? [String: Any])?["status"] as? String) == "committed"
+                && (($0["data"] as? [String: Any])?["verified"] as? Bool) == true
         }
         let renamedCommitted = committed.filter {
-            (($0["data"] as? [String: Any])?["collision_renamed"] as? Bool) == true
+            (($0["data"] as? [String: Any])?["collision_suffix"] as? Int) == 1
         }
         XCTAssertEqual(renamedCommitted.count, 1)
         XCTAssertEqual((renamedCommitted.first?["data"] as? [String: Any])?["collision_suffix"] as? Int, 1)
 
         let summaryData = try XCTUnwrap(events.last { ($0["event_type"] as? String) == "SUMMARY" }?["data"] as? [String: Any])
-        let outcomes = try XCTUnwrap(summaryData["per_file_outcomes"] as? [[String: Any]])
-        XCTAssertEqual(outcomes.filter { $0["collision_suffix"] as? Int == 1 }.count, 1)
+        XCTAssertNil(summaryData["per_file_outcomes"])
 
         let pdfPath = try XCTUnwrap(result.pdfSummaryPath)
         let pdf = try XCTUnwrap(PDFDocument(url: URL(fileURLWithPath: pdfPath)))
@@ -178,9 +177,7 @@ final class PlanReceiptPlumbingTests: XCTestCase {
             XCTAssertEqual(state.outcomeTotals.conflictsRenamed, dryRun ? 1 : 0)
 
             let touched = state.touchedPaths.payload(with: writer)
-            let plannedFinal = touched["planned_final_files"] as? [String] ?? []
-            XCTAssertFalse(plannedFinal.contains(existingDupPath))
-            XCTAssertEqual(plannedFinal.count, 1)
+            XCTAssertNil(touched["planned_final_files"])
 
             let events = try ReceiptTestHelpers.readReceiptEvents(atPath: writer.sink.path)
             let planCommitted = events.filter {
@@ -189,7 +186,7 @@ final class PlanReceiptPlumbingTests: XCTestCase {
             XCTAssertTrue(planCommitted.isEmpty)
 
             let dupSkipped = try XCTUnwrap(events.first { ($0["event_type"] as? String) == "DUPLICATE_SKIPPED" })
-            XCTAssertEqual((dupSkipped["data"] as? [String: Any])?["hash_sha256_source"] as? String, "hash-dup")
+            XCTAssertEqual((dupSkipped["data"] as? [String: Any])?["hash_sha256"] as? String, "hash-dup")
         }
     }
 
@@ -204,32 +201,11 @@ final class PlanReceiptPlumbingTests: XCTestCase {
                 "conflicts_renamed": 1,
                 "errors": 0,
             ],
-            "per_file_outcomes": [
-                [
-                    "path": "DCIM/A.JPG",
-                    "media_type": "photo",
-                    "outcome": "committed",
-                    "executed": true,
-                    "final_path": "/dest/2026/A-1.JPG",
-                    "collision_suffix": 1,
-                ],
-                [
-                    "path": "DCIM/B.JPG",
-                    "media_type": "photo",
-                    "outcome": "duplicate_not_copied",
-                    "executed": true,
-                    "final_path": "/dest/2026/B-1.JPG",
-                    "collision_suffix": 1,
-                ],
-                [
-                    "path": "DCIM/C.JPG",
-                    "media_type": "photo",
-                    "outcome": "stage_and_commit",
-                    "executed": false,
-                    "final_path": "/dest/2026/C-1.JPG",
-                    "collision_suffix": 1,
-                ],
-            ],
+        ]
+        let outcomes: [PDFReceiptFileOutcome] = [
+            PDFReceiptFileOutcome(path: "DCIM/A.JPG", mediaType: "photo", outcome: "committed", finalPath: "2026/A-1.JPG", collisionSuffix: 1),
+            PDFReceiptFileOutcome(path: "DCIM/B.JPG", mediaType: "photo", outcome: "duplicate_not_copied", finalPath: "2026/B-1.JPG", collisionSuffix: 1),
+            PDFReceiptFileOutcome(path: "DCIM/C.JPG", mediaType: "photo", outcome: "stage_and_commit", finalPath: "2026/C-1.JPG", collisionSuffix: 1),
         ]
         let scan = ScanSummary(
             candidates: [],
@@ -254,7 +230,8 @@ final class PlanReceiptPlumbingTests: XCTestCase {
             failurePhase: "copy",
             failureReason: "failed",
             summary: summary,
-            scanSummary: scan
+            scanSummary: scan,
+            perFileOutcomes: outcomes
         ))
 
         XCTAssertEqual(report.renamedTotal, 1)

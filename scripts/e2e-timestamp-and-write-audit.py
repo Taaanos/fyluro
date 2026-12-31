@@ -39,7 +39,7 @@ def committed_events(events: Iterable[dict]) -> List[dict]:
         if event.get("event_type") != "FILE_COMMITTED":
             continue
         data = event.get("data", {})
-        if data.get("status") == "committed" and data.get("outcome") == "committed":
+        if event.get("phase") == "commit" and data.get("verified") is True:
             committed.append(event)
     return committed
 
@@ -54,6 +54,8 @@ def stat_birthtime_ns(path: Path) -> Optional[int]:
 
 def assert_timestamp_preservation(
     events: Sequence[dict],
+    source_root: Path,
+    dest_root: Path,
     expected_committed_count: int,
     require_distinct_birthtime: bool = False,
 ) -> Tuple[int, int, int]:
@@ -71,8 +73,12 @@ def assert_timestamp_preservation(
 
     for event in committed:
         data = event["data"]
-        source_path = Path(data["source_path"])
-        final_path = Path(data["final_path"])
+        rel_source = data["path"]
+        rel_final = data["final_path"]
+        if rel_source.startswith("/") or rel_final.startswith("/"):
+            raise AssertionError(f"FILE_COMMITTED paths must be relative: {data}")
+        source_path = source_root / rel_source
+        final_path = dest_root / rel_final
 
         if not source_path.exists():
             raise AssertionError(f"committed event referenced missing source file: {source_path}")
@@ -165,12 +171,13 @@ def execute_source(
         receipt_summary,
         dest,
         source,
-        require_written_final_files=True,
         require_written_receipt_files=True,
     )
 
     committed_count, birthtime_comparable, birthtime_preserved = assert_timestamp_preservation(
         events,
+        source_root=source,
+        dest_root=dest,
         expected_committed_count=expected_committed_count,
         require_distinct_birthtime=require_distinct_birthtime,
     )

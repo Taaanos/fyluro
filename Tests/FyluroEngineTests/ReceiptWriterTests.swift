@@ -46,20 +46,20 @@ final class ReceiptWriterTests: XCTestCase {
         )
 
         currentTime = Date(timeIntervalSince1970: 1_000.5)
-        try writer.append(eventType: .scanProgress, phase: .scan, data: ["n": 1], flushPolicy: .periodic)
+        try writer.append(eventType: .scanSummary, phase: .scan, data: ["n": 1], flushPolicy: .periodic)
         currentTime = Date(timeIntervalSince1970: 1_001.5)
-        try writer.append(eventType: .scanProgress, phase: .scan, data: ["n": 2], flushPolicy: .periodic)
+        try writer.append(eventType: .scanSummary, phase: .scan, data: ["n": 2], flushPolicy: .periodic)
 
         XCTAssertEqual(appender.appendCalls, 2)
         XCTAssertEqual(appender.flushCalls, 0)
         XCTAssertEqual(try readEvents(atPath: destinationPath).count, 2)
 
         currentTime = Date(timeIntervalSince1970: 1_002.0)
-        try writer.append(eventType: .scanProgress, phase: .scan, data: ["n": 3], flushPolicy: .periodic)
+        try writer.append(eventType: .scanSummary, phase: .scan, data: ["n": 3], flushPolicy: .periodic)
         XCTAssertEqual(appender.flushCalls, 1)
 
-        try writer.append(eventType: .fileCopied, phase: .copy, data: ["n": 4], flushPolicy: .deferred)
-        try writer.append(eventType: .fileVerified, phase: .verify, data: ["n": 5], flushPolicy: .deferred)
+        try writer.append(eventType: .verifyCompleted, phase: .verify, data: ["n": 4], flushPolicy: .deferred)
+        try writer.append(eventType: .fileCommitted, phase: .commit, data: ["n": 5], flushPolicy: .deferred)
         XCTAssertEqual(appender.flushCalls, 1)
 
         try writer.flush()
@@ -110,8 +110,8 @@ final class ReceiptWriterTests: XCTestCase {
         )
 
         try writer.append(eventType: .sessionStarted, phase: .scan, data: ["source": "/source"], flushPolicy: .immediate)
-        try writer.append(eventType: .fileCopied, phase: .copy, data: ["path": "a.jpg"], flushPolicy: .deferred)
-        try writer.append(eventType: .fileVerified, phase: .verify, data: ["path": "a.jpg"], flushPolicy: .deferred)
+        try writer.append(eventType: .verifyCompleted, phase: .verify, data: ["copied_count": 1], flushPolicy: .deferred)
+        try writer.append(eventType: .fileCommitted, phase: .commit, data: ["path": "a.jpg"], flushPolicy: .deferred)
 
         XCTAssertEqual(writer.sink.kind, .destination)
 
@@ -123,9 +123,9 @@ final class ReceiptWriterTests: XCTestCase {
         let fallbackEvents = try readEvents(atPath: fallbackPath)
         XCTAssertEqual(fallbackEvents.count, 2)
         XCTAssertEqual(fallbackEvents[0]["event_index"] as? Int, 2)
-        XCTAssertEqual(fallbackEvents[0]["event_type"] as? String, ReceiptEventType.fileCopied.rawValue)
+        XCTAssertEqual(fallbackEvents[0]["event_type"] as? String, ReceiptEventType.verifyCompleted.rawValue)
         XCTAssertEqual(fallbackEvents[1]["event_index"] as? Int, 3)
-        XCTAssertEqual(fallbackEvents[1]["event_type"] as? String, ReceiptEventType.fileVerified.rawValue)
+        XCTAssertEqual(fallbackEvents[1]["event_type"] as? String, ReceiptEventType.fileCommitted.rawValue)
     }
 
     func testRejectsDestinationSymlinkAndExistingReceiptWithoutFallingBack() throws {

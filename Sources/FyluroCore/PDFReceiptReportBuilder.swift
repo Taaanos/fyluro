@@ -150,6 +150,28 @@ public struct PDFReceiptReport {
     }
 }
 
+public struct PDFReceiptFileOutcome: Equatable, Sendable {
+    public let path: String
+    public let mediaType: String
+    public let outcome: String
+    public let finalPath: String
+    public let collisionSuffix: Int?
+
+    public init(
+        path: String,
+        mediaType: String,
+        outcome: String,
+        finalPath: String,
+        collisionSuffix: Int? = nil
+    ) {
+        self.path = path
+        self.mediaType = mediaType
+        self.outcome = outcome
+        self.finalPath = finalPath
+        self.collisionSuffix = collisionSuffix
+    }
+}
+
 public struct PDFReceiptReportInput {
     public let sessionID: String
     public let sourcePath: String
@@ -163,6 +185,7 @@ public struct PDFReceiptReportInput {
     public let failureReason: String?
     public let summary: [String: Any]
     public let scanSummary: ScanSummary
+    public let perFileOutcomes: [PDFReceiptFileOutcome]
 
     public init(
         sessionID: String,
@@ -176,7 +199,8 @@ public struct PDFReceiptReportInput {
         failurePhase: String?,
         failureReason: String?,
         summary: [String: Any],
-        scanSummary: ScanSummary
+        scanSummary: ScanSummary,
+        perFileOutcomes: [PDFReceiptFileOutcome] = []
     ) {
         self.sessionID = sessionID
         self.sourcePath = sourcePath
@@ -190,6 +214,7 @@ public struct PDFReceiptReportInput {
         self.failureReason = failureReason
         self.summary = summary
         self.scanSummary = scanSummary
+        self.perFileOutcomes = perFileOutcomes
     }
 }
 
@@ -201,7 +226,6 @@ public struct PDFReceiptReportBuilder {
     private struct PlannedFile {
         let mediaType: String
         let outcome: String
-        let executed: Bool
         let path: String
         let finalPath: String
         let collisionRenamed: Bool
@@ -233,9 +257,8 @@ public struct PDFReceiptReportBuilder {
         let conflictCount = intValue(totalsByOutcome["conflicts_renamed"])
         let bytesProcessed = int64Value(input.summary["bytes_processed"])
         let bytesCheckedExisting = int64Value(input.summary["bytes_checked_existing"])
-        let perFileOutcomeEntries = input.summary["per_file_outcomes"] as? [[String: Any]] ?? []
-        let hasUnsortedFiles = perFileOutcomeEntries.contains { entry in
-            stringValue(entry["final_path"]).contains("/_unsorted/")
+        let hasUnsortedFiles = input.perFileOutcomes.contains { entry in
+            entry.finalPath.hasPrefix("_unsorted/") || entry.finalPath.contains("/_unsorted/")
         }
         let pathSchemeLines = readablePathScheme(
             stringValue(input.summary["path_scheme"]),
@@ -285,20 +308,17 @@ public struct PDFReceiptReportBuilder {
             notices.append("Dry run: no file was copied or committed. The counts show what would happen.")
         }
 
-        let allOutcomes = perFileOutcomeEntries.map { entry in
-            let outcome = stringValue(entry["outcome"])
-            let hasCollisionSuffix = entry["collision_suffix"] != nil && !(entry["collision_suffix"] is NSNull)
-            let collisionRenamed = hasCollisionSuffix
-                && outcome != "duplicate_not_copied"
-                && (input.dryRun || outcome == "committed")
+        let allOutcomes = input.perFileOutcomes.map { entry in
+            let collisionRenamed = entry.collisionSuffix != nil
+                && entry.outcome != "duplicate_not_copied"
+                && (input.dryRun || entry.outcome == "committed")
             return PlannedFile(
-                mediaType: stringValue(entry["media_type"]),
-                outcome: outcome,
-                executed: boolValue(entry["executed"]),
-                path: stringValue(entry["path"]),
-                finalPath: stringValue(entry["final_path"]),
+                mediaType: entry.mediaType,
+                outcome: entry.outcome,
+                path: entry.path,
+                finalPath: entry.finalPath,
                 collisionRenamed: collisionRenamed,
-                isSidecar: isSidecar(entry)
+                isSidecar: isSidecar(path: entry.path, mediaType: entry.mediaType)
             )
         }
         let appendix = appendixGroups(
@@ -548,12 +568,11 @@ public struct PDFReceiptReportBuilder {
 
     /// A companion file by extension. A `.wav` counts as a sidecar only when its media type is not
     /// audio, because a standalone WAV is audio and a WAV next to a video takes the video's type.
-    private func isSidecar(_ entry: [String: Any]) -> Bool {
-        let path = stringValue(entry["path"] ?? entry["source_path"])
+    private func isSidecar(path: String, mediaType: String) -> Bool {
         let fileExtension = (path as NSString).pathExtension.lowercased()
         guard MediaSidecarSupport.transferExtensions.contains(fileExtension) else { return false }
         if fileExtension == "wav" {
-            return stringValue(entry["media_type"]) != "audio"
+            return mediaType != "audio"
         }
         return true
     }

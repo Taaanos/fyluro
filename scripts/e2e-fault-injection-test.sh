@@ -130,7 +130,7 @@ function run_commit_disconnect_failure() {
 
     local receipt_path
     receipt_path="$(print -r -- "$final_json" | jq -r '.receipt.path // empty')"
-    jq -e -s 'any(.[]; .event_type == "FILE_COMMIT_STARTED")' "$receipt_path" >/dev/null || release_die "E2E-015 commit disconnect: missing FILE_COMMIT_STARTED"
+    jq -e -s 'any(.[]; .event_type == "COMMIT_STARTED")' "$receipt_path" >/dev/null || release_die "E2E-015 commit disconnect: missing COMMIT_STARTED"
 }
 
 function run_disk_full_failure() {
