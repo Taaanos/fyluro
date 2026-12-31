@@ -9,8 +9,7 @@ None. All recent feature and overhaul stories are merged to `main`.
 
 ## Up Next
 
-1. **`ST-29` follow-up — One-off receipt migration script** — After the lean schema is locked, add a one-off Python migration script to convert existing `_ingest_receipts/*.ndjson` files while keeping originals as backup, preserving ingest history (`ADR-010`, `ADR-012`). Core lean NDJSON implementation is archived at [ST-29-lean-ndjson-receipt-format.md](archive/stories/ST-29-lean-ndjson-receipt-format.md).
-2. **`v1.0.0` release prep** — Align sibling `fyluro-site` (`content/docs/`) user docs for `ST-20` (custom paths), `ST-24` (path-scheme guard), `ST-25` (pre-copy duplicate skip), and `ST-2` (safe volume eject). Run T2/T3 tests, verify signed `Fyluro.app` eject on real removable media, and update `VERSION` and `CHANGELOG.md`.
+1. **`v1.0.0` release prep** — Align sibling `fyluro-site` (`content/docs/`) user docs for `ST-20` (custom paths), `ST-24` (path-scheme guard), `ST-25` (pre-copy duplicate skip), and `ST-2` (safe volume eject). Run T2/T3 tests, verify signed `Fyluro.app` eject on real removable media, and update `VERSION` and `CHANGELOG.md`.
 
 ## Parked
 

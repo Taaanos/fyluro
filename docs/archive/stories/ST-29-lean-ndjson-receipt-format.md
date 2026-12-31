@@ -19,3 +19,4 @@ Cut NDJSON receipt size (~90-95% smaller on large imports) before v1 locks the s
 - Use relative paths against `SESSION_STARTED.source` and `SESSION_STARTED.destination`. Keep session-level receipt and PDF paths absolute because local temp failover writes outside `destination`.
 - Drop `SUMMARY.analysis`, `resume_hook`, duplicate `status`/`outcome` pairs, and redundant `planned_final_path`.
 - Pass typed `PDFReceiptFileOutcome` values in memory to `PDFReceiptExporter` and `PDFReceiptReportInput` so PDF output stays identical.
+- Provide `scripts/migrate-receipts-to-lean.py` to convert legacy `_ingest_receipts/*.ndjson` receipts with automatic backups (`_pre_st29_backup`) while preserving `ADR-010` and `ADR-012` history.
